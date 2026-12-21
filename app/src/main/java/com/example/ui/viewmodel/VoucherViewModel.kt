@@ -1,0 +1,1590 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.model.AgencyConfig
+import com.example.data.model.AgentProfile
+import com.example.data.model.AuditEntry
+import com.example.data.model.Voucher
+import com.example.data.model.VoucherItem
+import com.example.data.model.SavedCity
+import com.example.data.remote.ApiResponse
+import com.example.data.remote.GoogleSheetsApiClient
+import com.example.data.remote.ServerHistoryEntry
+import com.example.data.remote.SessionManager
+import com.example.data.remote.UserSession
+import com.example.data.repository.FullSyncSummary
+import com.example.data.repository.SyncOutcome
+import com.example.data.repository.VoucherRepository
+import com.example.util.Formatters
+import com.example.util.NetworkObserver
+import com.example.util.NetworkStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+enum class StatsPeriod(val label: String) {
+    ALL("Toutes les dates"),
+    TODAY("Aujourd'hui"),
+    LAST_7_DAYS("7 derniers jours"),
+    THIS_MONTH("Ce mois-ci"),
+    LAST_MONTH("Mois dernier"),
+    CUSTOM("Personnalisé")
+}
+
+class VoucherViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = AppDatabase.getDatabase(application)
+    private val sessionManager = SessionManager(application)
+    private val apiClient = GoogleSheetsApiClient()
+    val repository = VoucherRepository(
+        voucherDao = db.voucherDao(),
+        agentProfileDao = db.agentProfileDao(),
+        agencyConfigDao = db.agencyConfigDao(),
+        savedCityDao = db.savedCityDao(),
+        apiClient = apiClient,
+        sessionManager = sessionManager
+    )
+    private val networkObserver = NetworkObserver(application)
+
+    val networkStatus: StateFlow<NetworkStatus> = networkObserver.networkStatus
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworkStatus.OFFLINE)
+
+    val agencyConfig: StateFlow<AgencyConfig> = repository.agencyConfig
+        .combine(MutableStateFlow(Unit)) { config, _ -> config ?: AgencyConfig() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AgencyConfig())
+
+    private val _currentSession = MutableStateFlow<UserSession?>(null)
+    val currentSession: StateFlow<UserSession?> = _currentSession.asStateFlow()
+
+    val isAuthenticated: StateFlow<Boolean> = _currentSession
+        .combine(MutableStateFlow(Unit)) { session, _ -> session != null && !session.isExpired }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val authLoading = MutableStateFlow(false)
+    val authError = MutableStateFlow<String?>(null)
+    val serverPingMessage = MutableStateFlow<String?>(null)
+    val isTestingServer = MutableStateFlow(false)
+    val lastUsername = MutableStateFlow(sessionManager.getLastUsername())
+    val lastUserName = MutableStateFlow(sessionManager.getLastUserName())
+    val lastAgencyCity = MutableStateFlow(sessionManager.getLastAgencyCity())
+
+    // Sync Google Sheets state
+    val isSheetsSyncing = MutableStateFlow(false)
+    val lastSheetsSyncMessage = MutableStateFlow<String?>(null)
+    val unsyncedCount: StateFlow<Int> = repository.unsyncedCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val pendingConflict = MutableStateFlow<SyncOutcome.VersionConflict?>(null)
+
+    // Historique serveur Google Sheets (onglet HISTORIQUE)
+    val serverHistory = MutableStateFlow<List<ServerHistoryEntry>>(emptyList())
+    val isLoadingHistory = MutableStateFlow(false)
+    val serverHistoryError = MutableStateFlow<String?>(null)
+
+    // Données brutes : tous les bons actifs sont visibles par tous les utilisateurs connectés
+    val rawVouchers: StateFlow<List<Voucher>> = combine(
+        repository.allVouchers,
+        _currentSession
+    ) { vouchers, session ->
+        when {
+            session == null -> emptyList()
+            else -> vouchers
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allProfiles: StateFlow<List<AgentProfile>> = repository.allProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCities: StateFlow<List<SavedCity>> = repository.allCities
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Profil actif synchronisé avec la session serveur (aucun droit ADMIN par défaut tant que non connecté)
+    val currentAgent = MutableStateFlow(
+        AgentProfile(
+            id = "",
+            name = "",
+            username = "",
+            password = "",
+            role = "USER",
+            agencyCity = "Casablanca",
+            canDelete = false,
+            canValidate = false
+        )
+    )
+
+    // Rentabilité / Stats Date Filters
+    val statsPeriod = MutableStateFlow(StatsPeriod.ALL)
+    val statsCustomStartDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
+    val statsCustomEndDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
+
+    val statsFilteredVouchers: StateFlow<List<Voucher>> = combine(
+        rawVouchers,
+        statsPeriod,
+        statsCustomStartDate,
+        statsCustomEndDate
+    ) { vouchers, period, startDate, endDate ->
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val todayStr = sdf.format(Date())
+
+        when (period) {
+            StatsPeriod.ALL -> vouchers
+            StatsPeriod.TODAY -> vouchers.filter { it.date == todayStr }
+            StatsPeriod.LAST_7_DAYS -> {
+                val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -7) }
+                val sevenDaysAgoStr = sdf.format(cal.time)
+                vouchers.filter { it.date >= sevenDaysAgoStr && it.date <= todayStr }
+            }
+            StatsPeriod.THIS_MONTH -> {
+                val currentMonthPrefix = todayStr.substring(0, minOf(7, todayStr.length))
+                vouchers.filter { it.date.startsWith(currentMonthPrefix) }
+            }
+            StatsPeriod.LAST_MONTH -> {
+                val cal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val lastMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(cal.time)
+                vouchers.filter { it.date.startsWith(lastMonthPrefix) }
+            }
+            StatsPeriod.CUSTOM -> {
+                val s = if (startDate.isNotBlank()) startDate else "1970-01-01"
+                val e = if (endDate.isNotBlank()) endDate else "2099-12-31"
+                vouchers.filter { it.date in s..e }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Search and Filters for Screen 1 (VouchersList)
+    val searchQuery = MutableStateFlow("")
+    val filterOriginCountry = MutableStateFlow(repository.getSavedOriginCountryFilter()) // TOUS, MAROC, FRANCE
+    val filterDeliveryStatus = MutableStateFlow("TOUS") // TOUS, EN_ATTENTE, EN_TRANSIT, ARRIVE_AGENCE, LIVRE, ANNULE
+    val filterPaymentStatus = MutableStateFlow("TOUS")  // TOUS, PAYE, NON_PAYE, AVANCE
+    val filterDestination = MutableStateFlow("TOUTES")
+    val filterStudentOnly = MutableStateFlow(false)
+
+    // Multi-selection for Batch Actions
+    val selectedVoucherIds = MutableStateFlow<Set<String>>(emptySet())
+    val isMultiSelectMode = MutableStateFlow(false)
+
+    fun setOriginCountryFilter(origin: String) {
+        val normalized = Voucher.normalizeOriginFilter(origin)
+        if (filterOriginCountry.value != normalized) {
+            clearSelection()
+            filterOriginCountry.value = normalized
+            repository.saveOriginCountryFilter(normalized)
+        }
+    }
+
+    // Filtered Vouchers
+    val filteredVouchers: StateFlow<List<Voucher>> = combine(
+        combine(rawVouchers, searchQuery, filterOriginCountry) { vouchers, query, origin ->
+            Triple(vouchers, query, origin)
+        },
+        combine(filterDeliveryStatus, filterPaymentStatus, filterDestination, filterStudentOnly) { deliv, pay, dest, studentOnly ->
+            listOf(deliv, pay, dest, studentOnly.toString())
+        }
+    ) { (vouchers, query, origin), otherFilters ->
+        val delivStatus = otherFilters[0]
+        val payStatus = otherFilters[1]
+        val destination = otherFilters[2]
+        val studentOnly = otherFilters[3].toBoolean()
+
+        vouchers.filter { v ->
+            val matchesOrigin = when (origin) {
+                Voucher.ORIGIN_MAROC -> v.originCountry == Voucher.ORIGIN_MAROC
+                Voucher.ORIGIN_FRANCE -> v.originCountry == Voucher.ORIGIN_FRANCE
+                else -> true
+            }
+
+            val matchesQuery = query.isBlank() ||
+                    v.trackingNumber.contains(query, ignoreCase = true) ||
+                    v.senderName.contains(query, ignoreCase = true) ||
+                    v.senderPhone.contains(query, ignoreCase = true) ||
+                    v.senderCin.contains(query, ignoreCase = true) ||
+                    v.recipientName.contains(query, ignoreCase = true) ||
+                    v.recipientPhone.contains(query, ignoreCase = true) ||
+                    v.departureCity.contains(query, ignoreCase = true) ||
+                    v.destinationCity.contains(query, ignoreCase = true) ||
+                    v.retrievalCode.contains(query, ignoreCase = true) ||
+                    v.pickupCin.contains(query, ignoreCase = true)
+
+            val matchesDelivery = when (delivStatus) {
+                "TOUS" -> !v.status.equals("LIVRE", ignoreCase = true)
+                else -> v.status.equals(delivStatus, ignoreCase = true)
+            }
+
+            val matchesPayment = when (payStatus) {
+                "TOUS" -> true
+                else -> v.paymentStatus.equals(payStatus, ignoreCase = true)
+            }
+
+            val matchesDest = when (destination) {
+                "TOUTES" -> true
+                else -> v.destinationCity.equals(destination, ignoreCase = true)
+            }
+
+            val matchesStudent = !studentOnly || v.isStudent
+
+            matchesOrigin && matchesQuery && matchesDelivery && matchesPayment && matchesDest && matchesStudent
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Active detail & dialogs
+    val activeVoucher = MutableStateFlow<Voucher?>(null)
+    val showReceiptDialog = MutableStateFlow(false)
+    val showDeliveryDialog = MutableStateFlow(false)
+
+    // Tracking & QR scanner result
+    val scannedVoucher = MutableStateFlow<Voucher?>(null)
+    val scanErrorMessage = MutableStateFlow<String?>(null)
+    val isBarcodeVerified = MutableStateFlow(false)
+    val scanSuccessNotice = MutableStateFlow<String?>(null)
+
+    // Sync state (PostgreSQL legacy + global)
+    val isSyncing = MutableStateFlow(false)
+    val toastMessage = MutableStateFlow<String?>(null)
+
+    // Last departure city memory & editing state
+    val lastDepartureCity = MutableStateFlow("Casablanca")
+    val editingVoucher = MutableStateFlow<Voucher?>(null)
+
+    init {
+        viewModelScope.launch {
+            repository.initializeDefaults()
+            repository.cleanupExpiredParcelPhotos(getApplication())
+            lastDepartureCity.value = repository.getLastDepartureCity()
+
+            // Restaurer session locale si valide, puis vérifier auprès du serveur et synchroniser
+            val savedSession = repository.getActiveSession()
+            if (savedSession != null && !savedSession.isExpired) {
+                applySession(savedSession)
+                if (networkObserver.isCurrentlyConnected()) {
+                    verifyAndSyncOnStartup()
+                }
+            } else if (savedSession != null && savedSession.isExpired) {
+                repository.logout()
+            }
+        }
+
+        // Synchronisation automatique dès que Internet revient
+        viewModelScope.launch {
+            var previousStatus = networkStatus.value
+            networkStatus.collect { status ->
+                if (status == NetworkStatus.ONLINE && previousStatus == NetworkStatus.OFFLINE) {
+                    if (_currentSession.value != null) {
+                        syncGoogleSheetsNow(silent = true)
+                    }
+                }
+                previousStatus = status
+            }
+        }
+
+        // Actualisation périodique automatique toutes les 45 secondes quand connecté
+        viewModelScope.launch {
+            while (isActive) {
+                delay(45_000L)
+                if (_currentSession.value != null &&
+                    networkStatus.value == NetworkStatus.ONLINE &&
+                    !isSheetsSyncing.value &&
+                    pendingConflict.value == null
+                ) {
+                    syncGoogleSheetsNow(silent = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun verifyAndSyncOnStartup() {
+        when (val verify = repository.verifySessionWithServer()) {
+            is ApiResponse.Success -> {
+                applySession(verify.data)
+                syncGoogleSheetsNow(silent = true)
+            }
+            is ApiResponse.Error -> {
+                if (verify.isUnauthorized) {
+                    clearSessionState("Session expirée. Veuillez vous reconnecter.")
+                }
+            }
+        }
+    }
+
+    private fun applySession(session: UserSession) {
+        val normalized = if (session.isAdmin) session.copy(agencyCity = "Agadir") else session
+        _currentSession.value = normalized
+        currentAgent.value = normalized.toAgentProfile()
+        if (normalized.agencyCity.isNotBlank()) {
+            lastDepartureCity.value = normalized.agencyCity
+        }
+        if (normalized.isAdmin) {
+            lastUsername.value = normalized.username
+        } else {
+            lastUserName.value = normalized.name
+            lastAgencyCity.value = normalized.agencyCity
+        }
+    }
+
+    private fun clearSessionState(message: String? = null) {
+        repository.logout()
+        _currentSession.value = null
+        currentAgent.value = AgentProfile(
+            id = "",
+            name = "",
+            username = "",
+            password = "",
+            role = "USER",
+            agencyCity = "Casablanca",
+            canDelete = false,
+            canValidate = false
+        )
+        activeVoucher.value = null
+        scannedVoucher.value = null
+        editingVoucher.value = null
+        serverHistory.value = emptyList()
+        clearSelection()
+        if (!message.isNullOrBlank()) {
+            showToast(message)
+        }
+    }
+
+    fun canEditVoucher(voucher: Voucher): Boolean {
+        return _currentSession.value != null
+    }
+
+    fun canDeleteVoucher(voucher: Voucher): Boolean {
+        val session = _currentSession.value ?: return false
+        return session.isAdmin || voucher.userId == session.userId || voucher.userId.isBlank()
+    }
+
+    fun loginSimpleUser(name: String, agencyCity: String, webAppUrl: String) {
+        val cleanName = name.trim()
+        val cleanCity = agencyCity.trim()
+        val cleanUrl = webAppUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+
+        if (cleanName.isBlank()) {
+            authError.value = "Veuillez saisir votre nom."
+            return
+        }
+        if (cleanCity.isBlank()) {
+            authError.value = "Veuillez saisir la ville de votre agence."
+            return
+        }
+
+        lastUserName.value = cleanName
+        lastAgencyCity.value = SavedCity.toTitleCase(cleanCity)
+
+        viewModelScope.launch {
+            authLoading.value = true
+            authError.value = null
+            when (val res = repository.loginSimpleUserWithGoogleSheets(cleanName, cleanCity, cleanUrl)) {
+                is ApiResponse.Success -> {
+                    applySession(res.data)
+                    authLoading.value = false
+                    showToast("Bienvenue ${res.data.name} • Agence ${res.data.agencyCity}")
+                    syncGoogleSheetsNow(silent = false)
+                }
+                is ApiResponse.Error -> {
+                    authLoading.value = false
+                    authError.value = res.message
+                }
+            }
+        }
+    }
+
+    fun loginWithPin(username: String, pin: String, webAppUrl: String) {
+        val cleanUser = username.trim()
+        val cleanPin = pin.trim()
+        val cleanUrl = webAppUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+
+        if (cleanUrl.isBlank()) {
+            authError.value = "Veuillez renseigner l'URL du Web App Google Apps Script (/exec)."
+            return
+        }
+        if (cleanUser.isBlank()) {
+            authError.value = "Veuillez saisir votre identifiant."
+            return
+        }
+        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+            return
+        }
+
+        viewModelScope.launch {
+            authLoading.value = true
+            authError.value = null
+            when (val res = repository.loginWithGoogleSheets(cleanUser, cleanPin, cleanUrl)) {
+                is ApiResponse.Success -> {
+                    applySession(res.data)
+                    authLoading.value = false
+                    showToast("Bienvenue ${res.data.name} (${res.data.role})")
+                    syncGoogleSheetsNow(silent = false)
+                    if (res.data.isAdmin) {
+                        refreshServerHistory(silent = true)
+                    } else {
+                        serverHistory.value = emptyList()
+                    }
+                }
+                is ApiResponse.Error -> {
+                    authLoading.value = false
+                    authError.value = res.message
+                }
+            }
+        }
+    }
+
+    fun switchToAdmin(username: String, pin: String, onSuccess: () -> Unit = {}) {
+        val cleanUser = username.trim()
+        val cleanPin = pin.trim()
+        val cleanUrl = agencyConfig.value.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+
+        if (cleanUser.isBlank()) {
+            authError.value = "Veuillez saisir l'identifiant administrateur."
+            return
+        }
+        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+            return
+        }
+
+        viewModelScope.launch {
+            authLoading.value = true
+            authError.value = null
+            when (val res = repository.loginWithGoogleSheets(cleanUser, cleanPin, cleanUrl)) {
+                is ApiResponse.Success -> {
+                    applySession(res.data)
+                    authLoading.value = false
+                    onSuccess()
+                    showToast("Mode Administrateur activé • Agadir")
+                    syncGoogleSheetsNow(silent = false)
+                    if (res.data.isAdmin) {
+                        refreshServerHistory(silent = true)
+                    }
+                }
+                is ApiResponse.Error -> {
+                    authLoading.value = false
+                    authError.value = res.message
+                }
+            }
+        }
+    }
+
+    fun switchBackToSavedUser() {
+        viewModelScope.launch {
+            authLoading.value = true
+            authError.value = null
+            when (val res = repository.switchBackToSavedUserAccount()) {
+                is ApiResponse.Success -> {
+                    applySession(res.data)
+                    serverHistory.value = emptyList()
+                    authLoading.value = false
+                    showToast("Retour sur votre compte : ${res.data.name} (${res.data.agencyCity})")
+                    syncGoogleSheetsNow(silent = true)
+                }
+                is ApiResponse.Error -> {
+                    authLoading.value = false
+                    showToast(res.message)
+                }
+            }
+        }
+    }
+
+    fun testServerConnection(webAppUrl: String) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Paramètres serveur réservés à l'administrateur.")
+            return
+        }
+        val cleanUrl = webAppUrl.trim()
+        if (cleanUrl.isBlank()) {
+            serverPingMessage.value = "Saisissez d'abord l'URL /exec."
+            return
+        }
+        viewModelScope.launch {
+            isTestingServer.value = true
+            serverPingMessage.value = null
+            repository.saveGoogleSheetsUrl(cleanUrl)
+            when (val res = repository.pingGoogleSheetsServer(cleanUrl)) {
+                is ApiResponse.Success -> {
+                    serverPingMessage.value = "Serveur connecté : ${res.data}"
+                }
+                is ApiResponse.Error -> {
+                    serverPingMessage.value = "Erreur serveur : ${res.message}"
+                }
+            }
+            isTestingServer.value = false
+        }
+    }
+
+    fun updateGoogleSheetsUrl(url: String) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Paramètres serveur réservés à l'administrateur.")
+            return
+        }
+        viewModelScope.launch {
+            repository.saveGoogleSheetsUrl(url)
+            showToast("URL Google Apps Script enregistrée.")
+        }
+    }
+
+    fun logout() {
+        clearSessionState("Vous êtes déconnecté.")
+    }
+
+    fun syncGoogleSheetsNow(silent: Boolean = false) {
+        if (_currentSession.value == null || isSheetsSyncing.value) return
+        viewModelScope.launch {
+            isSheetsSyncing.value = true
+            val summary: FullSyncSummary = repository.syncAllWithGoogleSheets()
+            isSheetsSyncing.value = false
+
+            if (summary.unauthorized) {
+                clearSessionState(summary.message)
+                return@launch
+            }
+
+            summary.updatedSession?.let { updated ->
+                val previous = _currentSession.value
+                val changed = previous == null ||
+                    previous.name != updated.name ||
+                    previous.agencyCity != updated.agencyCity ||
+                    previous.role != updated.role ||
+                    previous.canDelete != updated.canDelete ||
+                    previous.canValidate != updated.canValidate
+                applySession(updated)
+                if (changed && silent) {
+                    showToast("Profil mis à jour depuis Google Sheets.")
+                }
+            }
+
+            if (summary.message.isNotBlank()) {
+                lastSheetsSyncMessage.value = summary.message
+            }
+
+            if (!silent || summary.autoResolvedCount > 0) {
+                val msg = summary.message.ifBlank { "Synchronisation Google Sheets terminée." }
+                showToast(msg)
+            }
+        }
+    }
+
+    fun resolveAllConflictsUseServer() {
+        if (_currentSession.value == null) return
+        if (isSheetsSyncing.value) {
+            showToast("Synchronisation déjà en cours, veuillez patienter...")
+            return
+        }
+        viewModelScope.launch {
+            isSheetsSyncing.value = true
+            when (val res = repository.resolveAllConflictsKeepServer()) {
+                is ApiResponse.Success -> {
+                    isSheetsSyncing.value = false
+                    val (aligned, queued) = res.data
+                    val fallbackMsg = buildString {
+                        if (aligned > 0) append("$aligned doublon(s)/conflit(s) aligné(s) avec Google Sheets")
+                        if (aligned > 0 && queued > 0) append(" • ")
+                        if (queued > 0) append("$queued remis en file d'envoi")
+                        if (aligned == 0 && queued == 0) append("Aucun conflit à résoudre.")
+                    }
+                    showToast(res.message.ifBlank { fallbackMsg })
+                    if (queued > 0) {
+                        syncGoogleSheetsNow(silent = true)
+                    }
+                }
+                is ApiResponse.Error -> {
+                    isSheetsSyncing.value = false
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun resolveDuplicatesWithNewTrackingNumbers() {
+        if (_currentSession.value == null) return
+        if (isSheetsSyncing.value) {
+            showToast("Synchronisation déjà en cours, veuillez patienter...")
+            return
+        }
+        viewModelScope.launch {
+            isSheetsSyncing.value = true
+            when (val res = repository.resolveDuplicatesWithNewTrackingNumbers()) {
+                is ApiResponse.Success -> {
+                    isSheetsSyncing.value = false
+                    val renamed = res.data
+                    if (renamed > 0) {
+                        showToast(res.message.ifBlank { "$renamed doublon(s) renommé(s) — envoi en cours..." })
+                        syncGoogleSheetsNow(silent = false)
+                    } else {
+                        showToast("Aucun doublon à renommer.")
+                    }
+                }
+                is ApiResponse.Error -> {
+                    isSheetsSyncing.value = false
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteLocalDuplicate(voucher: Voucher) {
+        viewModelScope.launch {
+            repository.deleteLocalDuplicate(voucher)
+            if (activeVoucher.value?.id == voucher.id) {
+                activeVoucher.value = null
+            }
+            showToast("Doublon local ${voucher.trackingNumber} supprimé (Google Sheets intact).")
+        }
+    }
+
+    fun convertAllPricesDhToEuro(forceAll: Boolean) {
+        if (isSheetsSyncing.value) {
+            showToast("Synchronisation déjà en cours, veuillez patienter...")
+            return
+        }
+        viewModelScope.launch {
+            val count = repository.recalculateAllOldPricesDhToEuro(forceAll = forceAll)
+            if (count > 0) {
+                showToast("$count bon(s) converti(s) en € (10 DH = 1 €). Synchronisation en cours...")
+                syncGoogleSheetsNow(silent = false)
+            } else {
+                showToast(
+                    if (forceAll) "Aucun bon à convertir."
+                    else "Aucun bon en DH trouvé."
+                )
+            }
+        }
+    }
+
+    fun refreshServerHistory(silent: Boolean = false) {
+        val session = _currentSession.value ?: return
+        if (!session.isAdmin) {
+            serverHistory.value = emptyList()
+            serverHistoryError.value = null
+            if (!silent) showToast("Historique réservé à l'administrateur.")
+            return
+        }
+        viewModelScope.launch {
+            isLoadingHistory.value = true
+            serverHistoryError.value = null
+            when (val res = repository.fetchServerHistory(150)) {
+                is ApiResponse.Success -> {
+                    serverHistory.value = res.data
+                }
+                is ApiResponse.Error -> {
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        serverHistoryError.value = res.message
+                        if (!silent) showToast(res.message)
+                    }
+                }
+            }
+            isLoadingHistory.value = false
+        }
+    }
+
+    fun resolveConflictUseServer(conflict: SyncOutcome.VersionConflict) {
+        viewModelScope.launch {
+            val serverVoucher = conflict.serverVoucher
+            if (serverVoucher != null) {
+                val merged = repository.resolveConflictKeepServer(conflict.localVoucher, serverVoucher)
+                if (activeVoucher.value?.id == merged.id) activeVoucher.value = merged
+                pendingConflict.value = null
+                showToast("Version serveur v${merged.version} rechargée.")
+            } else {
+                pendingConflict.value = null
+                syncGoogleSheetsNow(silent = false)
+            }
+        }
+    }
+
+    fun resolveConflictForceLocal(conflict: SyncOutcome.VersionConflict) {
+        viewModelScope.launch {
+            val serverVersion = conflict.serverVoucher?.version ?: conflict.localVoucher.version
+            val outcome = repository.resolveConflictForceLocal(conflict.localVoucher, serverVersion)
+            pendingConflict.value = null
+            handleSyncOutcome(outcome)
+        }
+    }
+
+    fun dismissConflictDialog() {
+        pendingConflict.value = null
+    }
+
+    private fun handleSyncOutcome(outcome: SyncOutcome) {
+        when (outcome) {
+            is SyncOutcome.Confirmed -> showToast(outcome.message)
+            is SyncOutcome.QueuedOffline -> showToast(outcome.message)
+            is SyncOutcome.VersionConflict -> {
+                pendingConflict.value = outcome
+                showToast(outcome.message)
+            }
+            is SyncOutcome.Rejected -> {
+                if (outcome.code == "UNAUTHORIZED" || outcome.code == "SESSION_EXPIRED") {
+                    clearSessionState(outcome.message)
+                } else {
+                    showToast("Refus serveur : ${outcome.message}")
+                }
+            }
+        }
+    }
+
+    fun startEditingVoucher(voucher: Voucher) {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+            return
+        }
+        editingVoucher.value = voucher
+    }
+
+    fun clearEditingVoucher() {
+        editingVoucher.value = null
+    }
+
+    fun setLastDepartureCity(city: String) {
+        viewModelScope.launch {
+            repository.setLastDepartureCity(city)
+            lastDepartureCity.value = repository.getLastDepartureCity()
+        }
+    }
+
+    fun showToast(msg: String) {
+        toastMessage.value = msg
+    }
+
+    fun dismissToast() {
+        toastMessage.value = null
+    }
+
+    fun switchProfile(profile: AgentProfile) {
+        // Conservé pour compatibilité interne, les rôles réels sont gérés par session serveur
+        if (_currentSession.value?.isAdmin == true) {
+            currentAgent.value = profile
+            showToast("Profil actif : ${profile.name} (${profile.role})")
+        } else {
+            showToast("Changement de profil réservé à la connexion serveur.")
+        }
+    }
+
+    // Toggle Multi-selection
+    fun toggleSelectVoucher(id: String) {
+        val current = selectedVoucherIds.value.toMutableSet()
+        if (current.contains(id)) {
+            current.remove(id)
+        } else {
+            current.add(id)
+        }
+        selectedVoucherIds.value = current
+        if (current.isEmpty()) {
+            isMultiSelectMode.value = false
+        }
+    }
+
+    fun selectAllFiltered() {
+        val allIds = filteredVouchers.value.map { it.id }.toSet()
+        selectedVoucherIds.value = allIds
+        isMultiSelectMode.value = true
+    }
+
+    fun clearSelection() {
+        selectedVoucherIds.value = emptySet()
+        isMultiSelectMode.value = false
+    }
+
+    // Batch Actions
+    fun batchValidateSelected() {
+        viewModelScope.launch {
+            val ids = selectedVoucherIds.value.toList()
+            val synced = repository.batchValidate(ids, currentAgent.value.name)
+            clearSelection()
+            showToast(
+                if (synced == ids.size) "$synced/${ids.size} bon(s) validé(s) et confirmé(s) sur Google Sheets"
+                else "${ids.size} bon(s) validé(s) localement ($synced synchronisé(s), reste en file d'attente)"
+            )
+        }
+    }
+
+    fun batchChangeStatus(newStatus: String) {
+        viewModelScope.launch {
+            val ids = selectedVoucherIds.value.toList()
+            val synced = repository.batchUpdateStatus(ids, newStatus, currentAgent.value.name)
+            clearSelection()
+            showToast(
+                when {
+                    newStatus == "LIVRE" && synced == ids.size ->
+                        "$synced/${ids.size} bon(s) livré(s), archivé(s) et synchronisé(s)"
+                    newStatus == "LIVRE" ->
+                        "${ids.size} bon(s) livré(s) et archivé(s) ($synced synchronisé(s), reste en attente)"
+                    synced == ids.size ->
+                        "Statut mis à jour et confirmé sur Google Sheets ($synced/${ids.size})"
+                    else ->
+                        "Statut mis à jour localement ($synced/${ids.size} synchronisé(s), reste en attente)"
+                }
+            )
+        }
+    }
+
+    fun batchMarkPaid() {
+        viewModelScope.launch {
+            val ids = selectedVoucherIds.value.toList()
+            val synced = repository.batchMarkPaid(ids, currentAgent.value.name)
+            clearSelection()
+            showToast(
+                if (synced == ids.size) "$synced/${ids.size} bon(s) payé(s) et confirmé(s) sur Google Sheets"
+                else "${ids.size} bon(s) payé(s) localement ($synced synchronisé(s), reste en attente)"
+            )
+        }
+    }
+
+    fun batchDeleteSelected() {
+        viewModelScope.launch {
+            val ids = selectedVoucherIds.value.toList()
+            val selected = rawVouchers.value.filter { it.id in ids }
+            val allowedIds = selected.filter { canDeleteVoucher(it) }.map { it.id }
+            val skippedCount = selected.size - allowedIds.size
+            if (allowedIds.isEmpty()) {
+                clearSelection()
+                showToast("Accès refusé : vous ne pouvez supprimer que vos propres bons.")
+                return@launch
+            }
+            val outcome = repository.batchDeleteAndSync(allowedIds)
+            clearSelection()
+            if (skippedCount > 0) {
+                showToast("$skippedCount bon(s) d'autres utilisateurs ignoré(s) (suppression réservée à leur créateur ou Admin).")
+            } else {
+                handleSyncOutcome(outcome)
+            }
+        }
+    }
+
+    // Single Voucher Actions
+    fun validateVoucher(voucher: Voucher, notes: String = "") {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé pour ce bon.")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = repository.validateVoucher(voucher.id, currentAgent.value.name, notes)
+            if (outcome is SyncOutcome.Confirmed && outcome.voucher != null) {
+                activeVoucher.value = outcome.voucher
+            } else if (outcome is SyncOutcome.QueuedOffline && outcome.voucher != null) {
+                activeVoucher.value = outcome.voucher
+            }
+            handleSyncOutcome(outcome)
+        }
+    }
+
+    fun updateVoucherStatus(voucher: Voucher, newStatus: String) {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+            return
+        }
+        viewModelScope.launch {
+            val targetLuggageStatus = when (newStatus) {
+                "LIVRE" -> "DELIVERED"
+                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
+                else -> "PENDING"
+            }
+            val updatedItems = voucher.parseItems().map { it.copy(status = targetLuggageStatus) }
+
+            val history = voucher.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    authorName = currentAgent.value.name,
+                    actionType = "STATUT_UPDATE",
+                    title = "Statut: $newStatus",
+                    motif = "Modification mobile",
+                    changes = "status: ${voucher.status} -> $newStatus, colis -> $targetLuggageStatus"
+                )
+            )
+            val updated = voucher.copy(
+                status = newStatus,
+                itemsJson = Voucher.serializeItems(updatedItems),
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+            val outcome = repository.updateAndSyncVoucher(
+                oldVoucher = voucher,
+                updatedVoucher = updated,
+                changedFields = "Statut (${voucher.status} -> $newStatus)"
+            )
+            val resultVoucher = when (outcome) {
+                is SyncOutcome.Confirmed -> outcome.voucher ?: updated
+                is SyncOutcome.QueuedOffline -> outcome.voucher ?: updated
+                else -> updated
+            }
+            activeVoucher.value = resultVoucher
+            if (scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = resultVoucher
+            }
+            if (newStatus == "LIVRE") {
+                val updatedSelection = selectedVoucherIds.value - voucher.id
+                selectedVoucherIds.value = updatedSelection
+                if (updatedSelection.isEmpty()) isMultiSelectMode.value = false
+            }
+            if (newStatus == "LIVRE" && outcome is SyncOutcome.Confirmed) {
+                showToast("Bon #${voucher.trackingNumber} livré et déplacé dans les Archives.")
+            } else if (newStatus == "LIVRE" && outcome is SyncOutcome.QueuedOffline) {
+                showToast("Bon #${voucher.trackingNumber} livré et archivé localement (synchro en attente).")
+            } else {
+                handleSyncOutcome(outcome)
+            }
+        }
+    }
+
+    fun confirmPickupWithCin(
+        voucher: Voucher,
+        pickupCin: String,
+        markAsDelivered: Boolean = true
+    ) {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+            return
+        }
+        viewModelScope.launch {
+            val cleanCin = pickupCin.trim().uppercase(Locale.US)
+            val newStatus = if (markAsDelivered) "LIVRE" else voucher.status
+            val updatedItems = if (markAsDelivered) {
+                voucher.parseItems().map { it.copy(status = "DELIVERED") }
+            } else {
+                voucher.parseItems()
+            }
+
+            val history = voucher.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    authorName = currentAgent.value.name.ifBlank { "Agent" },
+                    actionType = "RETRAIT_COLIS",
+                    title = if (cleanCin.isNotBlank()) "Colis récupéré (CIN: $cleanCin)" else "Colis livré / récupéré",
+                    motif = if (markAsDelivered) "Remise des colis au client" else "Enregistrement CIN retrait",
+                    changes = buildString {
+                        if (voucher.pickupCin != cleanCin) {
+                            append("CIN Retrait: '${voucher.pickupCin}' -> '$cleanCin'")
+                        }
+                        if (markAsDelivered && voucher.status != "LIVRE") {
+                            if (isNotEmpty()) append(", ")
+                            append("Statut: ${voucher.status} -> LIVRE")
+                        }
+                    }.ifBlank { "Vérification retrait" }
+                )
+            )
+
+            val updated = voucher.copy(
+                status = newStatus,
+                pickupCin = cleanCin,
+                itemsJson = Voucher.serializeItems(updatedItems),
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+            val changedFields = buildString {
+                if (voucher.status != newStatus) append("Statut (${voucher.status} -> $newStatus)")
+                if (voucher.pickupCin != cleanCin) {
+                    if (isNotEmpty()) append(", ")
+                    append("CIN Retrait (${cleanCin.ifBlank { "effacée" }})")
+                }
+            }.ifBlank { "CIN Retrait" }
+
+            val outcome = repository.updateAndSyncVoucher(
+                oldVoucher = voucher,
+                updatedVoucher = updated,
+                changedFields = changedFields
+            )
+            val resultVoucher = when (outcome) {
+                is SyncOutcome.Confirmed -> outcome.voucher ?: updated
+                is SyncOutcome.QueuedOffline -> outcome.voucher ?: updated
+                else -> updated
+            }
+            activeVoucher.value = resultVoucher
+            if (scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = resultVoucher
+            }
+            if (markAsDelivered) {
+                val updatedSelection = selectedVoucherIds.value - voucher.id
+                selectedVoucherIds.value = updatedSelection
+                if (updatedSelection.isEmpty()) isMultiSelectMode.value = false
+            }
+            val cinNote = if (cleanCin.isNotBlank()) "CIN: $cleanCin" else "sans CIN"
+            if (markAsDelivered && outcome is SyncOutcome.Confirmed) {
+                showToast("Bon #${voucher.trackingNumber} livré et archivé ($cinNote).")
+            } else if (markAsDelivered && outcome is SyncOutcome.QueuedOffline) {
+                showToast("Bon #${voucher.trackingNumber} livré et archivé localement ($cinNote).")
+            } else {
+                handleSyncOutcome(outcome)
+            }
+        }
+    }
+
+    /**
+     * Updates the tracking status of a specific luggage bond item.
+     * Synchronizes with parent voucher status when appropriate.
+     */
+    fun updateLuggageItemStatus(voucher: Voucher, itemId: String, newStatus: String) {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+            return
+        }
+        viewModelScope.launch {
+            val items = voucher.parseItems().map { itm ->
+                if (itm.id == itemId) itm.copy(status = newStatus) else itm
+            }
+            val itemNature = items.find { it.id == itemId }?.nature ?: "Colis"
+
+            val history = voucher.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    authorName = currentAgent.value.name,
+                    actionType = "STATUT_UPDATE",
+                    title = "$itemNature: $newStatus",
+                    motif = "Suivi individuel colis",
+                    changes = "Colis $itemId -> $newStatus"
+                )
+            )
+
+            // Auto-align voucher level status if all items are delivered
+            val parentStatus = when {
+                items.isNotEmpty() && items.all { it.status == "DELIVERED" } -> "LIVRE"
+                items.any { it.status == "LOADED" } && voucher.status == "EN_ATTENTE" -> "EN_TRANSIT"
+                else -> voucher.status
+            }
+
+            val updated = voucher.copy(
+                itemsJson = Voucher.serializeItems(items),
+                status = parentStatus,
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+            val outcome = repository.updateAndSyncVoucher(
+                oldVoucher = voucher,
+                updatedVoucher = updated,
+                changedFields = "Colis $itemNature -> $newStatus"
+            )
+            val resultVoucher = when (outcome) {
+                is SyncOutcome.Confirmed -> outcome.voucher ?: updated
+                is SyncOutcome.QueuedOffline -> outcome.voucher ?: updated
+                else -> updated
+            }
+            activeVoucher.value = resultVoucher
+            if (scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = resultVoucher
+            }
+            handleSyncOutcome(outcome)
+        }
+    }
+
+    fun deleteVoucher(voucher: Voucher) {
+        if (!canDeleteVoucher(voucher)) {
+            showToast("Action interdite : vous ne pouvez supprimer que vos propres bons.")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = repository.deleteAndSyncVoucher(voucher)
+            if (outcome is SyncOutcome.Confirmed || outcome is SyncOutcome.QueuedOffline) {
+                if (activeVoucher.value?.id == voucher.id) {
+                    activeVoucher.value = null
+                    showReceiptDialog.value = false
+                }
+            }
+            handleSyncOutcome(outcome)
+        }
+    }
+
+    // Create / Save Voucher
+    fun createVoucher(
+        manualTrackingNumber: String?,
+        departureCity: String,
+        destinationCity: String,
+        senderName: String,
+        senderCin: String,
+        senderPhone: String,
+        senderAddress: String,
+        recipientName: String,
+        recipientPhone: String,
+        recipientAddress: String,
+        isStudent: Boolean,
+        items: List<VoucherItem>,
+        totalPrice: Double,
+        paymentStatus: String,
+        advanceAmount: Double,
+        paymentMethod: String,
+        bonReelPhotoUri: String?,
+        casePhotosJson: String = "[]",
+        isExternalTransport: Boolean,
+        externalCarrierName: String,
+        externalCarrierPhone: String,
+        externalCarrierVoucherRef: String,
+        externalCost: Double,
+        remarks: String = "",
+        totalColisOverride: Int? = null,
+        totalWeightKgOverride: Double? = null,
+        pickupCin: String = "",
+        currency: String = Voucher.CURRENCY_EUR,
+        onSuccess: (Voucher) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (tracking, seqNum) = if (!manualTrackingNumber.isNullOrBlank()) {
+                val manual = manualTrackingNumber.trim()
+                val manualDigits = manual.filter { it.isDigit() }.toLongOrNull()
+                val manualSeq = manualDigits ?: agencyConfig.value.lastSequenceNumber
+                if (manualDigits != null && manualDigits >= agencyConfig.value.lastSequenceNumber) {
+                    repository.updateTrackingConfig(agencyConfig.value.trackingPrefix, manualDigits + 1)
+                }
+                Pair(manual, manualSeq)
+            } else {
+                val gen = repository.generateNextTrackingNumber()
+                Pair(gen.trackingNumber, gen.sequenceNumber)
+            }
+
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val totalColis = totalColisOverride ?: items.sumOf { it.quantity }.coerceAtLeast(1)
+            val totalWeight = totalWeightKgOverride ?: items.sumOf { it.weightKg * it.quantity }
+            val remaining = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+            val ownerId = _currentSession.value?.userId ?: currentAgent.value.id
+
+            val normalizedCurrency = Voucher.normalizeCurrency(currency)
+            val currencySymbol = Formatters.currencySymbol(normalizedCurrency)
+            val audit = listOf(
+                AuditEntry(
+                    timestamp = System.currentTimeMillis(),
+                    authorName = currentAgent.value.name,
+                    actionType = "CREATION",
+                    title = "Bon créé en agence",
+                    motif = "Enregistrement initial",
+                    changes = "tracking: $tracking, montant: $totalPrice $currencySymbol"
+                )
+            )
+
+            val canonicalDeparture = repository.ensureCitySaved(departureCity)
+            val canonicalDestination = repository.ensureCitySaved(destinationCity)
+
+            val newVoucher = Voucher(
+                id = UUID.randomUUID().toString(),
+                trackingNumber = tracking,
+                sequenceNumber = seqNum,
+                date = today,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                senderName = senderName.trim(),
+                senderCin = senderCin.trim(),
+                senderPhone = senderPhone.trim(),
+                senderAddress = senderAddress.trim(),
+                recipientName = recipientName.trim(),
+                recipientDestination = canonicalDestination,
+                recipientPhone = recipientPhone.trim(),
+                recipientAddress = recipientAddress.trim(),
+                isStudent = false,
+                departureCity = canonicalDeparture,
+                destinationCity = canonicalDestination,
+                itemsJson = Voucher.serializeItems(items),
+                totalColis = totalColis,
+                totalWeightKg = totalWeight,
+                totalPrice = totalPrice,
+                currency = normalizedCurrency,
+                paymentStatus = paymentStatus,
+                advanceAmount = advanceAmount,
+                remainingAmount = remaining,
+                paymentMethod = paymentMethod,
+                status = "EN_ATTENTE",
+                isValidated = true,
+                validatedBy = currentAgent.value.name.ifBlank { agencyConfig.value.agentName.ifBlank { "Agent" } },
+                validatedAt = System.currentTimeMillis(),
+                bonReelPhotoUri = bonReelPhotoUri,
+                casePhotosJson = casePhotosJson,
+                isExternalTransport = isExternalTransport,
+                externalCarrierName = if (isExternalTransport) externalCarrierName.trim() else "",
+                externalCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else "",
+                externalCarrierVoucherRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else "",
+                externalCost = if (isExternalTransport) externalCost else 0.0,
+                retrievalCode = "",
+                pickupCin = pickupCin.trim().uppercase(Locale.US),
+                remarks = remarks.trim(),
+                historyJson = Voucher.serializeHistory(audit),
+                userId = ownerId,
+                updatedByUserId = ownerId,
+                version = 1L,
+                syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                pendingRequestId = UUID.randomUUID().toString()
+            )
+
+            val outcome = repository.createAndSyncVoucher(newVoucher)
+            when (outcome) {
+                is SyncOutcome.Confirmed -> {
+                    val saved = outcome.voucher ?: newVoucher
+                    lastDepartureCity.value = canonicalDeparture
+                    activeVoucher.value = saved
+                    showReceiptDialog.value = true
+                    showToast(outcome.message)
+                    onSuccess(saved)
+                }
+                is SyncOutcome.QueuedOffline -> {
+                    val saved = outcome.voucher ?: newVoucher
+                    lastDepartureCity.value = canonicalDeparture
+                    activeVoucher.value = saved
+                    showReceiptDialog.value = true
+                    showToast(outcome.message)
+                    onSuccess(saved)
+                }
+                is SyncOutcome.Rejected -> {
+                    handleSyncOutcome(outcome)
+                }
+                is SyncOutcome.VersionConflict -> {
+                    handleSyncOutcome(outcome)
+                }
+            }
+        }
+    }
+
+    fun updateVoucherFull(
+        existingId: String,
+        manualTrackingNumber: String?,
+        departureCity: String,
+        destinationCity: String,
+        senderName: String,
+        senderCin: String,
+        senderPhone: String,
+        senderAddress: String,
+        recipientName: String,
+        recipientPhone: String,
+        recipientAddress: String,
+        isStudent: Boolean,
+        items: List<VoucherItem>,
+        totalPrice: Double,
+        paymentStatus: String,
+        advanceAmount: Double,
+        paymentMethod: String,
+        bonReelPhotoUri: String?,
+        casePhotosJson: String = "[]",
+        isExternalTransport: Boolean,
+        externalCarrierName: String,
+        externalCarrierPhone: String,
+        externalCarrierVoucherRef: String,
+        externalCost: Double,
+        remarks: String = "",
+        totalColisOverride: Int? = null,
+        totalWeightKgOverride: Double? = null,
+        pickupCin: String? = null,
+        currency: String? = null,
+        onSuccess: (Voucher) -> Unit
+    ) {
+        viewModelScope.launch {
+            val oldVoucher = repository.getVoucherById(existingId) ?: return@launch
+            if (!canEditVoucher(oldVoucher)) {
+                showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+                return@launch
+            }
+            val canonicalDeparture = repository.ensureCitySaved(departureCity)
+            val canonicalDestination = repository.ensureCitySaved(destinationCity)
+            val totalColis = totalColisOverride ?: items.sumOf { it.quantity }.coerceAtLeast(1)
+            val totalWeight = totalWeightKgOverride ?: items.sumOf { it.weightKg * it.quantity }
+            val remaining = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+
+            val normalizedCurrency = Voucher.normalizeCurrency(currency ?: oldVoucher.currency)
+            val currencySymbol = Formatters.currencySymbol(normalizedCurrency)
+            val history = oldVoucher.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    timestamp = System.currentTimeMillis(),
+                    authorName = currentAgent.value.name,
+                    actionType = "MODIFICATION",
+                    title = "Bon complété / modifié",
+                    motif = "Mise à jour des informations",
+                    changes = "montant: $totalPrice $currencySymbol, colis: $totalColis"
+                )
+            )
+
+            val newTracking = if (!manualTrackingNumber.isNullOrBlank()) manualTrackingNumber.trim() else oldVoucher.trackingNumber
+            val newDigits = newTracking.filter { it.isDigit() }.toLongOrNull()
+            val newSeq = if (newDigits != null && newDigits > 0) maxOf(oldVoucher.sequenceNumber, newDigits) else oldVoucher.sequenceNumber
+            if (newDigits != null && newDigits >= agencyConfig.value.lastSequenceNumber) {
+                repository.updateTrackingConfig(agencyConfig.value.trackingPrefix, newDigits + 1)
+            }
+
+            val updated = oldVoucher.copy(
+                trackingNumber = newTracking,
+                sequenceNumber = newSeq,
+                senderName = senderName.trim(),
+                senderCin = senderCin.trim(),
+                senderPhone = senderPhone.trim(),
+                senderAddress = senderAddress.trim(),
+                recipientName = recipientName.trim(),
+                recipientPhone = recipientPhone.trim(),
+                recipientAddress = recipientAddress.trim(),
+                recipientDestination = canonicalDestination,
+                isStudent = false,
+                departureCity = canonicalDeparture,
+                destinationCity = canonicalDestination,
+                itemsJson = Voucher.serializeItems(items),
+                totalColis = totalColis,
+                totalWeightKg = totalWeight,
+                totalPrice = totalPrice,
+                currency = normalizedCurrency,
+                advanceAmount = advanceAmount,
+                remainingAmount = remaining,
+                paymentStatus = paymentStatus,
+                paymentMethod = paymentMethod,
+                bonReelPhotoUri = bonReelPhotoUri ?: oldVoucher.bonReelPhotoUri,
+                casePhotosJson = casePhotosJson,
+                isExternalTransport = isExternalTransport,
+                externalCarrierName = if (isExternalTransport) externalCarrierName.trim() else "",
+                externalCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else "",
+                externalCarrierVoucherRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else "",
+                externalCost = if (isExternalTransport) externalCost else 0.0,
+                pickupCin = pickupCin?.trim()?.uppercase(Locale.US) ?: oldVoucher.pickupCin,
+                remarks = remarks.trim(),
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+
+            val changedFields = Voucher.buildChangedFieldsSummary(oldVoucher, updated)
+            val outcome = repository.updateAndSyncVoucher(
+                oldVoucher = oldVoucher,
+                updatedVoucher = updated,
+                changedFields = changedFields
+            )
+            when (outcome) {
+                is SyncOutcome.Confirmed -> {
+                    val saved = outcome.voucher ?: updated
+                    lastDepartureCity.value = canonicalDeparture
+                    editingVoucher.value = null
+                    activeVoucher.value = saved
+                    showToast(outcome.message)
+                    onSuccess(saved)
+                }
+                is SyncOutcome.QueuedOffline -> {
+                    val saved = outcome.voucher ?: updated
+                    lastDepartureCity.value = canonicalDeparture
+                    editingVoucher.value = null
+                    activeVoucher.value = saved
+                    showToast(outcome.message)
+                    onSuccess(saved)
+                }
+                is SyncOutcome.VersionConflict, is SyncOutcome.Rejected -> {
+                    editingVoucher.value = null
+                    handleSyncOutcome(outcome)
+                }
+            }
+        }
+    }
+
+    // Tracking / Barcode Scanner with Proprietary Security Decoding & Role Check
+    fun scanBarcodePayload(rawPayload: String) {
+        viewModelScope.launch {
+            val decodeResult = com.example.util.LoyalisBarcodeSecurity.decodeBarcodePayload(rawPayload)
+            decodeResult.onSuccess { trackingNumber ->
+                val found = repository.findByTrackingNumber(trackingNumber)
+                val session = _currentSession.value
+                if (found != null && session != null) {
+                    scannedVoucher.value = found
+                    scanErrorMessage.value = null
+                    isBarcodeVerified.value = true
+                    scanSuccessNotice.value = "Code-barres authentifié : Bon N° $trackingNumber chargé automatiquement !"
+                } else {
+                    scannedVoucher.value = null
+                    isBarcodeVerified.value = false
+                    scanErrorMessage.value = "Bon N° $trackingNumber authentifié mais introuvable."
+                    scanSuccessNotice.value = null
+                }
+            }.onFailure { err ->
+                scannedVoucher.value = null
+                isBarcodeVerified.value = false
+                scanErrorMessage.value = err.message ?: "Code-barres invalide ou non autorisé."
+                scanSuccessNotice.value = null
+            }
+        }
+    }
+
+    fun searchTracking(trackingNumber: String) {
+        viewModelScope.launch {
+            val clean = trackingNumber.trim()
+            val found = repository.findByTrackingNumber(clean)
+            val session = _currentSession.value
+            if (found != null && session != null) {
+                scannedVoucher.value = found
+                scanErrorMessage.value = null
+                isBarcodeVerified.value = true
+                scanSuccessNotice.value = "Bon N° $clean trouvé avec succès !"
+            } else {
+                scannedVoucher.value = null
+                isBarcodeVerified.value = false
+                scanErrorMessage.value = "Aucun bon trouvé avec le numéro $clean"
+                scanSuccessNotice.value = null
+            }
+        }
+    }
+
+    fun updateVoucherPhotos(
+        voucher: Voucher,
+        bonReelPhotoUri: String?,
+        casePhotosJson: String
+    ) {
+        viewModelScope.launch {
+            val updated = voucher.copy(
+                bonReelPhotoUri = bonReelPhotoUri,
+                casePhotosJson = casePhotosJson,
+                updatedAt = System.currentTimeMillis()
+            )
+            repository.updateVoucher(updated)
+            if (activeVoucher.value?.id == voucher.id) {
+                activeVoucher.value = updated
+            }
+            if (scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = updated
+            }
+            showToast("Photos du bon #${voucher.trackingNumber} enregistrées.")
+        }
+    }
+
+    fun clearScannedVoucher() {
+        scannedVoucher.value = null
+        scanErrorMessage.value = null
+        isBarcodeVerified.value = false
+        scanSuccessNotice.value = null
+    }
+
+    fun clearDatabase(onDone: () -> Unit = {}) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Réinitialisation locale réservée à l'administrateur.")
+            return
+        }
+        viewModelScope.launch {
+            repository.clearDatabase()
+            activeVoucher.value = null
+            scannedVoucher.value = null
+            clearSelection()
+            showToast("Base de données vidée ! Téléphone prêt pour une nouvelle utilisation.")
+            onDone()
+        }
+    }
+
+    fun importCsvVouchers(
+        vouchers: List<Voucher>,
+        queueForSheetsSync: Boolean,
+        onComplete: (Int) -> Unit = {}
+    ) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Action réservée à l'Administrateur.")
+            onComplete(0)
+            return
+        }
+        viewModelScope.launch {
+            val inserted = repository.importVouchersFromCsv(vouchers, queueForSheetsSync)
+            if (inserted > 0) {
+                showToast(
+                    if (queueForSheetsSync) {
+                        "$inserted bon(s) importé(s) et en attente de synchronisation."
+                    } else {
+                        "$inserted bon(s) ancien(s) importé(s) dans l'application."
+                    }
+                )
+                if (queueForSheetsSync && networkObserver.isCurrentlyConnected()) {
+                    syncGoogleSheetsNow(silent = false)
+                }
+            } else {
+                showToast("Aucun nouveau bon à importer (doublons ignorés).")
+            }
+            onComplete(inserted)
+        }
+    }
+
+    fun updateTrackingSettings(prefix: String, nextSequence: Long) {
+        viewModelScope.launch {
+            repository.updateTrackingConfig(prefix, nextSequence)
+            showToast("Paramètres du N° de suivi enregistrés : $prefix$nextSequence")
+        }
+    }
+
+    fun updateAgencyConfig(config: AgencyConfig) {
+        viewModelScope.launch {
+            repository.updateAgencyConfig(config)
+            showToast("Configuration agence mise à jour avec succès !")
+        }
+    }
+
+    suspend fun getNextTrackingNumber(): String {
+        return repository.getNextTrackingNumber()
+    }
+
+    suspend fun getExcelCsv(): String {
+        return Formatters.exportToExcelCsv(rawVouchers.value)
+    }
+
+    fun addCity(name: String) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Gestion des villes réservée à l'administrateur.")
+            return
+        }
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.addCustomCity(clean)
+            showToast("Ville \"$saved\" ajoutée à vos destinations")
+        }
+    }
+
+    fun deleteCity(id: String) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Gestion des villes réservée à l'administrateur.")
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteCity(id)
+            showToast("Ville retirée de la liste")
+        }
+    }
+
+    fun saveUserProfile(name: String, agencyCity: String, cities: List<String>, onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            val isAdmin = _currentSession.value?.isAdmin == true
+            val cleanName = name.trim().ifBlank { currentAgent.value.name.ifBlank { if (isAdmin) "Administrateur" else "Agent" } }
+            val cleanCity = if (isAdmin) {
+                "Agadir"
+            } else {
+                SavedCity.toTitleCase(agencyCity.trim().ifBlank { "Casablanca" })
+            }
+
+            if (isAdmin) {
+                repository.saveProfileSetup(cleanName, "Agadir", cities)
+                lastDepartureCity.value = "Agadir"
+            } else {
+                repository.saveProfileSetup(cleanName, cleanCity, cities)
+                repository.updateSavedUserProfile(cleanName, cleanCity)
+                lastUserName.value = cleanName
+                lastAgencyCity.value = cleanCity
+                lastDepartureCity.value = cleanCity
+            }
+
+            currentAgent.value = currentAgent.value.copy(
+                name = cleanName,
+                agencyCity = cleanCity
+            )
+            _currentSession.value = _currentSession.value?.copy(
+                name = cleanName,
+                agencyCity = cleanCity
+            )
+            showToast("Profil de $cleanName ($cleanCity) enregistré !")
+            onComplete()
+        }
+    }
+
+    fun matchCity(input: String): String {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return ""
+        val normalized = SavedCity.normalize(trimmed)
+        val match = allCities.value.firstOrNull { it.normalizedName == normalized }
+        return match?.name ?: SavedCity.toTitleCase(trimmed)
+    }
+}

@@ -1,0 +1,514 @@
+package com.example.data.remote
+
+import com.example.data.model.Voucher
+import com.example.util.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class ServerHistoryEntry(
+    val timestamp: String,
+    val action: String,
+    val trackingNumber: String,
+    val userId: String,
+    val userName: String,
+    val role: String,
+    val oldVersion: Long,
+    val newVersion: Long,
+    val changedFields: String,
+    val details: String,
+    val requestId: String
+)
+
+sealed class ApiResponse<out T> {
+    data class Success<T>(
+        val data: T,
+        val message: String = "",
+        val duplicatePrevented: Boolean = false
+    ) : ApiResponse<T>()
+
+    data class Error(
+        val code: String,
+        val message: String,
+        val serverVoucher: Voucher? = null,
+        val isNetworkError: Boolean = false
+    ) : ApiResponse<Nothing>() {
+        val isVersionConflict: Boolean get() = code == "VERSION_CONFLICT"
+        val isDuplicateTracking: Boolean get() = code == "DUPLICATE_TRACKING"
+        val isUnauthorized: Boolean get() = code == "UNAUTHORIZED" || code == "SESSION_EXPIRED" || code == "ACCOUNT_SUSPENDED"
+        val isAccountSuspended: Boolean get() = code == "ACCOUNT_SUSPENDED"
+        val isForbidden: Boolean get() = code == "FORBIDDEN"
+    }
+}
+
+class GoogleSheetsApiClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun ping(webAppUrl: String): ApiResponse<String> {
+        val payload = JSONObject().put("action", "ping")
+        return executeJson(webAppUrl, payload) { json ->
+            json.optString("service", "Loyalis Trans Sheets API")
+        }
+    }
+
+    suspend fun login(webAppUrl: String, username: String, pin: String): ApiResponse<UserSession> {
+        val payload = JSONObject()
+            .put("action", "login")
+            .put("username", username.trim())
+            .put("pin", pin.trim())
+
+        return executeJson(webAppUrl, payload) { json ->
+            val token = json.optString("token", "")
+            val expiresAt = json.optLong("expiresAt", System.currentTimeMillis() + 30L * 24 * 3600 * 1000)
+            val userObj = json.getJSONObject("user")
+            if (token.isBlank()) {
+                throw IllegalStateException("Jeton serveur absent de la réponse.")
+            }
+            parseUserSession(token, expiresAt, userObj)
+        }
+    }
+
+    suspend fun loginSimpleUser(webAppUrl: String, name: String, agencyCity: String): ApiResponse<UserSession> {
+        val payload = JSONObject()
+            .put("action", "loginUser")
+            .put("name", name.trim())
+            .put("agencyCity", agencyCity.trim())
+
+        return executeJson(webAppUrl, payload) { json ->
+            val token = json.optString("token", "")
+            val expiresAt = json.optLong("expiresAt", System.currentTimeMillis() + 30L * 24 * 3600 * 1000)
+            val userObj = json.getJSONObject("user")
+            if (token.isBlank()) {
+                throw IllegalStateException("Jeton serveur absent de la réponse.")
+            }
+            parseUserSession(token, expiresAt, userObj)
+        }
+    }
+
+    suspend fun whoAmI(webAppUrl: String, token: String): ApiResponse<UserSession> {
+        val payload = JSONObject()
+            .put("action", "whoami")
+            .put("token", token)
+
+        return executeJson(webAppUrl, payload) { json ->
+            val expiresAt = json.optLong("expiresAt", System.currentTimeMillis() + 12L * 3600 * 1000)
+            val userObj = json.getJSONObject("user")
+            parseUserSession(token, expiresAt, userObj)
+        }
+    }
+
+    data class VouchersAndUser(
+        val vouchers: List<Voucher>,
+        val user: UserSession? = null
+    )
+
+    suspend fun listVouchers(webAppUrl: String, token: String): ApiResponse<List<Voucher>> {
+        return when (val res = listVouchersWithUser(webAppUrl, token)) {
+            is ApiResponse.Success -> ApiResponse.Success(res.data.vouchers, res.message, res.duplicatePrevented)
+            is ApiResponse.Error -> res
+        }
+    }
+
+    suspend fun listVouchersWithUser(
+        webAppUrl: String,
+        token: String,
+        currentExpiresAt: Long = System.currentTimeMillis() + 30L * 24 * 3600 * 1000
+    ): ApiResponse<VouchersAndUser> {
+        val payload = JSONObject()
+            .put("action", "listVouchers")
+            .put("token", token)
+
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("vouchers") ?: JSONArray()
+            val list = mutableListOf<Voucher>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(parseVoucherFromJson(obj))
+            }
+            val userObj = json.optJSONObject("user")
+            val parsedUser = if (userObj != null) {
+                parseUserSession(token, currentExpiresAt, userObj)
+            } else null
+            VouchersAndUser(vouchers = list, user = parsedUser)
+        }
+    }
+
+    suspend fun createVoucher(
+        webAppUrl: String,
+        token: String,
+        requestId: String,
+        voucher: Voucher
+    ): ApiResponse<Voucher> {
+        val payload = JSONObject()
+            .put("action", "createVoucher")
+            .put("token", token)
+            .put("requestId", requestId)
+            .put("voucher", serializeVoucherToJson(voucher))
+
+        return executeJson(webAppUrl, payload) { json ->
+            parseVoucherFromJson(json.getJSONObject("voucher"), existingLocal = voucher)
+        }
+    }
+
+    suspend fun updateVoucher(
+        webAppUrl: String,
+        token: String,
+        requestId: String,
+        originalTrackingNumber: String,
+        expectedVersion: Long,
+        changedFields: String,
+        forceOverwrite: Boolean,
+        voucher: Voucher
+    ): ApiResponse<Voucher> {
+        val payload = JSONObject()
+            .put("action", "updateVoucher")
+            .put("token", token)
+            .put("requestId", requestId)
+            .put("originalTrackingNumber", originalTrackingNumber)
+            .put("expectedVersion", expectedVersion)
+            .put("changedFields", changedFields)
+            .put("forceOverwrite", forceOverwrite)
+            .put("voucher", serializeVoucherToJson(voucher))
+
+        return executeJson(webAppUrl, payload) { json ->
+            parseVoucherFromJson(json.getJSONObject("voucher"), existingLocal = voucher)
+        }
+    }
+
+    suspend fun deleteVoucher(
+        webAppUrl: String,
+        token: String,
+        requestId: String,
+        trackingNumber: String
+    ): ApiResponse<String> {
+        val payload = JSONObject()
+            .put("action", "deleteVoucher")
+            .put("token", token)
+            .put("requestId", requestId)
+            .put("trackingNumber", trackingNumber)
+
+        return executeJson(webAppUrl, payload) { json ->
+            json.optString("message", "Bon supprimé.")
+        }
+    }
+
+    suspend fun getHistory(
+        webAppUrl: String,
+        token: String,
+        limit: Int = 100
+    ): ApiResponse<List<ServerHistoryEntry>> {
+        val payload = JSONObject()
+            .put("action", "getHistory")
+            .put("token", token)
+            .put("limit", limit)
+
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("history") ?: JSONArray()
+            val list = mutableListOf<ServerHistoryEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    ServerHistoryEntry(
+                        timestamp = obj.optString("timestamp", ""),
+                        action = obj.optString("action", ""),
+                        trackingNumber = obj.optString("trackingNumber", ""),
+                        userId = obj.optString("userId", ""),
+                        userName = obj.optString("userName", ""),
+                        role = obj.optString("role", ""),
+                        oldVersion = obj.optLong("oldVersion", 0L),
+                        newVersion = obj.optLong("newVersion", 0L),
+                        changedFields = obj.optString("changedFields", ""),
+                        details = obj.optString("details", ""),
+                        requestId = obj.optString("requestId", "")
+                    )
+                )
+            }
+            list
+        }
+    }
+
+    private suspend fun <T> executeJson(
+        webAppUrl: String,
+        payload: JSONObject,
+        parser: (JSONObject) -> T
+    ): ApiResponse<T> = withContext(Dispatchers.IO) {
+        val cleanUrl = webAppUrl.trim()
+        if (cleanUrl.isBlank()) {
+            return@withContext ApiResponse.Error(
+                code = "MISSING_URL",
+                message = "URL Google Apps Script non configurée. Renseignez l'URL /exec dans les paramètres serveur."
+            )
+        }
+        if (!cleanUrl.startsWith("https://")) {
+            return@withContext ApiResponse.Error(
+                code = "INVALID_URL",
+                message = "L'URL Apps Script doit commencer par https://"
+            )
+        }
+
+        try {
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .addHeader("Accept", "application/json")
+                .addHeader("User-Agent", "LoyalisTrans-Android/1.0")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty().trim()
+                if (rawBody.startsWith("<") || rawBody.contains("<!DOCTYPE html", ignoreCase = true)) {
+                    return@withContext ApiResponse.Error(
+                        code = "HTML_RESPONSE",
+                        message = "Le serveur Apps Script a renvoyé une page HTML (vérifiez que le déploiement Web App autorise l'accès à 'Tout le monde')."
+                    )
+                }
+
+                if (rawBody.isBlank()) {
+                    return@withContext ApiResponse.Error(
+                        code = "EMPTY_RESPONSE",
+                        message = "Réponse vide du serveur (HTTP ${response.code})."
+                    )
+                }
+
+                val json = JSONObject(rawBody)
+                val success = json.optBoolean("success", false)
+                val message = json.optString("message", "")
+
+                if (!response.isSuccessful || !success) {
+                    val code = json.optString("code", "HTTP_${response.code}")
+                    val serverVoucherObj = json.optJSONObject("serverVoucher") ?: json.optJSONObject("voucher")
+                    val serverVoucher = serverVoucherObj?.let { parseVoucherFromJson(it) }
+                    return@withContext ApiResponse.Error(
+                        code = code,
+                        message = message.ifBlank { "Erreur serveur ($code)" },
+                        serverVoucher = serverVoucher
+                    )
+                }
+
+                val parsed = parser(json)
+                val duplicatePrevented = json.optBoolean("duplicatePrevented", false)
+                ApiResponse.Success(
+                    data = parsed,
+                    message = message,
+                    duplicatePrevented = duplicatePrevented
+                )
+            }
+        } catch (e: IOException) {
+            ApiResponse.Error(
+                code = "NETWORK_ERROR",
+                message = "Connexion réseau impossible : ${e.localizedMessage ?: "Hors ligne"}",
+                isNetworkError = true
+            )
+        } catch (e: Exception) {
+            ApiResponse.Error(
+                code = "PARSE_OR_CLIENT_ERROR",
+                message = "Réponse serveur invalide : ${e.localizedMessage ?: e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun parseUserSession(token: String, expiresAt: Long, userObj: JSONObject): UserSession {
+        val role = userObj.optString("role", "USER").uppercase()
+        val isAdmin = role == "ADMIN"
+        return UserSession(
+            token = token,
+            expiresAt = expiresAt,
+            userId = userObj.optString("userId", ""),
+            username = userObj.optString("username", ""),
+            name = userObj.optString("name", userObj.optString("username", "")),
+            role = if (isAdmin) "ADMIN" else "USER",
+            agencyCity = if (isAdmin) "Agadir" else userObj.optString("agencyCity", "Casablanca").ifBlank { "Casablanca" },
+            canDelete = userObj.optBoolean("canDelete", isAdmin),
+            canValidate = userObj.optBoolean("canValidate", true)
+        )
+    }
+
+    fun serializeVoucherToJson(v: Voucher): JSONObject {
+        val heureCreation = Formatters.formatTime(v.createdAt)
+        return JSONObject()
+            .put("trackingNumber", v.trackingNumber)
+            .put("date", v.date)
+            .put("heureCreation", heureCreation)
+            .put("departureCity", v.departureCity)
+            .put("destinationCity", v.destinationCity)
+            .put("senderName", v.senderName)
+            .put("senderCin", v.senderCin)
+            .put("senderPhone", v.senderPhone)
+            .put("senderAddress", v.senderAddress)
+            .put("recipientName", v.recipientName)
+            .put("recipientPhone", v.recipientPhone)
+            .put("recipientAddress", v.recipientAddress)
+            .put("totalColis", v.totalColis)
+            .put("totalWeightKg", v.totalWeightKg)
+            .put("totalPrice", v.totalPrice)
+            .put("currency", v.normalizedCurrency)
+            .put("advanceAmount", v.advanceAmount)
+            .put("remainingAmount", v.remainingAmount)
+            .put("paymentStatus", v.paymentStatus)
+            .put("paymentMethod", v.paymentMethod)
+            .put("status", v.status)
+            .put("isValidated", v.isValidated)
+            .put("validatedBy", v.validatedBy)
+            .put("remarks", v.remarks)
+            .put("retrievalCode", v.retrievalCode)
+            .put("pickupCin", v.pickupCin)
+            .put("isExternalTransport", v.isExternalTransport)
+            .put("externalCarrierName", if (v.isExternalTransport) v.externalCarrierName else "")
+            .put("externalCarrierVoucherRef", if (v.isExternalTransport) v.externalCarrierVoucherRef else "")
+            .put("externalCost", if (v.isExternalTransport) v.externalCost else 0.0)
+            .put("detailArticles", v.toSheetItemsDetail())
+            .put("userId", v.userId)
+            .put("version", v.version)
+    }
+
+    fun parseVoucherFromJson(obj: JSONObject, existingLocal: Voucher? = null): Voucher {
+        val tracking = obj.optString("trackingNumber", existingLocal?.trackingNumber ?: "").trim()
+        val destCity = obj.optString("destinationCity", existingLocal?.destinationCity ?: "Casablanca").ifBlank { "Casablanca" }
+        val depCity = obj.optString("departureCity", existingLocal?.departureCity ?: "Casablanca").ifBlank { "Casablanca" }
+        val status = obj.optString("status", existingLocal?.status ?: "EN_ATTENTE").ifBlank { "EN_ATTENTE" }
+        val detailArticles = obj.optString("detailArticles", "")
+
+        val parsedItems = Voucher.parseItemsFromSheetDetail(detailArticles, status)
+        val itemsJson = when {
+            parsedItems.isNotEmpty() -> Voucher.serializeItems(parsedItems)
+            existingLocal != null && existingLocal.itemsJson != "[]" -> existingLocal.itemsJson
+            else -> "[]"
+        }
+
+        val seqDigits = tracking.filter { it.isDigit() }.toLongOrNull()
+        val seqNum = maxOf(seqDigits ?: 1L, existingLocal?.sequenceNumber ?: 1L)
+
+        val deterministicId = existingLocal?.id
+            ?: UUID.nameUUIDFromBytes("loyalis-sheet-$tracking".lowercase().toByteArray()).toString()
+
+        val createdEpoch = existingLocal?.createdAt ?: parseDateAndTimeMillis(
+            obj.optString("date", ""),
+            obj.optString("heureCreation", "")
+        )
+
+        val serverCreator = obj.optString("createdByName", "").trim()
+        val resolvedHistoryJson = run {
+            val baseHistory = (existingLocal?.historyJson ?: "[]").ifBlank { "[]" }
+            if (serverCreator.isBlank()) {
+                baseHistory
+            } else {
+                val parsedHist = (existingLocal ?: Voucher(
+                    trackingNumber = tracking,
+                    date = "",
+                    senderName = "",
+                    senderPhone = "",
+                    recipientName = "",
+                    recipientDestination = destCity,
+                    recipientPhone = "",
+                    historyJson = baseHistory
+                )).parseHistory().toMutableList()
+                val creationIdx = parsedHist.indexOfFirst { it.actionType == "CREATION" }
+                if (creationIdx >= 0) {
+                    if (parsedHist[creationIdx].authorName.isBlank() || parsedHist[creationIdx].authorName == "Agent") {
+                        parsedHist[creationIdx] = parsedHist[creationIdx].copy(authorName = serverCreator)
+                    }
+                } else {
+                    parsedHist.add(
+                        0,
+                        com.example.data.model.AuditEntry(
+                            timestamp = createdEpoch,
+                            authorName = serverCreator,
+                            actionType = "CREATION",
+                            title = "Bon créé en agence",
+                            motif = "Synchronisé depuis Google Sheets"
+                        )
+                    )
+                }
+                Voucher.serializeHistory(parsedHist)
+            }
+        }
+
+        return Voucher(
+            id = deterministicId,
+            trackingNumber = tracking,
+            sequenceNumber = seqNum,
+            date = obj.optString("date", existingLocal?.date ?: ""),
+            createdAt = createdEpoch,
+            updatedAt = System.currentTimeMillis(),
+            senderName = obj.optString("senderName", existingLocal?.senderName ?: ""),
+            senderCin = obj.optString("senderCin", existingLocal?.senderCin ?: ""),
+            senderPhone = obj.optString("senderPhone", existingLocal?.senderPhone ?: ""),
+            senderAddress = obj.optString("senderAddress", existingLocal?.senderAddress ?: ""),
+            recipientName = obj.optString("recipientName", existingLocal?.recipientName ?: ""),
+            recipientDestination = destCity,
+            recipientPhone = obj.optString("recipientPhone", existingLocal?.recipientPhone ?: ""),
+            recipientAddress = obj.optString("recipientAddress", existingLocal?.recipientAddress ?: ""),
+            isStudent = false,
+            departureCity = depCity,
+            destinationCity = destCity,
+            itemsJson = itemsJson,
+            totalColis = obj.optInt("totalColis", existingLocal?.totalColis ?: 1).coerceAtLeast(1),
+            totalWeightKg = obj.optDouble("totalWeightKg", existingLocal?.totalWeightKg ?: 0.0),
+            totalPrice = obj.optDouble("totalPrice", existingLocal?.totalPrice ?: 0.0),
+            currency = run {
+                val serverCurrency = obj.optString("currency", "").trim()
+                if (serverCurrency.isNotBlank()) {
+                    Voucher.normalizeCurrency(serverCurrency)
+                } else {
+                    Voucher.normalizeCurrency(existingLocal?.currency ?: Voucher.CURRENCY_DH)
+                }
+            },
+            paymentStatus = obj.optString("paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE"),
+            advanceAmount = obj.optDouble("advanceAmount", existingLocal?.advanceAmount ?: 0.0),
+            remainingAmount = obj.optDouble("remainingAmount", existingLocal?.remainingAmount ?: 0.0),
+            paymentMethod = obj.optString("paymentMethod", existingLocal?.paymentMethod ?: "ESPECES"),
+            status = status,
+            isValidated = obj.optBoolean("isValidated", existingLocal?.isValidated ?: false),
+            validatedBy = obj.optString("validatedBy", existingLocal?.validatedBy ?: ""),
+            validatedAt = existingLocal?.validatedAt,
+            validationNotes = existingLocal?.validationNotes ?: "",
+            bonReelPhotoUri = existingLocal?.bonReelPhotoUri,
+            casePhotosJson = existingLocal?.casePhotosJson ?: "[]",
+            isExternalTransport = obj.optBoolean("isExternalTransport", existingLocal?.isExternalTransport ?: false),
+            externalCarrierName = obj.optString("externalCarrierName", existingLocal?.externalCarrierName ?: ""),
+            externalCarrierPhone = existingLocal?.externalCarrierPhone ?: "",
+            externalCarrierVoucherRef = obj.optString("externalCarrierVoucherRef", existingLocal?.externalCarrierVoucherRef ?: ""),
+            externalCost = obj.optDouble("externalCost", existingLocal?.externalCost ?: 0.0),
+            externalPaymentStatus = existingLocal?.externalPaymentStatus ?: "UNPAID",
+            retrievalCode = obj.optString("retrievalCode", existingLocal?.retrievalCode ?: ""),
+            pickupCin = obj.optString("pickupCin", existingLocal?.pickupCin ?: ""),
+            remarks = obj.optString("remarks", existingLocal?.remarks ?: ""),
+            historyJson = resolvedHistoryJson,
+            userId = obj.optString("userId", existingLocal?.userId ?: ""),
+            serverCreatedAt = obj.optString("createdAt", existingLocal?.serverCreatedAt ?: ""),
+            serverUpdatedAt = obj.optString("updatedAt", existingLocal?.serverUpdatedAt ?: ""),
+            updatedByUserId = obj.optString("updatedByUserId", existingLocal?.updatedByUserId ?: ""),
+            version = obj.optLong("version", existingLocal?.version ?: 1L).coerceAtLeast(1L),
+            syncStatus = Voucher.SYNC_STATUS_SYNCED,
+            pendingRequestId = "",
+            syncError = ""
+        )
+    }
+
+    private fun parseDateAndTimeMillis(dateStr: String, timeStr: String): Long {
+        return try {
+            val cleanDate = dateStr.trim()
+            val cleanTime = timeStr.trim().ifBlank { "12:00" }
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+            sdf.parse("$cleanDate $cleanTime")?.time ?: System.currentTimeMillis()
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+    }
+}

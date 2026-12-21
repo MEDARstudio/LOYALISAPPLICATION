@@ -1,0 +1,2179 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.data.local.AgencyConfigDao
+import com.example.data.local.AgentProfileDao
+import com.example.data.local.SavedCityDao
+import com.example.data.local.VoucherDao
+import com.example.util.PhotoStorageHelper
+import com.example.data.model.AgencyConfig
+import com.example.data.model.AgentProfile
+import com.example.data.model.AuditEntry
+import com.example.data.model.SavedCity
+import com.example.data.model.Voucher
+import com.example.data.model.VoucherItem
+import com.example.data.remote.ApiResponse
+import com.example.data.remote.GoogleSheetsApiClient
+import com.example.data.remote.ServerHistoryEntry
+import com.example.data.remote.SessionManager
+import com.example.data.remote.UserSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+sealed class SyncOutcome {
+    data class Confirmed(val message: String, val voucher: Voucher? = null) : SyncOutcome()
+    data class QueuedOffline(val message: String, val voucher: Voucher? = null) : SyncOutcome()
+    data class VersionConflict(val message: String, val localVoucher: Voucher, val serverVoucher: Voucher?) : SyncOutcome()
+    data class Rejected(val code: String, val message: String) : SyncOutcome()
+}
+
+data class FullSyncSummary(
+    val pushedCount: Int = 0,
+    val pulledCount: Int = 0,
+    val conflictCount: Int = 0,
+    val errorCount: Int = 0,
+    val autoResolvedCount: Int = 0,
+    val message: String = "",
+    val unauthorized: Boolean = false,
+    val updatedSession: UserSession? = null
+)
+
+class VoucherRepository(
+    private val voucherDao: VoucherDao,
+    private val agentProfileDao: AgentProfileDao,
+    private val agencyConfigDao: AgencyConfigDao,
+    private val savedCityDao: SavedCityDao,
+    private val apiClient: GoogleSheetsApiClient = GoogleSheetsApiClient(),
+    private val sessionManager: SessionManager? = null
+) {
+    val allVouchers: Flow<List<Voucher>> = voucherDao.getAllVouchers()
+    val allProfiles: Flow<List<AgentProfile>> = agentProfileDao.getAllProfiles()
+    val agencyConfig: Flow<AgencyConfig?> = agencyConfigDao.getConfig()
+    val allCities: Flow<List<SavedCity>> = savedCityDao.getAllCities()
+    val unsyncedCount: Flow<Int> = voucherDao.observeUnsyncedCount()
+
+    private val syncMutex = Mutex()
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun initializeDefaults() = withContext(Dispatchers.IO) {
+        // Initialize Default Admin (010904 / 010904)
+        val admin = agentProfileDao.getProfileByUsername("010904")
+        if (admin == null) {
+            val defaultAdmin = AgentProfile(
+                id = "admin-master-010904",
+                name = "Administrateur",
+                username = "010904",
+                password = "010904",
+                role = "ADMIN",
+                agencyCity = "Agadir",
+                canDelete = true,
+                canValidate = true,
+                isActive = true
+            )
+            val agentCasa = AgentProfile(
+                id = "agent-omar-casa",
+                name = "Omar",
+                username = "omar.casa",
+                password = "password",
+                role = "AGENT",
+                agencyCity = "Casablanca",
+                canDelete = false,
+                canValidate = true,
+                isActive = true
+            )
+            agentProfileDao.insertAll(listOf(defaultAdmin, agentCasa))
+        }
+
+        // Initialize AgencyConfig if missing
+        if (agencyConfigDao.getConfigSnapshot() == null) {
+            agencyConfigDao.saveConfig(
+                AgencyConfig(
+                    agencyName = "LOYALIS Trans CASABLANCA",
+                    agentName = "",
+                    activeUsername = "010904",
+                    agencyCity = "Casablanca",
+                    agencyPhone = "+212 781-612019",
+                    managerEmail = "mmlprod.infos@gmail.com",
+                    agencyAddress = "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca",
+                    trackingPrefix = "LT-",
+                    googleSheetsUrl = AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL,
+                    currency = "EUR"
+                )
+            )
+        } else {
+            val existing = agencyConfigDao.getConfigSnapshot()
+            if (existing != null) {
+                val updatedEmail = if (existing.managerEmail.isBlank() || existing.managerEmail == "loyalistrans@gmail.com") {
+                    "mmlprod.infos@gmail.com"
+                } else {
+                    existing.managerEmail
+                }
+                val updatedUrl = existing.googleSheetsUrl.ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+                if (updatedEmail != existing.managerEmail || updatedUrl != existing.googleSheetsUrl) {
+                    agencyConfigDao.saveConfig(
+                        existing.copy(
+                            managerEmail = updatedEmail,
+                            googleSheetsUrl = updatedUrl
+                        )
+                    )
+                }
+            }
+        }
+
+        // Seed default Moroccan cities if empty
+        if (savedCityDao.countCities() == 0) {
+            val defaultCities = listOf(
+                "Agadir", "Casablanca", "Marrakech", "Rabat", "Tanger", "Fès", "Meknès",
+                "Oujda", "Laâyoune", "Dakhla", "Tétouan", "Kenitra", "Safi", "Mohammedia",
+                "El Jadida", "Béni Mellal", "Nador", "Taroudant", "Tiznit", "Guelmim",
+                "Errachidia", "Ouarzazate"
+            ).map { SavedCity(name = it, normalizedName = SavedCity.normalize(it)) }
+            savedCityDao.insertCities(defaultCities)
+        }
+
+        // Cleanup any legacy demo vouchers so the user starts completely clean
+        val demoTracking = listOf("0000001", "0000002", "0000003", "0000004")
+        demoTracking.forEach { num ->
+            val demo = voucherDao.findByTrackingNumber(num)
+            if (demo != null) {
+                voucherDao.deleteVoucher(demo)
+            }
+        }
+
+        // Repair / backfill sequence numbers for any legacy vouchers that had sequenceNumber <= 1 but have digits in trackingNumber
+        val existingVouchers = voucherDao.getVouchersSnapshot()
+        for (v in existingVouchers) {
+            val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull()
+            if (digits != null && digits > 0 && v.sequenceNumber <= 1) {
+                voucherDao.updateVoucher(v.copy(sequenceNumber = digits))
+            }
+        }
+
+        // Ensure agencyConfig.lastSequenceNumber is at least higher than existing vouchers
+        val currentConfig = agencyConfigDao.getConfigSnapshot()
+        if (currentConfig != null) {
+            val maxSeq = voucherDao.getMaxSequenceNumber() ?: 0L
+            val maxFromTracking = existingVouchers.maxOfOrNull { v ->
+                val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+                maxOf(v.sequenceNumber, digits)
+            } ?: 0L
+            val highest = maxOf(maxSeq, maxFromTracking)
+            if (highest >= currentConfig.lastSequenceNumber) {
+                agencyConfigDao.saveConfig(currentConfig.copy(lastSequenceNumber = highest + 1))
+            }
+        }
+    }
+
+    data class GeneratedTracking(
+        val trackingNumber: String,
+        val sequenceNumber: Long
+    )
+
+    suspend fun generateNextTrackingNumber(): GeneratedTracking = withContext(Dispatchers.IO) {
+        val config = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val maxFromDb = voucherDao.getMaxSequenceNumber() ?: 0L
+        val allVouchers = voucherDao.getVouchersSnapshot()
+        val maxFromTracking = allVouchers.maxOfOrNull { v ->
+            val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            maxOf(v.sequenceNumber, digits)
+        } ?: 0L
+
+        val nextSeq = maxOf(config.lastSequenceNumber, maxFromDb + 1, maxFromTracking + 1)
+        val prefix = config.trackingPrefix.ifBlank { "LT-" }
+        val generated = "$prefix${String.format(Locale.US, "%06d", nextSeq)}"
+
+        // Advance sequence number in database configuration so future calls and UI advance immediately
+        agencyConfigDao.saveConfig(config.copy(lastSequenceNumber = nextSeq + 1))
+
+        GeneratedTracking(
+            trackingNumber = generated,
+            sequenceNumber = nextSeq
+        )
+    }
+
+    suspend fun getNextTrackingNumber(): String = withContext(Dispatchers.IO) {
+        generateNextTrackingNumber().trackingNumber
+    }
+
+    suspend fun updateTrackingConfig(prefix: String, nextSequence: Long) = withContext(Dispatchers.IO) {
+        val current = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        agencyConfigDao.saveConfig(
+            current.copy(
+                trackingPrefix = prefix.trim(),
+                lastSequenceNumber = nextSequence
+            )
+        )
+    }
+
+    suspend fun updateAgencyConfig(updated: AgencyConfig) = withContext(Dispatchers.IO) {
+        agencyConfigDao.saveConfig(updated)
+    }
+
+    suspend fun getLastDepartureCity(): String = withContext(Dispatchers.IO) {
+        val cfg = agencyConfigDao.getConfigSnapshot()
+        if (!cfg?.agencyCity.isNullOrBlank()) {
+            cfg!!.agencyCity
+        } else {
+            val lastVoucher = voucherDao.getVouchersSnapshot().maxByOrNull { it.createdAt }
+            lastVoucher?.departureCity ?: "Casablanca"
+        }
+    }
+
+    suspend fun setLastDepartureCity(city: String) = withContext(Dispatchers.IO) {
+        val clean = city.trim()
+        if (clean.isNotBlank()) {
+            val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            agencyConfigDao.saveConfig(cfg.copy(agencyCity = clean))
+        }
+    }
+
+    suspend fun getVoucherById(id: String): Voucher? = withContext(Dispatchers.IO) {
+        voucherDao.getVouchersSnapshot().firstOrNull { it.id == id }
+    }
+
+    suspend fun insertVoucher(voucher: Voucher) = withContext(Dispatchers.IO) {
+        voucherDao.insertVoucher(voucher)
+        setLastDepartureCity(voucher.departureCity)
+    }
+
+    suspend fun updateVoucher(voucher: Voucher) = withContext(Dispatchers.IO) {
+        voucherDao.updateVoucher(voucher)
+        setLastDepartureCity(voucher.departureCity)
+    }
+
+    /**
+     * Supprime les photos de colis de 90 jours ou plus sur le stockage local
+     * et retire les références obsolètes de casePhotosJson dans Room (sans toucher aux bons manuscrits).
+     */
+    suspend fun cleanupExpiredParcelPhotos(context: Context): Int = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val deletedPaths = PhotoStorageHelper.cleanupExpiredParcelPhotos(context, nowMs)
+        val vouchers = voucherDao.getVouchersSnapshot()
+        vouchers.forEach { voucher ->
+            if (voucher.casePhotosJson.isNotBlank() && voucher.casePhotosJson != "[]") {
+                val paths = PhotoStorageHelper.parseParcelPhotoPaths(voucher.casePhotosJson)
+                val kept = paths.filter { path ->
+                    if (deletedPaths.contains(path)) {
+                        false
+                    } else {
+                        val f = File(path)
+                        f.exists() && !(f.name.startsWith("colis_") && PhotoStorageHelper.isParcelPhotoExpired(f, nowMs))
+                    }
+                }
+                if (kept.size != paths.size) {
+                    voucherDao.updateVoucher(
+                        voucher.copy(casePhotosJson = JSONArray(kept).toString())
+                    )
+                }
+            }
+        }
+        deletedPaths.size
+    }
+
+    /**
+     * Importe une liste de bons anciens depuis un CSV sans dupliquer les N° de suivi déjà présents.
+     */
+    suspend fun importVouchersFromCsv(
+        vouchers: List<Voucher>,
+        queueForSheetsSync: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        if (vouchers.isEmpty()) return@withContext 0
+        val existingKeys = voucherDao.getVouchersSnapshot()
+            .map { it.trackingNumber.trim().uppercase(Locale.US) }
+            .toMutableSet()
+
+        val toInsert = mutableListOf<Voucher>()
+        vouchers.forEach { v ->
+            val key = v.trackingNumber.trim().uppercase(Locale.US)
+            if (key.isNotBlank() && existingKeys.add(key)) {
+                toInsert.add(
+                    if (queueForSheetsSync) {
+                        v.copy(
+                            syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                            pendingRequestId = UUID.randomUUID().toString()
+                        )
+                    } else {
+                        v.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED)
+                    }
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            voucherDao.insertAll(toInsert)
+        }
+        toInsert.size
+    }
+
+    suspend fun deleteVoucherById(id: String) = withContext(Dispatchers.IO) {
+        voucherDao.deleteVoucherById(id)
+    }
+
+    suspend fun deleteVouchersByIds(ids: List<String>) = withContext(Dispatchers.IO) {
+        voucherDao.deleteVouchersByIds(ids)
+    }
+
+    suspend fun clearDatabase() = withContext(Dispatchers.IO) {
+        voucherDao.clearAllVouchers()
+    }
+
+    suspend fun findByTrackingNumber(tracking: String): Voucher? = withContext(Dispatchers.IO) {
+        val clean = tracking.trim()
+        val direct = voucherDao.findByTrackingNumber(clean)
+        if (direct != null) return@withContext direct
+
+        val snapshot = voucherDao.getVouchersSnapshot()
+        snapshot.firstOrNull { v ->
+            v.trackingNumber.equals(clean, ignoreCase = true) ||
+            clean.endsWith(v.trackingNumber, ignoreCase = true) ||
+            v.trackingNumber.endsWith(clean, ignoreCase = true) ||
+            (clean.filter { it.isDigit() }.length >= 4 && v.trackingNumber.filter { it.isDigit() } == clean.filter { it.isDigit() })
+        }
+    }
+
+    private fun nextPendingSyncStatus(voucher: Voucher): String {
+        return if (voucher.syncStatus == Voucher.SYNC_STATUS_PENDING_CREATE ||
+            (voucher.syncStatus == Voucher.SYNC_STATUS_ERROR && voucher.serverCreatedAt.isBlank())
+        ) {
+            Voucher.SYNC_STATUS_PENDING_CREATE
+        } else {
+            Voucher.SYNC_STATUS_PENDING_UPDATE
+        }
+    }
+
+    private fun normalizeTrackingKey(tracking: String): String =
+        tracking.trim().lowercase(Locale.ROOT)
+
+    private fun isDuplicateSyncMessage(message: String): Boolean {
+        val m = message.lowercase(Locale.ROOT)
+        return m.contains("existe déjà") || m.contains("existe deja") || m.contains("doublon") || m.contains("duplicate_tracking")
+    }
+
+    private fun isSameVoucherContent(a: Voucher, b: Voucher): Boolean {
+        val sameDate = a.date.trim() == b.date.trim() || a.date.isBlank() || b.date.isBlank()
+        val samePrice = kotlin.math.abs(a.totalPrice - b.totalPrice) < 0.01
+        val sameSender = a.senderName.trim().equals(b.senderName.trim(), ignoreCase = true)
+        val sameRecipient = a.recipientName.trim().equals(b.recipientName.trim(), ignoreCase = true)
+        val sameSenderPhone = a.senderPhone.filter { it.isDigit() }.let { ap ->
+            val bp = b.senderPhone.filter { it.isDigit() }
+            ap.isBlank() || bp.isBlank() || ap == bp
+        }
+        return sameDate && samePrice && sameSender && sameRecipient && sameSenderPhone
+    }
+
+    private fun mergeSyncedVoucherKeepingLocalExtras(target: Voucher, serverVoucher: Voucher): Voucher {
+        val mergedHistory = if (
+            target.parseHistory().any {
+                it.actionType == "CREATION" && it.authorName.isNotBlank() && it.authorName != "Agent"
+            }
+        ) {
+            target.historyJson
+        } else {
+            serverVoucher.historyJson
+        }
+        return serverVoucher.copy(
+            id = target.id,
+            bonReelPhotoUri = target.bonReelPhotoUri,
+            casePhotosJson = target.casePhotosJson,
+            historyJson = mergedHistory,
+            syncStatus = Voucher.SYNC_STATUS_SYNCED,
+            pendingRequestId = "",
+            syncError = ""
+        )
+    }
+
+    private suspend fun upsertSyncedAndDeduplicate(preferredLocal: Voucher, serverVoucher: Voucher): Voucher {
+        val key = normalizeTrackingKey(serverVoucher.trackingNumber)
+        val duplicates = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
+            normalizeTrackingKey(it.trackingNumber) == key &&
+                it.id != preferredLocal.id &&
+                (it.syncStatus == Voucher.SYNC_STATUS_SYNCED || isSameVoucherContent(it, serverVoucher))
+        }
+        var bestPhotoUri = preferredLocal.bonReelPhotoUri
+        var bestCasePhotos = preferredLocal.casePhotosJson
+        for (dup in duplicates) {
+            if (bestPhotoUri.isNullOrBlank() && !dup.bonReelPhotoUri.isNullOrBlank()) {
+                bestPhotoUri = dup.bonReelPhotoUri
+            }
+            if ((bestCasePhotos.isBlank() || bestCasePhotos == "[]") && dup.casePhotosJson.isNotBlank() && dup.casePhotosJson != "[]") {
+                bestCasePhotos = dup.casePhotosJson
+            }
+            // Supprimer uniquement les copies redondantes du même bon
+            voucherDao.deleteVoucherById(dup.id)
+        }
+        val merged = mergeSyncedVoucherKeepingLocalExtras(
+            preferredLocal.copy(bonReelPhotoUri = bestPhotoUri, casePhotosJson = bestCasePhotos),
+            serverVoucher
+        )
+        voucherDao.insertVoucher(merged)
+        return merged
+    }
+
+    private fun parseServerTimestampMs(raw: String): Long {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return 0L
+        val patterns = listOf(
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (pattern in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = true
+                }
+                val parsed = sdf.parse(trimmed)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+                // ignore and try next pattern
+            }
+        }
+        return 0L
+    }
+
+    private fun computeNextFreeTracking(
+        prefix: String,
+        currentNextSeq: Long,
+        takenTrackings: MutableSet<String>
+    ): Triple<String, Long, Long> {
+        var seq = maxOf(1L, currentNextSeq)
+        var candidate: String
+        do {
+            candidate = "$prefix${String.format(Locale.US, "%06d", seq)}"
+            seq++
+        } while (takenTrackings.contains(normalizeTrackingKey(candidate)))
+        takenTrackings.add(normalizeTrackingKey(candidate))
+        return Triple(candidate, seq - 1L, seq)
+    }
+
+    private suspend fun buildTakenTrackingsAndNextSeq(
+        url: String,
+        token: String,
+        expiresAt: Long,
+        cfg: AgencyConfig
+    ): Triple<MutableSet<String>, List<Voucher>, Long>? {
+        val pullRes = apiClient.listVouchersWithUser(url, token, expiresAt)
+        if (pullRes !is ApiResponse.Success) return null
+        val serverVouchers = pullRes.data.vouchers
+        val localAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+        val taken = HashSet<String>()
+        serverVouchers.forEach { taken.add(normalizeTrackingKey(it.trackingNumber)) }
+        localAll.forEach { taken.add(normalizeTrackingKey(it.trackingNumber)) }
+        val maxServerSeq = serverVouchers.maxOfOrNull { v ->
+            val d = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            maxOf(v.sequenceNumber, d)
+        } ?: 0L
+        val maxLocalSeq = localAll.maxOfOrNull { v ->
+            val d = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            maxOf(v.sequenceNumber, d)
+        } ?: 0L
+        val nextSeq = maxOf(cfg.lastSequenceNumber, maxServerSeq + 1L, maxLocalSeq + 1L)
+        return Triple(taken, serverVouchers, nextSeq)
+    }
+
+    private sealed class AutoDupResult {
+        data class ResolvedSynced(val voucher: Voucher, val renamed: Boolean) : AutoDupResult()
+        data class QueuedOffline(val voucher: Voucher) : AutoDupResult()
+        data class Unauthorized(val isSuspended: Boolean, val message: String) : AutoDupResult()
+        data class NetworkFailure(val message: String) : AutoDupResult()
+        data class Failed(val code: String, val message: String, val serverVoucher: Voucher?) : AutoDupResult()
+    }
+
+    private suspend fun autoResolveCreateDuplicate(
+        url: String,
+        session: UserSession,
+        localVoucher: Voucher,
+        serverVoucher: Voucher?,
+        cachedTaken: MutableSet<String>?,
+        cachedServerVouchers: List<Voucher>?,
+        cachedNextSeq: Long?
+    ): Triple<AutoDupResult, MutableSet<String>?, Long?> {
+        // Cas 1 : Même bon déjà enregistré sur Google Sheets -> alignement silencieux sans doublon
+        if (serverVoucher != null && isSameVoucherContent(localVoucher, serverVoucher)) {
+            val reconciled = upsertSyncedAndDeduplicate(localVoucher, serverVoucher)
+            return Triple(AutoDupResult.ResolvedSynced(reconciled, renamed = false), cachedTaken, cachedNextSeq)
+        }
+
+        // Préparer la liste complète des numéros déjà utilisés (serveur + local)
+        var taken = cachedTaken
+        var serverList = cachedServerVouchers
+        var nextSeq = cachedNextSeq
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val prefix = cfg.trackingPrefix.ifBlank { "LT-" }
+
+        if (taken == null || nextSeq == null) {
+            val built = buildTakenTrackingsAndNextSeq(url, session.token, session.expiresAt, cfg)
+            if (built == null) {
+                return Triple(
+                    AutoDupResult.QueuedOffline(
+                        localVoucher.copy(
+                            syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                            pendingRequestId = UUID.randomUUID().toString()
+                        )
+                    ),
+                    null,
+                    null
+                )
+            }
+            taken = built.first
+            serverList = built.second
+            nextSeq = built.third
+        }
+
+        // Si serverVoucher était null dans la réponse d'erreur, revérifier via la liste serveur complète
+        val matchedServer = serverVoucher ?: serverList?.firstOrNull {
+            normalizeTrackingKey(it.trackingNumber) == normalizeTrackingKey(localVoucher.trackingNumber)
+        }
+        if (matchedServer != null && isSameVoucherContent(localVoucher, matchedServer)) {
+            val reconciled = upsertSyncedAndDeduplicate(localVoucher, matchedServer)
+            return Triple(AutoDupResult.ResolvedSynced(reconciled, renamed = false), taken, nextSeq)
+        }
+
+        // Cas 2 : Bon différent en collision de numéro -> renommage automatique unique + renvoi immédiat
+        var current = localVoucher
+        val originalTracking = localVoucher.trackingNumber
+        repeat(5) {
+            val (newTracking, assignedSeq, bumpedNext) = computeNextFreeTracking(prefix, nextSeq ?: 1L, taken!!)
+            nextSeq = bumpedNext
+            val history = current.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    timestamp = System.currentTimeMillis(),
+                    authorName = session.name.ifBlank { "Système" },
+                    actionType = "MODIFICATION",
+                    title = "N° suivi ajusté automatiquement",
+                    motif = "Doublon détecté sur $originalTracking",
+                    changes = "tracking: ${current.trackingNumber} -> $newTracking"
+                )
+            )
+            val renamedReqId = UUID.randomUUID().toString()
+            current = current.copy(
+                trackingNumber = newTracking,
+                sequenceNumber = assignedSeq,
+                version = 1L,
+                serverCreatedAt = "",
+                serverUpdatedAt = "",
+                syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                pendingRequestId = renamedReqId,
+                syncError = "",
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+            voucherDao.updateVoucher(current)
+            agencyConfigDao.saveConfig(cfg.copy(lastSequenceNumber = maxOf(cfg.lastSequenceNumber, bumpedNext)))
+
+            when (val retryRes = apiClient.createVoucher(url, session.token, renamedReqId, current)) {
+                is ApiResponse.Success -> {
+                    val confirmed = upsertSyncedAndDeduplicate(current, retryRes.data)
+                    return Triple(AutoDupResult.ResolvedSynced(confirmed, renamed = true), taken, nextSeq)
+                }
+                is ApiResponse.Error -> {
+                    if (retryRes.isUnauthorized) {
+                        return Triple(AutoDupResult.Unauthorized(retryRes.isAccountSuspended, retryRes.message), taken, nextSeq)
+                    }
+                    if (retryRes.isNetworkError || retryRes.code == "HTML_RESPONSE" || retryRes.code == "INVALID_URL" || retryRes.code == "MISSING_URL") {
+                        return Triple(AutoDupResult.NetworkFailure(retryRes.message), taken, nextSeq)
+                    }
+                    if (!retryRes.isDuplicateTracking) {
+                        return Triple(AutoDupResult.Failed(retryRes.code, retryRes.message, retryRes.serverVoucher), taken, nextSeq)
+                    }
+                    // Sinon on continue la boucle pour prendre le numéro suivant libre
+                }
+            }
+        }
+
+        // Si 5 collisions consécutives (cas extrêmement rare), laisser en PENDING_CREATE pour la prochaine synchro auto
+        return Triple(AutoDupResult.QueuedOffline(current), taken, nextSeq)
+    }
+
+    suspend fun validateVoucher(id: String, adminName: String, notes: String = ""): SyncOutcome = withContext(Dispatchers.IO) {
+        val list = voucherDao.getVouchersSnapshot()
+        val v = list.firstOrNull { it.id == id }
+            ?: return@withContext SyncOutcome.Rejected("NOT_FOUND", "Bon introuvable.")
+        val currentHistory = v.parseHistory().toMutableList()
+        currentHistory.add(
+            AuditEntry(
+                timestamp = System.currentTimeMillis(),
+                authorName = adminName,
+                actionType = "VALIDATION",
+                title = "Bon validé par l'Administrateur",
+                motif = notes,
+                changes = "isValidated: false -> true"
+            )
+        )
+        val reqId = UUID.randomUUID().toString()
+        val updated = v.copy(
+            isValidated = true,
+            validatedBy = adminName,
+            validatedAt = System.currentTimeMillis(),
+            validationNotes = notes,
+            historyJson = Voucher.serializeHistory(currentHistory),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = nextPendingSyncStatus(v),
+            pendingRequestId = reqId,
+            syncError = ""
+        )
+        voucherDao.updateVoucher(updated)
+        pushVoucherChangeToServer(oldVoucher = v, updatedVoucher = updated, changedFields = "Validation Direction")
+    }
+
+    suspend fun batchValidate(ids: List<String>, adminName: String): Int = withContext(Dispatchers.IO) {
+        val list = voucherDao.getVouchersSnapshot()
+        var syncedCount = 0
+        ids.forEach { id ->
+            val v = list.firstOrNull { it.id == id }
+            if (v != null && !v.isValidated) {
+                val currentHistory = v.parseHistory().toMutableList()
+                currentHistory.add(
+                    AuditEntry(
+                        timestamp = System.currentTimeMillis(),
+                        authorName = adminName,
+                        actionType = "VALIDATION_GROUPEE",
+                        title = "Validation groupée",
+                        motif = "Validation en lot",
+                        changes = "isValidated: false -> true"
+                    )
+                )
+                val updated = v.copy(
+                    isValidated = true,
+                    validatedBy = adminName,
+                    validatedAt = System.currentTimeMillis(),
+                    historyJson = Voucher.serializeHistory(currentHistory),
+                    updatedAt = System.currentTimeMillis(),
+                    syncStatus = nextPendingSyncStatus(v),
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = ""
+                )
+                voucherDao.updateVoucher(updated)
+                val outcome = pushVoucherChangeToServer(v, updated, "Validation groupée")
+                if (outcome is SyncOutcome.Confirmed) syncedCount++
+            }
+        }
+        syncedCount
+    }
+
+    suspend fun batchUpdateStatus(ids: List<String>, newStatus: String, authorName: String): Int = withContext(Dispatchers.IO) {
+        val list = voucherDao.getVouchersSnapshot()
+        val targetLuggageStatus = when (newStatus) {
+            "LIVRE" -> "DELIVERED"
+            "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
+            else -> "PENDING"
+        }
+        var syncedCount = 0
+        ids.forEach { id ->
+            val v = list.firstOrNull { it.id == id }
+            if (v != null) {
+                val currentHistory = v.parseHistory().toMutableList()
+                currentHistory.add(
+                    AuditEntry(
+                        timestamp = System.currentTimeMillis(),
+                        authorName = authorName,
+                        actionType = "STATUT_UPDATE",
+                        title = "Statut changé en $newStatus",
+                        motif = "Mise à jour groupée",
+                        changes = "status: ${v.status} -> $newStatus, colis -> $targetLuggageStatus"
+                    )
+                )
+                // Synchronize all luggage items to targetLuggageStatus
+                val updatedItems = v.parseItems().map { it.copy(status = targetLuggageStatus) }
+                val updated = v.copy(
+                    status = newStatus,
+                    itemsJson = Voucher.serializeItems(updatedItems),
+                    historyJson = Voucher.serializeHistory(currentHistory),
+                    updatedAt = System.currentTimeMillis(),
+                    syncStatus = nextPendingSyncStatus(v),
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = ""
+                )
+                voucherDao.updateVoucher(updated)
+                val outcome = pushVoucherChangeToServer(v, updated, "Statut (${v.status} -> $newStatus)")
+                if (outcome is SyncOutcome.Confirmed) syncedCount++
+            }
+        }
+        syncedCount
+    }
+
+    suspend fun batchMarkPaid(ids: List<String>, authorName: String): Int = withContext(Dispatchers.IO) {
+        val list = voucherDao.getVouchersSnapshot()
+        var syncedCount = 0
+        ids.forEach { id ->
+            val v = list.firstOrNull { it.id == id }
+            if (v != null) {
+                val currentHistory = v.parseHistory().toMutableList()
+                currentHistory.add(
+                    AuditEntry(
+                        timestamp = System.currentTimeMillis(),
+                        authorName = authorName,
+                        actionType = "PAIEMENT_UPDATE",
+                        title = "Paiement soldé",
+                        motif = "Règlement complet",
+                        changes = "paymentStatus: ${v.paymentStatus} -> PAYE, remainingAmount: ${v.remainingAmount} -> 0.0"
+                    )
+                )
+                val updated = v.copy(
+                    paymentStatus = "PAYE",
+                    advanceAmount = v.totalPrice,
+                    remainingAmount = 0.0,
+                    historyJson = Voucher.serializeHistory(currentHistory),
+                    updatedAt = System.currentTimeMillis(),
+                    syncStatus = nextPendingSyncStatus(v),
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = ""
+                )
+                voucherDao.updateVoucher(updated)
+                val outcome = pushVoucherChangeToServer(v, updated, "Paiement soldé (${v.paymentStatus} -> PAYE)")
+                if (outcome is SyncOutcome.Confirmed) syncedCount++
+            }
+        }
+        syncedCount
+    }
+
+    suspend fun saveProfile(profile: AgentProfile) = withContext(Dispatchers.IO) {
+        agentProfileDao.insertProfile(profile)
+    }
+
+    suspend fun deleteProfile(profile: AgentProfile) = withContext(Dispatchers.IO) {
+        agentProfileDao.deleteProfile(profile)
+    }
+
+    suspend fun saveConfig(config: AgencyConfig) = withContext(Dispatchers.IO) {
+        agencyConfigDao.saveConfig(config)
+    }
+
+    suspend fun getConfigSnapshot(): AgencyConfig = withContext(Dispatchers.IO) {
+        agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+    }
+
+    suspend fun getVouchersSnapshot(): List<Voucher> = withContext(Dispatchers.IO) {
+        voucherDao.getVouchersSnapshot()
+    }
+
+    /**
+     * Synchronisation vers base PostgreSQL / Supabase / API
+     */
+    suspend fun syncToPostgreSql(url: String, apiKey: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val vouchers = voucherDao.getVouchersSnapshot()
+            val config = getConfigSnapshot()
+
+            val rootJson = JSONObject()
+            rootJson.put("app", "Loyalis Trans Mobile")
+            rootJson.put("agencyCity", config.agencyCity)
+            rootJson.put("agentName", config.agentName)
+            rootJson.put("syncedAt", System.currentTimeMillis())
+            rootJson.put("totalVouchers", vouchers.size)
+
+            val array = JSONArray()
+            vouchers.forEach { v ->
+                val obj = JSONObject()
+                obj.put("id", v.id)
+                obj.put("trackingNumber", v.trackingNumber)
+                obj.put("sequenceNumber", v.sequenceNumber)
+                obj.put("date", v.date)
+                obj.put("createdAt", v.createdAt)
+                obj.put("updatedAt", v.updatedAt)
+
+                val senderObj = JSONObject()
+                senderObj.put("name", v.senderName)
+                senderObj.put("cin", v.senderCin)
+                senderObj.put("phone", v.senderPhone)
+                senderObj.put("address", v.senderAddress)
+                obj.put("sender", senderObj)
+
+                val recipientObj = JSONObject()
+                recipientObj.put("name", v.recipientName)
+                recipientObj.put("destination", v.recipientDestination)
+                recipientObj.put("phone", v.recipientPhone)
+                recipientObj.put("address", v.recipientAddress)
+                obj.put("recipient", recipientObj)
+
+                obj.put("departureCity", v.departureCity)
+                obj.put("destinationCity", v.destinationCity)
+                obj.put("items", JSONArray(v.itemsJson))
+                obj.put("totalColis", v.totalColis)
+                obj.put("totalWeightKg", v.totalWeightKg)
+                obj.put("totalPrice", v.totalPrice)
+                obj.put("paymentStatus", v.paymentStatus)
+                obj.put("advanceAmount", v.advanceAmount)
+                obj.put("remainingAmount", v.remainingAmount)
+                obj.put("paymentMethod", v.paymentMethod)
+                obj.put("status", v.status)
+                obj.put("isValidated", v.isValidated)
+                obj.put("validatedBy", v.validatedBy)
+                obj.put("isExternalTransport", v.isExternalTransport)
+                obj.put("externalCarrierName", v.externalCarrierName)
+                obj.put("externalCost", v.externalCost)
+                obj.put("retrievalCode", v.retrievalCode)
+                obj.put("pickupCin", v.pickupCin)
+                array.put(obj)
+            }
+            rootJson.put("vouchers", array)
+
+            val body = rootJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .post(body)
+                .addHeader("Content-Type", "application/json")
+                .addHeader("User-Agent", "LoyalisTrans-Mobile/1.0")
+
+            if (apiKey.isNotBlank()) {
+                requestBuilder.addHeader("apikey", apiKey)
+                requestBuilder.addHeader("Authorization", "Bearer $apiKey")
+            }
+
+            val response = httpClient.newCall(requestBuilder.build()).execute()
+            if (response.isSuccessful) {
+                agencyConfigDao.saveConfig(config.copy(lastSyncTimestamp = System.currentTimeMillis()))
+                Result.success("Synchronisation réussie avec PostgreSQL (${vouchers.size} expéditions envoyées)")
+            } else {
+                Result.failure(Exception("Serveur a répondu avec code ${response.code}: ${response.body?.string()}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadSampleVouchers() = withContext(Dispatchers.IO) {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val now = System.currentTimeMillis()
+        val hour = 3600 * 1000L
+
+        val sample1Items = listOf(
+            VoucherItem(nature = "Valise de voyage", weightKg = 25.0, quantity = 2, price = 120.0),
+            VoucherItem(nature = "Carton d'effets personnels", weightKg = 15.0, quantity = 1, price = 60.0)
+        )
+        val sample2Items = listOf(
+            VoucherItem(nature = "Matériel informatique", weightKg = 12.0, quantity = 1, price = 250.0, notes = "Fragile"),
+            VoucherItem(nature = "Carton accessoires", weightKg = 8.0, quantity = 2, price = 100.0)
+        )
+        val sample3Items = listOf(
+            VoucherItem(nature = "Livres & dossiers scolaires", weightKg = 18.0, quantity = 2, price = 80.0, notes = "Tarif étudiant -20%")
+        )
+        val sample4Items = listOf(
+            VoucherItem(nature = "Pièces de rechange auto", weightKg = 35.0, quantity = 1, price = 300.0, notes = "Sous-traitance Ghazala")
+        )
+
+        val samples = listOf(
+            Voucher(
+                id = UUID.randomUUID().toString(),
+                trackingNumber = "0000001",
+                sequenceNumber = 1,
+                date = today,
+                createdAt = now - 3 * hour,
+                updatedAt = now - 3 * hour,
+                senderName = "Mohamed El Idrissi",
+                senderCin = "JB123456",
+                senderPhone = "+212 661 12 34 56",
+                senderAddress = "Avenue Hassan II, Agadir",
+                recipientName = "Karim Bennani",
+                recipientDestination = "Casablanca",
+                recipientPhone = "+212 662 98 76 54",
+                recipientAddress = "Maârif, Casablanca",
+                isStudent = false,
+                departureCity = "Agadir",
+                destinationCity = "Casablanca",
+                itemsJson = Voucher.serializeItems(sample1Items),
+                totalColis = 3,
+                totalWeightKg = 40.0,
+                totalPrice = 180.0,
+                paymentStatus = "PAYE",
+                advanceAmount = 180.0,
+                remainingAmount = 0.0,
+                paymentMethod = "ESPECES",
+                status = "EN_TRANSIT",
+                isValidated = true,
+                validatedBy = "Amine",
+                validatedAt = now - 2 * hour,
+                validationNotes = "Conforme aux dimensions autorisées",
+                retrievalCode = "4829"
+            ),
+            Voucher(
+                id = UUID.randomUUID().toString(),
+                trackingNumber = "0000002",
+                sequenceNumber = 2,
+                date = today,
+                createdAt = now - 5 * hour,
+                updatedAt = now - 1 * hour,
+                senderName = "Fatima Zahra Alami",
+                senderCin = "AB987654",
+                senderPhone = "+212 663 55 44 33",
+                senderAddress = "Dakhla, Agadir",
+                recipientName = "Yassine Mansouri",
+                recipientDestination = "Marrakech",
+                recipientPhone = "+212 664 11 22 33",
+                recipientAddress = "Guéliz, Marrakech",
+                isStudent = false,
+                departureCity = "Agadir",
+                destinationCity = "Marrakech",
+                itemsJson = Voucher.serializeItems(sample2Items),
+                totalColis = 3,
+                totalWeightKg = 20.0,
+                totalPrice = 350.0,
+                paymentStatus = "AVANCE",
+                advanceAmount = 150.0,
+                remainingAmount = 200.0,
+                paymentMethod = "ESPECES",
+                status = "ARRIVE_AGENCE",
+                isValidated = true,
+                validatedBy = "Amine",
+                validatedAt = now - 4 * hour,
+                retrievalCode = "7315"
+            ),
+            Voucher(
+                id = UUID.randomUUID().toString(),
+                trackingNumber = "0000003",
+                sequenceNumber = 3,
+                date = today,
+                createdAt = now - 1 * hour,
+                updatedAt = now - 1 * hour,
+                senderName = "Hassan Tazi (Étudiant)",
+                senderCin = "C998877",
+                senderPhone = "+212 665 77 88 99",
+                senderAddress = "Cité Universitaire, Agadir",
+                recipientName = "Amina Tazi",
+                recipientDestination = "Rabat",
+                recipientPhone = "+212 666 44 55 66",
+                recipientAddress = "Agdal, Rabat",
+                isStudent = true,
+                departureCity = "Agadir",
+                destinationCity = "Rabat",
+                itemsJson = Voucher.serializeItems(sample3Items),
+                totalColis = 2,
+                totalWeightKg = 18.0,
+                totalPrice = 80.0,
+                paymentStatus = "NON_PAYE",
+                advanceAmount = 0.0,
+                remainingAmount = 80.0,
+                paymentMethod = "A_LA_LIVRAISON",
+                status = "EN_ATTENTE",
+                isValidated = false,
+                retrievalCode = "9042"
+            ),
+            Voucher(
+                id = UUID.randomUUID().toString(),
+                trackingNumber = "0000004",
+                sequenceNumber = 4,
+                date = today,
+                createdAt = now - 28 * hour,
+                updatedAt = now - 2 * hour,
+                senderName = "Société Auto Sud",
+                senderCin = "RC Agadir 45812",
+                senderPhone = "+212 528 22 33 44",
+                senderAddress = "Zone Industrielle Anza",
+                recipientName = "Garage Atlas",
+                recipientDestination = "Tanger",
+                recipientPhone = "+212 667 88 99 00",
+                recipientAddress = "Tanger Med",
+                isStudent = false,
+                departureCity = "Agadir",
+                destinationCity = "Tanger",
+                itemsJson = Voucher.serializeItems(sample4Items),
+                totalColis = 1,
+                totalWeightKg = 35.0,
+                totalPrice = 450.0,
+                paymentStatus = "PAYE",
+                advanceAmount = 450.0,
+                remainingAmount = 0.0,
+                paymentMethod = "VIREMENT",
+                status = "LIVRE",
+                isValidated = true,
+                validatedBy = "Amine",
+                isExternalTransport = true,
+                externalCarrierName = "Ghazala Messagerie",
+                externalCarrierPhone = "+212 522 99 88 77",
+                externalCarrierVoucherRef = "GHZ-2026-9912",
+                externalCost = 280.0,
+                externalPaymentStatus = "PAID",
+                retrievalCode = "1588"
+            )
+        )
+        voucherDao.insertAll(samples)
+    }
+
+    suspend fun ensureCitySaved(cityName: String): String = withContext(Dispatchers.IO) {
+        val clean = cityName.trim()
+        if (clean.isBlank()) return@withContext ""
+        val normalized = SavedCity.normalize(clean)
+        val existing = savedCityDao.findByNormalized(normalized)
+        if (existing != null) {
+            return@withContext existing.name
+        }
+        val titleCased = SavedCity.toTitleCase(clean)
+        savedCityDao.insertCity(SavedCity(name = titleCased, normalizedName = normalized))
+        titleCased
+    }
+
+    suspend fun addCustomCity(cityName: String): String = withContext(Dispatchers.IO) {
+        ensureCitySaved(cityName)
+    }
+
+    suspend fun deleteCity(id: String) = withContext(Dispatchers.IO) {
+        savedCityDao.deleteCityById(id)
+    }
+
+    suspend fun saveProfileSetup(name: String, agencyCity: String, cities: List<String>) = withContext(Dispatchers.IO) {
+        val cleanName = name.trim().ifBlank { "Amine" }
+        val cleanCity = SavedCity.toTitleCase(agencyCity.trim().ifBlank { "Agadir" })
+
+        val currentConfig = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        agencyConfigDao.saveConfig(
+            currentConfig.copy(
+                agentName = cleanName,
+                agencyCity = cleanCity,
+                isOnboardingCompleted = true
+            )
+        )
+
+        val profile = agentProfileDao.getProfileByUsername("010904")
+        if (profile != null) {
+            agentProfileDao.insertProfile(profile.copy(name = cleanName, agencyCity = cleanCity))
+        } else {
+            agentProfileDao.insertProfile(
+                AgentProfile(
+                    id = "admin-user-profile",
+                    name = cleanName,
+                    username = "010904",
+                    password = "password",
+                    role = "ADMIN",
+                    agencyCity = cleanCity,
+                    canDelete = true,
+                    canValidate = true,
+                    isActive = true
+                )
+            )
+        }
+
+        ensureCitySaved(cleanCity)
+        cities.forEach { city ->
+            if (city.isNotBlank()) {
+                ensureCitySaved(city)
+            }
+        }
+    }
+
+    // =========================================================================
+    // GOOGLE SHEETS & APPS SCRIPT API (AUTHENTIFICATION + SYNC BIDIRECTIONNELLE)
+    // =========================================================================
+
+    fun getActiveSession(): UserSession? = sessionManager?.getSession()
+
+    fun getLastUsername(): String = sessionManager?.getLastUsername().orEmpty()
+
+    fun getLastUserName(): String = sessionManager?.getLastUserName().orEmpty()
+
+    fun getLastAgencyCity(): String = sessionManager?.getLastAgencyCity().orEmpty()
+
+    fun getSavedOriginCountryFilter(): String =
+        sessionManager?.getOriginCountryFilter() ?: Voucher.ORIGIN_ALL
+
+    fun saveOriginCountryFilter(origin: String) {
+        sessionManager?.saveOriginCountryFilter(origin)
+    }
+
+    fun getSavedUserAccountBackup(): UserSession? = sessionManager?.getSavedUserAccountBackup()
+
+    fun updateSavedUserProfile(name: String, agencyCity: String) {
+        sessionManager?.saveLastUserProfile(name, agencyCity)
+        val existingSession = sessionManager?.getSession()
+        if (existingSession != null && !existingSession.isAdmin) {
+            val updated = existingSession.copy(
+                name = name.trim().ifBlank { existingSession.name },
+                agencyCity = agencyCity.trim().ifBlank { existingSession.agencyCity }
+            )
+            sessionManager.saveSession(updated)
+            sessionManager.saveUserAccountBackup(updated)
+        }
+    }
+
+    fun logout() {
+        sessionManager?.clearSession()
+    }
+
+    suspend fun saveGoogleSheetsUrl(url: String) = withContext(Dispatchers.IO) {
+        val clean = url.trim()
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = clean))
+    }
+
+    suspend fun pingGoogleSheetsServer(url: String): ApiResponse<String> {
+        return apiClient.ping(url.trim())
+    }
+
+    suspend fun loginSimpleUserWithGoogleSheets(
+        name: String,
+        agencyCity: String,
+        customUrl: String? = null
+    ): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        val cleanCity = SavedCity.toTitleCase(agencyCity.trim())
+        sessionManager?.saveLastUserProfile(cleanName, cleanCity)
+
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val effectiveUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: cfg.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+        if (effectiveUrl != cfg.googleSheetsUrl) {
+            agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = effectiveUrl))
+        }
+
+        val response = apiClient.loginSimpleUser(effectiveUrl, cleanName, cleanCity)
+        if (response is ApiResponse.Success) {
+            val session = response.data
+            sessionManager?.saveSession(session)
+            sessionManager?.saveUserAccountBackup(session)
+            ensureCitySaved(session.agencyCity)
+
+            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            agencyConfigDao.saveConfig(
+                latestCfg.copy(
+                    agentName = session.name,
+                    activeUsername = session.username,
+                    agencyCity = session.agencyCity.ifBlank { latestCfg.agencyCity },
+                    isOnboardingCompleted = true
+                )
+            )
+            agentProfileDao.insertProfile(session.toAgentProfile())
+
+            val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
+            unassignedLocals.forEach { localVoucher ->
+                voucherDao.updateVoucher(
+                    localVoucher.copy(
+                        userId = session.userId,
+                        updatedByUserId = session.userId
+                    )
+                )
+            }
+        }
+        response
+    }
+
+    suspend fun loginWithGoogleSheets(
+        username: String,
+        pin: String,
+        customUrl: String? = null
+    ): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val effectiveUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: cfg.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+        if (effectiveUrl != cfg.googleSheetsUrl) {
+            agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = effectiveUrl))
+        }
+
+        val response = apiClient.login(effectiveUrl, username, pin)
+        if (response is ApiResponse.Success) {
+            val session = if (response.data.isAdmin) {
+                response.data.copy(agencyCity = "Agadir")
+            } else {
+                response.data
+            }
+            sessionManager?.saveSession(session)
+            sessionManager?.saveLastUsername(session.username)
+
+            // Met à jour la configuration locale sans jamais stocker le PIN
+            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            agencyConfigDao.saveConfig(
+                latestCfg.copy(
+                    agentName = session.name,
+                    activeUsername = session.username,
+                    agencyCity = session.agencyCity.ifBlank { latestCfg.agencyCity },
+                    isOnboardingCompleted = true
+                )
+            )
+            agentProfileDao.insertProfile(session.toAgentProfile())
+
+            // Associe les éventuels bons locaux créés hors-ligne sans userId à l'utilisateur connecté
+            val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
+            unassignedLocals.forEach { localVoucher ->
+                voucherDao.updateVoucher(
+                    localVoucher.copy(
+                        userId = session.userId,
+                        updatedByUserId = session.userId
+                    )
+                )
+            }
+            return@withContext ApiResponse.Success(
+                data = session,
+                message = response.message,
+                duplicatePrevented = response.duplicatePrevented
+            )
+        }
+        response
+    }
+
+    suspend fun switchBackToSavedUserAccount(): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
+        val backup = sessionManager?.getSavedUserAccountBackup()
+        val savedName = getLastUserName().ifBlank { backup?.name.orEmpty() }.trim()
+        val savedCity = getLastAgencyCity().ifBlank { backup?.agencyCity.orEmpty() }.trim()
+
+        if (savedName.isBlank()) {
+            return@withContext ApiResponse.Error("NO_SAVED_USER", "Aucun compte utilisateur enregistré sur cet appareil.")
+        }
+
+        val targetCity = savedCity.ifBlank { "Casablanca" }
+        val onlineRes = loginSimpleUserWithGoogleSheets(savedName, targetCity)
+        if (onlineRes is ApiResponse.Success) {
+            return@withContext onlineRes
+        }
+        if (onlineRes is ApiResponse.Error && onlineRes.isAccountSuspended) {
+            sessionManager?.clearUserAccountBackup()
+            return@withContext onlineRes
+        }
+
+        // Hors ligne : restaurer la session sauvegardée localement si encore valide
+        if (onlineRes is ApiResponse.Error && onlineRes.isNetworkError && backup != null && !backup.isExpired) {
+            val restored = backup.copy(name = savedName, agencyCity = targetCity)
+            sessionManager?.saveSession(restored)
+            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            agencyConfigDao.saveConfig(
+                latestCfg.copy(
+                    agentName = restored.name,
+                    activeUsername = restored.username,
+                    agencyCity = restored.agencyCity,
+                    isOnboardingCompleted = true
+                )
+            )
+            agentProfileDao.insertProfile(restored.toAgentProfile())
+            return@withContext ApiResponse.Success(restored)
+        }
+
+        onlineRes
+    }
+
+    suspend fun verifySessionWithServer(): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+            ?: return@withContext ApiResponse.Error("UNAUTHORIZED", "Aucune session active.")
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) {
+            return@withContext ApiResponse.Success(session)
+        }
+        val res = apiClient.whoAmI(url, session.token)
+        if (res is ApiResponse.Success) {
+            val normalized = if (res.data.isAdmin) res.data.copy(agencyCity = "Agadir") else res.data
+            sessionManager.saveSession(normalized)
+            if (!normalized.isAdmin) {
+                sessionManager.saveUserAccountBackup(normalized)
+            }
+            agentProfileDao.insertProfile(normalized.toAgentProfile())
+            return@withContext ApiResponse.Success(normalized, res.message, res.duplicatePrevented)
+        } else if (res is ApiResponse.Error && res.isUnauthorized) {
+            sessionManager.clearSession()
+            if (res.isAccountSuspended) {
+                sessionManager.clearUserAccountBackup()
+            }
+        }
+        res
+    }
+
+    suspend fun createAndSyncVoucher(voucher: Voucher): SyncOutcome = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+        val reqId = voucher.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
+
+        // Vérifier absence de doublon local sur le N° Suivi
+        val existingLocal = voucherDao.findByTrackingIgnoreCase(voucher.trackingNumber)
+        if (existingLocal != null && existingLocal.syncStatus != Voucher.SYNC_STATUS_PENDING_DELETE) {
+            return@withContext SyncOutcome.Rejected(
+                code = "DUPLICATE_TRACKING",
+                message = "Un bon avec le N° Suivi ${voucher.trackingNumber} existe déjà localement."
+            )
+        }
+
+        val ownerUserId = voucher.userId.ifBlank { session?.userId ?: "" }
+        val localVoucher = voucher.copy(
+            userId = ownerUserId,
+            updatedByUserId = ownerUserId,
+            version = 1L,
+            syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+            pendingRequestId = reqId,
+            syncError = ""
+        )
+        voucherDao.insertVoucher(localVoucher)
+        setLastDepartureCity(localVoucher.departureCity)
+
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (session == null || url.isBlank()) {
+            return@withContext SyncOutcome.QueuedOffline(
+                message = "Bon ${localVoucher.trackingNumber} enregistré localement (en attente de connexion au serveur Google Sheets).",
+                voucher = localVoucher
+            )
+        }
+
+        when (val apiRes = apiClient.createVoucher(url, session.token, reqId, localVoucher)) {
+            is ApiResponse.Success -> {
+                val confirmed = apiRes.data.copy(
+                    id = localVoucher.id,
+                    bonReelPhotoUri = localVoucher.bonReelPhotoUri,
+                    casePhotosJson = localVoucher.casePhotosJson,
+                    historyJson = localVoucher.historyJson,
+                    syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                    pendingRequestId = "",
+                    syncError = ""
+                )
+                voucherDao.insertVoucher(confirmed)
+                val msg = if (apiRes.duplicatePrevented) {
+                    "Bon ${confirmed.trackingNumber} déjà présent sur Google Sheets (doublon évité)."
+                } else {
+                    "Bon ${confirmed.trackingNumber} enregistré et confirmé sur Google Sheets !"
+                }
+                SyncOutcome.Confirmed(msg, confirmed)
+            }
+            is ApiResponse.Error -> {
+                if (apiRes.isNetworkError || apiRes.code == "MISSING_URL") {
+                    SyncOutcome.QueuedOffline(
+                        message = "Hors ligne : bon ${localVoucher.trackingNumber} sauvegardé localement et mis en file d'attente.",
+                        voucher = localVoucher
+                    )
+                } else if (apiRes.isDuplicateTracking) {
+                    val (dupResult, _, _) = autoResolveCreateDuplicate(
+                        url = url,
+                        session = session,
+                        localVoucher = localVoucher,
+                        serverVoucher = apiRes.serverVoucher,
+                        cachedTaken = null,
+                        cachedServerVouchers = null,
+                        cachedNextSeq = null
+                    )
+                    when (dupResult) {
+                        is AutoDupResult.ResolvedSynced -> {
+                            val msg = if (dupResult.renamed) {
+                                "Bon enregistré sous ${dupResult.voucher.trackingNumber} (numéro ajusté automatiquement pour éviter un doublon)."
+                            } else {
+                                "Bon ${dupResult.voucher.trackingNumber} déjà présent sur Google Sheets — synchronisé automatiquement."
+                            }
+                            SyncOutcome.Confirmed(msg, dupResult.voucher)
+                        }
+                        is AutoDupResult.QueuedOffline -> SyncOutcome.QueuedOffline(
+                            message = "Bon ${dupResult.voucher.trackingNumber} sauvegardé et mis en file d'attente (doublon évité automatiquement).",
+                            voucher = dupResult.voucher
+                        )
+                        is AutoDupResult.NetworkFailure -> SyncOutcome.QueuedOffline(
+                            message = "Hors ligne : bon ${localVoucher.trackingNumber} sauvegardé localement et mis en file d'attente.",
+                            voucher = localVoucher
+                        )
+                        is AutoDupResult.Unauthorized -> {
+                            sessionManager?.clearSession()
+                            if (dupResult.isSuspended) sessionManager?.clearUserAccountBackup()
+                            SyncOutcome.Rejected("UNAUTHORIZED", dupResult.message)
+                        }
+                        is AutoDupResult.Failed -> {
+                            val errored = localVoucher.copy(
+                                syncStatus = Voucher.SYNC_STATUS_ERROR,
+                                syncError = dupResult.message
+                            )
+                            voucherDao.updateVoucher(errored)
+                            SyncOutcome.Rejected(dupResult.code, dupResult.message)
+                        }
+                    }
+                } else {
+                    val errored = localVoucher.copy(
+                        syncStatus = Voucher.SYNC_STATUS_ERROR,
+                        syncError = apiRes.message
+                    )
+                    voucherDao.updateVoucher(errored)
+                    SyncOutcome.Rejected(apiRes.code, apiRes.message)
+                }
+            }
+        }
+    }
+
+    suspend fun updateAndSyncVoucher(
+        oldVoucher: Voucher,
+        updatedVoucher: Voucher,
+        changedFields: String,
+        forceOverwrite: Boolean = false
+    ): SyncOutcome = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+        val reqId = UUID.randomUUID().toString()
+        val nextStatus = nextPendingSyncStatus(oldVoucher)
+        val modifierId = session?.userId ?: updatedVoucher.updatedByUserId
+
+        val localUpdated = updatedVoucher.copy(
+            userId = oldVoucher.userId.ifBlank { modifierId },
+            updatedByUserId = modifierId,
+            version = oldVoucher.version,
+            syncStatus = nextStatus,
+            pendingRequestId = reqId,
+            syncError = ""
+        )
+        voucherDao.updateVoucher(localUpdated)
+        setLastDepartureCity(localUpdated.departureCity)
+
+        pushVoucherChangeToServer(
+            oldVoucher = oldVoucher,
+            updatedVoucher = localUpdated,
+            changedFields = changedFields,
+            forceOverwrite = forceOverwrite
+        )
+    }
+
+    private suspend fun pushVoucherChangeToServer(
+        oldVoucher: Voucher,
+        updatedVoucher: Voucher,
+        changedFields: String,
+        forceOverwrite: Boolean = false
+    ): SyncOutcome {
+        val session = sessionManager?.getSession()
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (session == null || url.isBlank()) {
+            return SyncOutcome.QueuedOffline(
+                message = "Modification enregistrée localement (en attente de synchronisation Google Sheets).",
+                voucher = updatedVoucher
+            )
+        }
+
+        val reqId = updatedVoucher.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
+        val apiRes = if (updatedVoucher.syncStatus == Voucher.SYNC_STATUS_PENDING_CREATE) {
+            apiClient.createVoucher(url, session.token, reqId, updatedVoucher)
+        } else {
+            apiClient.updateVoucher(
+                webAppUrl = url,
+                token = session.token,
+                requestId = reqId,
+                originalTrackingNumber = oldVoucher.trackingNumber,
+                expectedVersion = oldVoucher.version,
+                changedFields = changedFields,
+                forceOverwrite = forceOverwrite,
+                voucher = updatedVoucher
+            )
+        }
+
+        return when (apiRes) {
+            is ApiResponse.Success -> {
+                val confirmed = apiRes.data.copy(
+                    id = updatedVoucher.id,
+                    bonReelPhotoUri = updatedVoucher.bonReelPhotoUri,
+                    casePhotosJson = updatedVoucher.casePhotosJson,
+                    historyJson = updatedVoucher.historyJson,
+                    syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                    pendingRequestId = "",
+                    syncError = ""
+                )
+                voucherDao.updateVoucher(confirmed)
+                SyncOutcome.Confirmed(
+                    message = "Bon ${confirmed.trackingNumber} synchronisé sur Google Sheets (v${confirmed.version}).",
+                    voucher = confirmed
+                )
+            }
+            is ApiResponse.Error -> {
+                when {
+                    apiRes.isNetworkError || apiRes.code == "MISSING_URL" -> {
+                        SyncOutcome.QueuedOffline(
+                            message = "Hors ligne : modification conservée en attente pour ${updatedVoucher.trackingNumber}.",
+                            voucher = updatedVoucher
+                        )
+                    }
+                    apiRes.isVersionConflict -> {
+                        val conflicted = updatedVoucher.copy(
+                            syncStatus = Voucher.SYNC_STATUS_CONFLICT,
+                            syncError = apiRes.message
+                        )
+                        voucherDao.updateVoucher(conflicted)
+                        SyncOutcome.VersionConflict(
+                            message = apiRes.message,
+                            localVoucher = conflicted,
+                            serverVoucher = apiRes.serverVoucher
+                        )
+                    }
+                    else -> {
+                        val errored = updatedVoucher.copy(
+                            syncStatus = Voucher.SYNC_STATUS_ERROR,
+                            syncError = apiRes.message
+                        )
+                        voucherDao.updateVoucher(errored)
+                        SyncOutcome.Rejected(apiRes.code, apiRes.message)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun deleteAndSyncVoucher(voucher: Voucher): SyncOutcome = withContext(Dispatchers.IO) {
+        if (voucher.syncStatus == Voucher.SYNC_STATUS_PENDING_CREATE) {
+            voucherDao.deleteVoucherById(voucher.id)
+            return@withContext SyncOutcome.Confirmed("Brouillon local ${voucher.trackingNumber} supprimé.")
+        }
+
+        val session = sessionManager?.getSession()
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        val reqId = UUID.randomUUID().toString()
+        val markedDelete = voucher.copy(
+            syncStatus = Voucher.SYNC_STATUS_PENDING_DELETE,
+            pendingRequestId = reqId,
+            updatedAt = System.currentTimeMillis()
+        )
+        voucherDao.updateVoucher(markedDelete)
+
+        if (session == null || url.isBlank()) {
+            val offlineMsg = if (session?.isAdmin == true) {
+                "Hors ligne : suppression en attente pour ${voucher.trackingNumber}."
+            } else {
+                "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (conservé sur Google Sheets à la reconnexion)."
+            }
+            return@withContext SyncOutcome.QueuedOffline(offlineMsg)
+        }
+
+        when (val res = apiClient.deleteVoucher(url, session.token, reqId, voucher.trackingNumber)) {
+            is ApiResponse.Success -> {
+                voucherDao.deleteVoucherById(voucher.id)
+                val msg = res.data.ifBlank {
+                    if (session.isAdmin) {
+                        "Bon ${voucher.trackingNumber} supprimé sur Google Sheets."
+                    } else {
+                        "Bon ${voucher.trackingNumber} retiré de l'application (conservé dans Google Sheets pour vérification Admin)."
+                    }
+                }
+                SyncOutcome.Confirmed(msg)
+            }
+            is ApiResponse.Error -> {
+                if (res.isNetworkError || res.code == "MISSING_URL") {
+                    val offlineMsg = if (session.isAdmin) {
+                        "Hors ligne : suppression en attente pour ${voucher.trackingNumber}."
+                    } else {
+                        "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (conservé sur Google Sheets à la reconnexion)."
+                    }
+                    SyncOutcome.QueuedOffline(offlineMsg)
+                } else {
+                    // Restaurer si le serveur refuse
+                    voucherDao.updateVoucher(voucher.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED, pendingRequestId = "", syncError = res.message))
+                    SyncOutcome.Rejected(res.code, res.message)
+                }
+            }
+        }
+    }
+
+    suspend fun batchDeleteAndSync(ids: List<String>): SyncOutcome = withContext(Dispatchers.IO) {
+        val list = voucherDao.getVouchersSnapshot()
+        var deleted = 0
+        var queued = 0
+        var lastError: SyncOutcome.Rejected? = null
+        ids.forEach { id ->
+            val v = list.firstOrNull { it.id == id } ?: return@forEach
+            when (val res = deleteAndSyncVoucher(v)) {
+                is SyncOutcome.Confirmed -> deleted++
+                is SyncOutcome.QueuedOffline -> queued++
+                is SyncOutcome.Rejected -> lastError = res
+                is SyncOutcome.VersionConflict -> {}
+            }
+        }
+        when {
+            lastError != null && deleted == 0 && queued == 0 -> lastError!!
+            queued > 0 -> SyncOutcome.QueuedOffline("$deleted supprimé(s) sur serveur, $queued en attente hors ligne.")
+            else -> SyncOutcome.Confirmed("$deleted bon(s) supprimé(s) sur Google Sheets.")
+        }
+    }
+
+    suspend fun resolveConflictKeepServer(localVoucher: Voucher, serverVoucher: Voucher): Voucher = withContext(Dispatchers.IO) {
+        val merged = serverVoucher.copy(
+            id = localVoucher.id,
+            bonReelPhotoUri = localVoucher.bonReelPhotoUri,
+            casePhotosJson = localVoucher.casePhotosJson,
+            syncStatus = Voucher.SYNC_STATUS_SYNCED,
+            pendingRequestId = "",
+            syncError = ""
+        )
+        voucherDao.updateVoucher(merged)
+        merged
+    }
+
+    suspend fun resolveConflictForceLocal(localVoucher: Voucher, serverVersion: Long): SyncOutcome = withContext(Dispatchers.IO) {
+        val baseline = localVoucher.copy(version = serverVersion)
+        val updated = localVoucher.copy(
+            version = serverVersion,
+            syncStatus = Voucher.SYNC_STATUS_PENDING_UPDATE,
+            pendingRequestId = UUID.randomUUID().toString(),
+            syncError = ""
+        )
+        voucherDao.updateVoucher(updated)
+        pushVoucherChangeToServer(
+            oldVoucher = baseline,
+            updatedVoucher = updated,
+            changedFields = "Résolution de conflit (écrasement forcé)",
+            forceOverwrite = true
+        )
+    }
+
+    suspend fun syncAllWithGoogleSheets(): FullSyncSummary = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val session = sessionManager?.getSession()
+                ?: return@withLock FullSyncSummary(unauthorized = true, message = "Session expirée. Veuillez vous reconnecter.")
+            val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            val url = cfg.googleSheetsUrl.trim()
+            if (url.isBlank()) {
+                return@withLock FullSyncSummary(message = "URL Apps Script non configurée.")
+            }
+
+            var pushed = 0
+            var conflicts = 0
+            var errors = 0
+            var autoResolved = 0
+            var firstErrorMessage = ""
+            var cachedTaken: MutableSet<String>? = null
+            var cachedServerVouchers: List<Voucher>? = null
+            var cachedNextSeq: Long? = null
+
+            // 1. Pousser toutes les opérations locales en attente, en erreur OU en conflit/doublon (résolution 100% automatique)
+            // Les suppressions passent en premier pour permettre de recréer le même N° Suivi hors ligne
+            val pendingList = voucherDao.getAutoSyncCandidates().sortedBy {
+                when (it.syncStatus) {
+                    Voucher.SYNC_STATUS_PENDING_DELETE -> 0
+                    Voucher.SYNC_STATUS_PENDING_CREATE -> 1
+                    Voucher.SYNC_STATUS_ERROR, Voucher.SYNC_STATUS_CONFLICT ->
+                        if (it.serverCreatedAt.isBlank() || isDuplicateSyncMessage(it.syncError)) 1 else 2
+                    else -> 2
+                }
+            }
+            for (pending in pendingList) {
+                // Vérifier que ce bon n'a pas déjà été fusionné/supprimé comme doublon pendant cette même boucle
+                val stillExists = voucherDao.getAllVouchersIncludingDeletedSnapshot().firstOrNull { it.id == pending.id }
+                    ?: continue
+                if (stillExists.syncStatus == Voucher.SYNC_STATUS_SYNCED) continue
+
+                val reqId = stillExists.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
+                val effectiveOp = when (stillExists.syncStatus) {
+                    Voucher.SYNC_STATUS_ERROR, Voucher.SYNC_STATUS_CONFLICT ->
+                        if (stillExists.serverCreatedAt.isBlank() || isDuplicateSyncMessage(stillExists.syncError)) {
+                            Voucher.SYNC_STATUS_PENDING_CREATE
+                        } else {
+                            Voucher.SYNC_STATUS_PENDING_UPDATE
+                        }
+                    else -> stillExists.syncStatus
+                }
+                when (effectiveOp) {
+                    Voucher.SYNC_STATUS_PENDING_CREATE -> {
+                        when (val res = apiClient.createVoucher(url, session.token, reqId, stillExists)) {
+                            is ApiResponse.Success -> {
+                                val confirmed = upsertSyncedAndDeduplicate(stillExists, res.data)
+                                cachedTaken?.add(normalizeTrackingKey(confirmed.trackingNumber))
+                                pushed++
+                            }
+                            is ApiResponse.Error -> {
+                                if (res.isUnauthorized) {
+                                    sessionManager.clearSession()
+                                    if (res.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                                    return@withLock FullSyncSummary(unauthorized = true, message = res.message)
+                                }
+                                if (res.isNetworkError || res.code == "HTML_RESPONSE" || res.code == "INVALID_URL" || res.code == "MISSING_URL") {
+                                    return@withLock FullSyncSummary(
+                                        pushedCount = pushed,
+                                        conflictCount = conflicts,
+                                        errorCount = errors + 1,
+                                        autoResolvedCount = autoResolved,
+                                        message = res.message
+                                    )
+                                }
+                                if (res.isDuplicateTracking || isDuplicateSyncMessage(res.message)) {
+                                    val (dupResult, updatedTaken, updatedNextSeq) = autoResolveCreateDuplicate(
+                                        url = url,
+                                        session = session,
+                                        localVoucher = stillExists,
+                                        serverVoucher = res.serverVoucher,
+                                        cachedTaken = cachedTaken,
+                                        cachedServerVouchers = cachedServerVouchers,
+                                        cachedNextSeq = cachedNextSeq
+                                    )
+                                    cachedTaken = updatedTaken
+                                    cachedNextSeq = updatedNextSeq
+                                    when (dupResult) {
+                                        is AutoDupResult.ResolvedSynced -> {
+                                            autoResolved++
+                                            if (dupResult.renamed) pushed++
+                                        }
+                                        is AutoDupResult.QueuedOffline -> {
+                                            voucherDao.updateVoucher(dupResult.voucher)
+                                        }
+                                        is AutoDupResult.NetworkFailure -> {
+                                            return@withLock FullSyncSummary(
+                                                pushedCount = pushed,
+                                                conflictCount = conflicts,
+                                                errorCount = errors + 1,
+                                                autoResolvedCount = autoResolved,
+                                                message = dupResult.message
+                                            )
+                                        }
+                                        is AutoDupResult.Unauthorized -> {
+                                            sessionManager.clearSession()
+                                            if (dupResult.isSuspended) sessionManager.clearUserAccountBackup()
+                                            return@withLock FullSyncSummary(unauthorized = true, message = dupResult.message)
+                                        }
+                                        is AutoDupResult.Failed -> {
+                                            if (firstErrorMessage.isBlank()) firstErrorMessage = dupResult.message
+                                            voucherDao.updateVoucher(
+                                                stillExists.copy(syncStatus = Voucher.SYNC_STATUS_ERROR, syncError = dupResult.message)
+                                            )
+                                            errors++
+                                        }
+                                    }
+                                } else {
+                                    if (firstErrorMessage.isBlank()) firstErrorMessage = res.message
+                                    voucherDao.updateVoucher(
+                                        stillExists.copy(syncStatus = Voucher.SYNC_STATUS_ERROR, syncError = res.message)
+                                    )
+                                    errors++
+                                }
+                            }
+                        }
+                    }
+                    Voucher.SYNC_STATUS_PENDING_UPDATE -> {
+                        when (
+                            val res = apiClient.updateVoucher(
+                                webAppUrl = url,
+                                token = session.token,
+                                requestId = reqId,
+                                originalTrackingNumber = stillExists.trackingNumber,
+                                expectedVersion = stillExists.version,
+                                changedFields = "Synchronisation file d'attente",
+                                forceOverwrite = false,
+                                voucher = stillExists
+                            )
+                        ) {
+                            is ApiResponse.Success -> {
+                                upsertSyncedAndDeduplicate(stillExists, res.data)
+                                pushed++
+                            }
+                            is ApiResponse.Error -> {
+                                if (res.isUnauthorized) {
+                                    sessionManager.clearSession()
+                                    if (res.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                                    return@withLock FullSyncSummary(unauthorized = true, message = res.message)
+                                }
+                                if (res.isNetworkError || res.code == "HTML_RESPONSE" || res.code == "INVALID_URL" || res.code == "MISSING_URL") {
+                                    return@withLock FullSyncSummary(
+                                        pushedCount = pushed,
+                                        conflictCount = conflicts,
+                                        errorCount = errors + 1,
+                                        autoResolvedCount = autoResolved,
+                                        message = res.message
+                                    )
+                                }
+                                if (res.isVersionConflict && res.serverVoucher != null) {
+                                    // Résolution automatique (dernière modification gagnante)
+                                    val srv = res.serverVoucher
+                                    val serverTs = parseServerTimestampMs(srv.serverUpdatedAt)
+                                    if (stillExists.updatedAt >= serverTs || serverTs == 0L) {
+                                        val forceRes = apiClient.updateVoucher(
+                                            webAppUrl = url,
+                                            token = session.token,
+                                            requestId = UUID.randomUUID().toString(),
+                                            originalTrackingNumber = stillExists.trackingNumber,
+                                            expectedVersion = srv.version,
+                                            changedFields = "Fusion automatique (modification locale plus récente)",
+                                            forceOverwrite = true,
+                                            voucher = stillExists
+                                        )
+                                        when (forceRes) {
+                                            is ApiResponse.Success -> {
+                                                upsertSyncedAndDeduplicate(stillExists, forceRes.data)
+                                                autoResolved++
+                                                pushed++
+                                            }
+                                            is ApiResponse.Error -> {
+                                                if (forceRes.isUnauthorized) {
+                                                    sessionManager.clearSession()
+                                                    if (forceRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                                                    return@withLock FullSyncSummary(unauthorized = true, message = forceRes.message)
+                                                }
+                                                upsertSyncedAndDeduplicate(stillExists, srv)
+                                                autoResolved++
+                                            }
+                                        }
+                                    } else {
+                                        upsertSyncedAndDeduplicate(stillExists, srv)
+                                        autoResolved++
+                                    }
+                                } else {
+                                    if (firstErrorMessage.isBlank()) firstErrorMessage = res.message
+                                    voucherDao.updateVoucher(
+                                        stillExists.copy(syncStatus = Voucher.SYNC_STATUS_ERROR, syncError = res.message)
+                                    )
+                                    errors++
+                                }
+                            }
+                        }
+                    }
+                    Voucher.SYNC_STATUS_PENDING_DELETE -> {
+                        when (val res = apiClient.deleteVoucher(url, session.token, reqId, stillExists.trackingNumber)) {
+                            is ApiResponse.Success -> {
+                                voucherDao.deleteVoucherById(stillExists.id)
+                                pushed++
+                            }
+                            is ApiResponse.Error -> {
+                                if (res.isUnauthorized) {
+                                    sessionManager.clearSession()
+                                    if (res.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                                    return@withLock FullSyncSummary(unauthorized = true, message = res.message)
+                                }
+                                if (res.isNetworkError || res.code == "HTML_RESPONSE" || res.code == "INVALID_URL" || res.code == "MISSING_URL") {
+                                    return@withLock FullSyncSummary(
+                                        pushedCount = pushed,
+                                        conflictCount = conflicts,
+                                        errorCount = errors + 1,
+                                        autoResolvedCount = autoResolved,
+                                        message = res.message
+                                    )
+                                }
+                                if (firstErrorMessage.isBlank()) firstErrorMessage = res.message
+                                voucherDao.updateVoucher(
+                                    stillExists.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED, pendingRequestId = "", syncError = res.message)
+                                )
+                                errors++
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Récupérer les bons autorisés + profil/statut utilisateur actualisé depuis Google Sheets
+            when (val pullRes = apiClient.listVouchersWithUser(url, session.token, session.expiresAt)) {
+                is ApiResponse.Success -> {
+                    val serverVouchers = pullRes.data.vouchers
+                    val refreshedUser = pullRes.data.user?.let { srvUser ->
+                        val normalized = if (srvUser.isAdmin) srvUser.copy(agencyCity = "Agadir") else srvUser
+                        sessionManager.saveSession(normalized)
+                        if (!normalized.isAdmin) {
+                            sessionManager.saveUserAccountBackup(normalized)
+                        }
+                        agentProfileDao.insertProfile(normalized.toAgentProfile())
+                        normalized
+                    }
+                    val localAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+                    val localGrouped = localAll.groupBy { normalizeTrackingKey(it.trackingNumber) }
+                    val serverTrackings = HashSet<String>()
+
+                    var pulled = 0
+                    for (srv in serverVouchers) {
+                        val key = normalizeTrackingKey(srv.trackingNumber)
+                        serverTrackings.add(key)
+                        val matchingLocals = localGrouped[key].orEmpty()
+
+                        if (matchingLocals.isNotEmpty()) {
+                            // Nettoyer automatiquement les doublons locaux identiques au bon serveur
+                            val activeConflictOrError = matchingLocals.filter {
+                                it.hasSyncConflict || it.hasSyncError
+                            }
+                            for (dup in activeConflictOrError) {
+                                if (isSameVoucherContent(dup, srv) || isDuplicateSyncMessage(dup.syncError) && matchingLocals.any { it.syncStatus == Voucher.SYNC_STATUS_SYNCED }) {
+                                    upsertSyncedAndDeduplicate(dup, srv)
+                                    autoResolved++
+                                }
+                            }
+                            val refreshedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+                                .filter { normalizeTrackingKey(it.trackingNumber) == key }
+                            if (refreshedLocals.any { it.isPendingSync || it.hasSyncConflict }) {
+                                continue
+                            }
+                            val existing = refreshedLocals.firstOrNull()
+                            if (existing != null) {
+                                upsertSyncedAndDeduplicate(existing, srv)
+                            } else {
+                                voucherDao.insertVoucher(srv)
+                            }
+                        } else {
+                            voucherDao.insertVoucher(srv)
+                        }
+                        if (srv.destinationCity.isNotBlank()) ensureCitySaved(srv.destinationCity)
+                        if (srv.departureCity.isNotBlank()) ensureCitySaved(srv.departureCity)
+                        pulled++
+                    }
+
+                    // Nettoyer les bons SYNCED supprimés côté serveur (tous les utilisateurs voient tous les bons actifs)
+                    val postPullLocalAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+                    for (local in postPullLocalAll) {
+                        val key = normalizeTrackingKey(local.trackingNumber)
+                        if (local.syncStatus == Voucher.SYNC_STATUS_SYNCED && !serverTrackings.contains(key)) {
+                            voucherDao.deleteVoucherById(local.id)
+                        }
+                    }
+
+                    // Avancer le compteur local au-delà du max serveur pour éviter les doublons de N° Suivi
+                    val latestCfg = agencyConfigDao.getConfigSnapshot() ?: cfg
+                    val maxSeq = serverVouchers.maxOfOrNull { it.sequenceNumber } ?: 0L
+                    val nowTs = System.currentTimeMillis()
+                    agencyConfigDao.saveConfig(
+                        latestCfg.copy(
+                            lastSequenceNumber = maxOf(latestCfg.lastSequenceNumber, maxSeq + 1),
+                            lastSheetsSyncAt = nowTs
+                        )
+                    )
+
+                    val summaryMsg = when {
+                        errors > 0 || conflicts > 0 -> {
+                            val detail = if (firstErrorMessage.isNotBlank()) " : $firstErrorMessage" else ""
+                            "$pushed envoyé(s), $pulled reçu(s) • $errors erreur(s), $conflicts conflit(s)$detail"
+                        }
+                        autoResolved > 0 -> "Synchronisé : $pulled reçu(s), $pushed envoyé(s) • $autoResolved doublon(s)/conflit(s) résolu(s) automatiquement"
+                        else -> "Synchronisé : $pulled bon(s) reçu(s), $pushed envoyé(s)"
+                    }
+
+                    FullSyncSummary(
+                        pushedCount = pushed,
+                        pulledCount = pulled,
+                        conflictCount = conflicts,
+                        errorCount = errors,
+                        autoResolvedCount = autoResolved,
+                        message = summaryMsg,
+                        updatedSession = refreshedUser
+                    )
+                }
+                is ApiResponse.Error -> {
+                    if (pullRes.isUnauthorized) {
+                        sessionManager.clearSession()
+                        if (pullRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                        FullSyncSummary(unauthorized = true, message = pullRes.message)
+                    } else {
+                        FullSyncSummary(
+                            pushedCount = pushed,
+                            conflictCount = conflicts,
+                            errorCount = errors + 1,
+                            autoResolvedCount = autoResolved,
+                            message = pullRes.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun resolveAllConflictsKeepServer(): ApiResponse<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val session = sessionManager?.getSession()
+                ?: return@withLock ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+            val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+            if (url.isBlank()) {
+                return@withLock ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
+            }
+            when (val pullRes = apiClient.listVouchersWithUser(url, session.token, session.expiresAt)) {
+                is ApiResponse.Success -> {
+                    val serverVouchers = pullRes.data.vouchers
+                    val serverByTracking = serverVouchers.associateBy {
+                        normalizeTrackingKey(it.trackingNumber)
+                    }
+                    val serverByDigits = serverVouchers
+                        .filter { it.trackingNumber.filter { c -> c.isDigit() }.length >= 4 }
+                        .associateBy { it.trackingNumber.filter { c -> c.isDigit() }.trimStart('0').ifEmpty { "0" } }
+                    val stuck = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
+                        it.syncStatus == Voucher.SYNC_STATUS_CONFLICT || it.syncStatus == Voucher.SYNC_STATUS_ERROR
+                    }
+                    var alignedWithServer = 0
+                    var queuedForUpload = 0
+                    val handledServerKeys = HashSet<String>()
+                    for (local in stuck) {
+                        val exactKey = normalizeTrackingKey(local.trackingNumber)
+                        val digitKey = local.trackingNumber.filter { c -> c.isDigit() }.trimStart('0').ifEmpty { "0" }
+                        val srv = serverByTracking[exactKey]
+                            ?: if (digitKey.length >= 4) serverByDigits[digitKey] else null
+                        if (srv != null) {
+                            val srvKey = normalizeTrackingKey(srv.trackingNumber)
+                            if (handledServerKeys.add(srvKey)) {
+                                upsertSyncedAndDeduplicate(local, srv)
+                            } else {
+                                voucherDao.deleteVoucherById(local.id)
+                            }
+                            alignedWithServer++
+                        } else {
+                            voucherDao.updateVoucher(
+                                local.copy(
+                                    syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                                    pendingRequestId = UUID.randomUUID().toString(),
+                                    syncError = ""
+                                )
+                            )
+                            queuedForUpload++
+                        }
+                    }
+                    val total = alignedWithServer + queuedForUpload
+                    val msg = buildString {
+                        if (alignedWithServer > 0) append("$alignedWithServer doublon(s)/conflit(s) aligné(s) avec Google Sheets")
+                        if (alignedWithServer > 0 && queuedForUpload > 0) append(" • ")
+                        if (queuedForUpload > 0) append("$queuedForUpload remis en file d'envoi")
+                        if (total == 0) append("Aucun conflit à résoudre.")
+                    }
+                    ApiResponse.Success(alignedWithServer to queuedForUpload, msg)
+                }
+                is ApiResponse.Error -> {
+                    if (pullRes.isUnauthorized) {
+                        sessionManager.clearSession()
+                        if (pullRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                    }
+                    pullRes
+                }
+            }
+        }
+    }
+
+    suspend fun resolveDuplicatesWithNewTrackingNumbers(): ApiResponse<Int> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val session = sessionManager?.getSession()
+                ?: return@withLock ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+            val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            val url = cfg.googleSheetsUrl.trim()
+            if (url.isBlank()) {
+                return@withLock ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
+            }
+            when (val pullRes = apiClient.listVouchersWithUser(url, session.token, session.expiresAt)) {
+                is ApiResponse.Success -> {
+                    val serverVouchers = pullRes.data.vouchers
+                    val localAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+                    val takenTrackings = HashSet<String>()
+                    serverVouchers.forEach { takenTrackings.add(normalizeTrackingKey(it.trackingNumber)) }
+                    localAll.filter { it.syncStatus != Voucher.SYNC_STATUS_CONFLICT && it.syncStatus != Voucher.SYNC_STATUS_ERROR }
+                        .forEach { takenTrackings.add(normalizeTrackingKey(it.trackingNumber)) }
+
+                    val prefix = cfg.trackingPrefix.ifBlank { "LT-" }
+                    var nextSeq = maxOf(
+                        cfg.lastSequenceNumber,
+                        (serverVouchers.maxOfOrNull { it.sequenceNumber } ?: 0L) + 1L,
+                        (localAll.maxOfOrNull { v ->
+                            val d = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+                            maxOf(v.sequenceNumber, d)
+                        } ?: 0L) + 1L
+                    )
+
+                    val duplicateStuck = localAll.filter {
+                        (it.syncStatus == Voucher.SYNC_STATUS_CONFLICT || it.syncStatus == Voucher.SYNC_STATUS_ERROR) &&
+                            (isDuplicateSyncMessage(it.syncError) || takenTrackings.contains(normalizeTrackingKey(it.trackingNumber)))
+                    }
+                    var renamed = 0
+                    for (dup in duplicateStuck) {
+                        var candidate: String
+                        do {
+                            candidate = "$prefix${String.format(Locale.US, "%06d", nextSeq)}"
+                            nextSeq++
+                        } while (takenTrackings.contains(normalizeTrackingKey(candidate)))
+
+                        takenTrackings.add(normalizeTrackingKey(candidate))
+                        val history = dup.parseHistory().toMutableList()
+                        history.add(
+                            AuditEntry(
+                                timestamp = System.currentTimeMillis(),
+                                authorName = session.name.ifBlank { "Agent" },
+                                actionType = "MODIFICATION",
+                                title = "N° suivi renommé (doublon résolu)",
+                                motif = "Ancien N° ${dup.trackingNumber} déjà existant",
+                                changes = "tracking: ${dup.trackingNumber} -> $candidate"
+                            )
+                        )
+                        voucherDao.updateVoucher(
+                            dup.copy(
+                                trackingNumber = candidate,
+                                sequenceNumber = nextSeq - 1L,
+                                version = 1L,
+                                serverCreatedAt = "",
+                                serverUpdatedAt = "",
+                                syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
+                                pendingRequestId = UUID.randomUUID().toString(),
+                                syncError = "",
+                                historyJson = Voucher.serializeHistory(history),
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        renamed++
+                    }
+                    agencyConfigDao.saveConfig(cfg.copy(lastSequenceNumber = maxOf(cfg.lastSequenceNumber, nextSeq)))
+                    ApiResponse.Success(renamed, "$renamed doublon(s) renommé(s) avec de nouveaux numéros et prêt(s) à envoyer.")
+                }
+                is ApiResponse.Error -> {
+                    if (pullRes.isUnauthorized) {
+                        sessionManager.clearSession()
+                        if (pullRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                    }
+                    pullRes
+                }
+            }
+        }
+    }
+
+    suspend fun deleteLocalDuplicate(voucher: Voucher): Unit = withContext(Dispatchers.IO) {
+        voucherDao.deleteVoucherById(voucher.id)
+    }
+
+    /**
+     * Convertit les anciens prix saisis en DH vers EUR (10 DH = 1 € / 1 € = 10 DH).
+     * - Si [forceAll] == false : convertit uniquement les bons actuellement marqués 'DH'.
+     * - Si [forceAll] == true : convertit TOUS les bons locaux (utile si d'anciens bons DH
+     *   ont été marqués 'EUR' par erreur lors d'une mise à jour précédente).
+     */
+    suspend fun recalculateAllOldPricesDhToEuro(forceAll: Boolean): Int = withContext(Dispatchers.IO) {
+        val all = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
+            it.syncStatus != Voucher.SYNC_STATUS_PENDING_DELETE
+        }
+        val targets = if (forceAll) all else all.filter { it.normalizedCurrency == Voucher.CURRENCY_DH }
+        if (targets.isEmpty()) return@withContext 0
+
+        val author = sessionManager?.getSession()?.name?.ifBlank { "Admin" } ?: "Admin"
+        val now = System.currentTimeMillis()
+        var converted = 0
+
+        for (v in targets) {
+            val newTotal = Voucher.roundCurrency(v.totalPrice / Voucher.DH_PER_EURO)
+            val newAdvance = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
+            val newRemaining = if (v.remainingAmount > 0.0) {
+                Voucher.roundCurrency(v.remainingAmount / Voucher.DH_PER_EURO)
+            } else {
+                maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvance))
+            }
+            val newExternalCost = Voucher.roundCurrency(v.externalCost / Voucher.DH_PER_EURO)
+            val newItems = v.parseItems().map { item ->
+                item.copy(price = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO))
+            }
+            val history = v.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    timestamp = now,
+                    authorName = author,
+                    actionType = "MODIFICATION",
+                    title = "Conversion DH → EUR (10 DH = 1 €)",
+                    motif = if (forceAll) "Correction anciens prix DH marqués € par erreur" else "Conversion devise en Euro",
+                    changes = "totalPrice: ${v.totalPrice} ${v.currency} -> $newTotal EUR"
+                )
+            )
+            val nextStatus = nextPendingSyncStatus(v)
+            voucherDao.updateVoucher(
+                v.copy(
+                    totalPrice = newTotal,
+                    advanceAmount = newAdvance,
+                    remainingAmount = newRemaining,
+                    externalCost = newExternalCost,
+                    itemsJson = Voucher.serializeItems(newItems),
+                    currency = Voucher.CURRENCY_EUR,
+                    syncStatus = nextStatus,
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = "",
+                    historyJson = Voucher.serializeHistory(history),
+                    updatedAt = now
+                )
+            )
+            converted++
+        }
+        converted
+    }
+
+    suspend fun fetchServerHistory(limit: Int = 100): ApiResponse<List<ServerHistoryEntry>> = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+            ?: return@withContext ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        val res = apiClient.getHistory(url, session.token, limit)
+        if (res is ApiResponse.Error && res.isUnauthorized) {
+            sessionManager.clearSession()
+        }
+        res
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Loyalis Trans testes",
+  "description": "Gestion des Bons de Bagages hors-ligne et en ligne pour transport de passagers et colis avec export, synchronisation et réinitialisation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

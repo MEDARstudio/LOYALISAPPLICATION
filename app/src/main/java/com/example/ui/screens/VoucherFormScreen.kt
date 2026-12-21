@@ -1,0 +1,2391 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.launch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import com.example.data.model.SavedCity
+import com.example.data.model.Voucher
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FabPosition
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.VoucherItem
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.FranceBlue
+import com.example.ui.theme.ObsidianCard
+import com.example.ui.theme.ObsidianDarkest
+import com.example.ui.theme.ObsidianElevated
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.RoseDanger
+import com.example.ui.theme.SafetyOrange
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.VoucherViewModel
+import com.example.util.Formatters
+import com.example.util.PhotoStorageHelper
+import org.json.JSONArray
+import java.util.UUID
+
+data class FormParcelItem(
+    val id: String = UUID.randomUUID().toString(),
+    var quantityStr: String = "1",
+    var nature: String = "Carton",
+    var weightStr: String = "",
+    var priceStr: String = "",
+    var status: String = "PENDING"
+) {
+    val quantity: Int
+        get() = (quantityStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+    val weightKg: Double
+        get() = weightStr.toDoubleOrNull() ?: 0.0
+    val price: Double
+        get() = priceStr.toDoubleOrNull() ?: 0.0
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun VoucherFormScreen(
+    viewModel: VoucherViewModel,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val config by viewModel.agencyConfig.collectAsState()
+    val editingVoucher by viewModel.editingVoucher.collectAsState()
+    val lastDepCity by viewModel.lastDepartureCity.collectAsState()
+    val activeOriginFilter by viewModel.filterOriginCountry.collectAsState()
+    val context = LocalContext.current
+
+    val isEditMode = editingVoucher != null
+
+    // 1. Numéro de bon & Paramètres
+    var isManualTracking by remember(editingVoucher) { mutableStateOf(isEditMode) }
+    var manualTrackingNumber by remember(editingVoucher) { mutableStateOf(editingVoucher?.trackingNumber ?: "") }
+    var showTrackingSettingsDialog by remember { mutableStateOf(false) }
+    var dialogPrefix by remember(config) { mutableStateOf(config.trackingPrefix) }
+    var dialogSequence by remember(config) { mutableStateOf(config.lastSequenceNumber.toString()) }
+
+    val autoTrackingPreview = remember(config) {
+        val nextSeq = config.lastSequenceNumber
+        "${config.trackingPrefix}${String.format(java.util.Locale.US, "%06d", nextSeq)}"
+    }
+
+    // 2. Trajet : pays d'origine (Maroc / France) + mémorisation automatique de la ville de départ
+    var selectedOriginCountry by remember(editingVoucher, activeOriginFilter, lastDepCity, config.agencyCity) {
+        val initial = when {
+            editingVoucher != null -> editingVoucher!!.originCountry
+            activeOriginFilter == Voucher.ORIGIN_FRANCE || activeOriginFilter == Voucher.ORIGIN_MAROC -> activeOriginFilter
+            lastDepCity.isNotBlank() -> Voucher.resolveOriginCountry(lastDepCity)
+            else -> Voucher.resolveOriginCountry(config.agencyCity)
+        }
+        mutableStateOf(initial)
+    }
+    var departureCity by remember(editingVoucher, lastDepCity, config.agencyCity, activeOriginFilter) {
+        val initialDep = when {
+            editingVoucher != null && editingVoucher!!.departureCity.isNotBlank() -> editingVoucher!!.departureCity
+            activeOriginFilter == Voucher.ORIGIN_FRANCE -> {
+                if (lastDepCity.isNotBlank() && Voucher.resolveOriginCountry(lastDepCity) == Voucher.ORIGIN_FRANCE) lastDepCity
+                else "Paris"
+            }
+            activeOriginFilter == Voucher.ORIGIN_MAROC -> {
+                if (lastDepCity.isNotBlank() && Voucher.resolveOriginCountry(lastDepCity) == Voucher.ORIGIN_MAROC) lastDepCity
+                else if (config.agencyCity.isNotBlank() && Voucher.resolveOriginCountry(config.agencyCity) == Voucher.ORIGIN_MAROC) config.agencyCity
+                else "Casablanca"
+            }
+            else -> lastDepCity.ifBlank { config.agencyCity.ifBlank { "Casablanca" } }
+        }
+        mutableStateOf(initialDep)
+    }
+    var destinationCity by remember(editingVoucher) {
+        mutableStateOf(editingVoucher?.destinationCity ?: "Casablanca")
+    }
+
+    val defaultPhonePrefix = if (selectedOriginCountry == Voucher.ORIGIN_FRANCE) "+33 " else "+212 "
+
+    // 3. Expéditeur
+    var senderName by remember(editingVoucher) { mutableStateOf(editingVoucher?.senderName ?: "") }
+    var senderCin by remember(editingVoucher) { mutableStateOf(editingVoucher?.senderCin ?: "") }
+    var pickupCin by remember(editingVoucher) { mutableStateOf(editingVoucher?.pickupCin ?: "") }
+    var senderPhone by remember(editingVoucher) { mutableStateOf(editingVoucher?.senderPhone?.ifBlank { defaultPhonePrefix } ?: defaultPhonePrefix) }
+    var senderAddress by remember(editingVoucher) { mutableStateOf(editingVoucher?.senderAddress ?: "") }
+
+    // 4. Destinataire
+    var recipientName by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientName ?: "") }
+    var recipientPhone by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientPhone?.ifBlank { "+212 " } ?: "+212 ") }
+    var recipientAddress by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientAddress ?: "") }
+    var isSamePersonAsSender by remember { mutableStateOf(false) }
+
+    // 5. Colis, Poids & Tarification (Standard en EUR, choix EUR ou DH par bon)
+    var selectedCurrency by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null) Voucher.normalizeCurrency(editingVoucher!!.currency)
+            else Voucher.normalizeCurrency(config.currency)
+        )
+    }
+    val currencySymbol = Formatters.currencySymbol(selectedCurrency)
+    val ratePerKg = if (selectedCurrency == Voucher.CURRENCY_DH) 20.0 else 2.0
+    var totalWeightStr by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null && editingVoucher!!.totalWeightKg > 0) {
+                editingVoucher!!.totalWeightKg.toString()
+            } else ""
+        )
+    }
+    var totalPriceStr by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null && editingVoucher!!.totalPrice > 0) {
+                editingVoucher!!.totalPrice.toString()
+            } else ""
+        )
+    }
+    var isPriceManuallyEdited by remember(editingVoucher) { mutableStateOf(isEditMode) }
+    var isWeightManuallyEdited by remember(editingVoucher) { mutableStateOf(isEditMode) }
+
+    val parcels = remember(editingVoucher) {
+        val list = mutableStateListOf<FormParcelItem>()
+        if (editingVoucher != null) {
+            val parsed = editingVoucher!!.parseItems()
+            if (parsed.isNotEmpty()) {
+                parsed.forEach { item ->
+                    list.add(
+                        FormParcelItem(
+                            id = item.id,
+                            quantityStr = item.quantity.toString(),
+                            nature = item.nature,
+                            weightStr = if (item.weightKg > 0.0) item.weightKg.toString() else "",
+                            priceStr = if (item.price > 0.0) item.price.toString() else "",
+                            status = item.status
+                        )
+                    )
+                }
+            } else {
+                list.add(FormParcelItem(quantityStr = "1", nature = "Carton"))
+            }
+        } else {
+            list.add(FormParcelItem(quantityStr = "1", nature = "Carton"))
+        }
+        list
+    }
+
+    // Helper pour calculer et reporter automatiquement les poids et prix des colis dans les totaux
+    fun syncTotalsFromParcels(forceWeight: Boolean = false, forcePrice: Boolean = false) {
+        val filledWeights = parcels.mapNotNull { it.weightStr.toDoubleOrNull() }.filter { it > 0.0 }
+        val filledPrices = parcels.mapNotNull { it.priceStr.toDoubleOrNull() }.filter { it > 0.0 }
+
+        val sumW = filledWeights.sum()
+        val sumP = filledPrices.sum()
+
+        if (sumW > 0.0 && (!isWeightManuallyEdited || forceWeight)) {
+            totalWeightStr = if (sumW % 1.0 == 0.0) sumW.toLong().toString() else sumW.toString()
+        }
+
+        if (sumP > 0.0 && (!isPriceManuallyEdited || forcePrice)) {
+            totalPriceStr = if (sumP % 1.0 == 0.0) sumP.toLong().toString() else sumP.toString()
+        } else if (sumW > 0.0 && (!isPriceManuallyEdited || forcePrice)) {
+            val autoP = sumW * ratePerKg
+            totalPriceStr = if (autoP % 1.0 == 0.0) autoP.toLong().toString() else autoP.toString()
+        }
+    }
+
+    // Dynamic calculations
+    val totalColis: Int = parcels.sumOf { it.quantity }.coerceAtLeast(1)
+    val totalWeight: Double = totalWeightStr.toDoubleOrNull() ?: 0.0
+    val autoCalculatedPrice: Double = totalWeight * ratePerKg
+    val totalPrice: Double = if (totalPriceStr.isNotBlank()) {
+        totalPriceStr.toDoubleOrNull() ?: autoCalculatedPrice
+    } else {
+        autoCalculatedPrice
+    }
+
+    // 6. Règlement
+    var paymentStatus by remember(editingVoucher) { mutableStateOf(editingVoucher?.paymentStatus ?: "PAYE") }
+    var paymentMethod by remember(editingVoucher) { mutableStateOf(editingVoucher?.paymentMethod ?: "ESPECES") }
+    var advanceAmountStr by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null && editingVoucher!!.advanceAmount > 0) editingVoucher!!.advanceAmount.toString() else ""
+        )
+    }
+
+    val advanceAmount = when (paymentStatus) {
+        "PAYE" -> totalPrice
+        "NON_PAYE" -> 0.0
+        else -> advanceAmountStr.toDoubleOrNull() ?: 0.0
+    }
+    val remainingAmount = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+
+    // Remarque / Consigne particulière (Facultatif mais très visible)
+    var remarks by remember(editingVoucher) { mutableStateOf(editingVoucher?.remarks ?: "") }
+
+    // 7. Photos Smartphone (Bon Réel manuscrit & Colis)
+    var bonReelCaptured by remember(editingVoucher) { mutableStateOf(editingVoucher?.bonReelPhotoUri != null) }
+    var bonReelPhotoPath by remember(editingVoucher) { mutableStateOf<String?>(editingVoucher?.bonReelPhotoUri) }
+    val parcelPhotoPaths = remember(editingVoucher) {
+        val list = mutableStateListOf<String>()
+        if (editingVoucher != null && editingVoucher!!.casePhotosJson.isNotBlank()) {
+            try {
+                val arr = org.json.JSONArray(editingVoucher!!.casePhotosJson)
+                for (i in 0 until arr.length()) {
+                    list.add(arr.getString(i))
+                }
+            } catch (_: Exception) {}
+        }
+        list
+    }
+
+    // Camera launcher for real handwritten voucher (stockage permanent)
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap: Bitmap? ->
+        if (bitmap != null) {
+            val saved = PhotoStorageHelper.saveBitmap(context, bitmap, "bon_reel")
+            if (saved != null) {
+                bonReelPhotoPath = saved
+                bonReelCaptured = true
+                viewModel.showToast("Photo du Bon Réel enregistrée !")
+            } else {
+                viewModel.showToast("Erreur lors de l'enregistrement de la photo.")
+            }
+        }
+    }
+
+    // Gallery launcher for real handwritten voucher
+    val bonReelGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val saved = PhotoStorageHelper.copyUriToInternalStorage(context, uri, "bon_reel")
+            if (saved != null) {
+                bonReelPhotoPath = saved
+                bonReelCaptured = true
+                viewModel.showToast("Photo du Bon Réel chargée depuis la galerie !")
+            } else {
+                viewModel.showToast("Impossible de charger la photo sélectionnée.")
+            }
+        }
+    }
+
+    // Camera launcher for parcel photos (stockage permanent)
+    val parcelCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap: Bitmap? ->
+        if (bitmap != null) {
+            val saved = PhotoStorageHelper.saveBitmap(context, bitmap, "colis")
+            if (saved != null) {
+                parcelPhotoPaths.add(saved)
+                viewModel.showToast("Photo colis #${parcelPhotoPaths.size} ajoutée !")
+            } else {
+                viewModel.showToast("Erreur lors de l'enregistrement de la photo.")
+            }
+        }
+    }
+
+    // Gallery launcher for multiple parcel photos
+    val parcelGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            var count = 0
+            uris.forEach { uri ->
+                val saved = PhotoStorageHelper.copyUriToInternalStorage(context, uri, "colis")
+                if (saved != null) {
+                    parcelPhotoPaths.add(saved)
+                    count++
+                }
+            }
+            if (count > 0) {
+                viewModel.showToast("$count photo(s) colis chargée(s) depuis la galerie !")
+            }
+        }
+    }
+
+    // 8. Sous-traitance externe
+    var isExternalTransport by remember(editingVoucher) { mutableStateOf(editingVoucher?.isExternalTransport ?: false) }
+    var externalCarrierName by remember(editingVoucher) {
+        mutableStateOf(if (editingVoucher?.isExternalTransport == true) editingVoucher!!.externalCarrierName else "")
+    }
+    var externalCarrierPhone by remember(editingVoucher) {
+        mutableStateOf(if (editingVoucher?.isExternalTransport == true) editingVoucher!!.externalCarrierPhone else "")
+    }
+    var externalCarrierVoucherRef by remember(editingVoucher) {
+        mutableStateOf(if (editingVoucher?.isExternalTransport == true) editingVoucher!!.externalCarrierVoucherRef else "")
+    }
+    var externalCostStr by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher?.isExternalTransport == true && editingVoucher!!.externalCost > 0) editingVoucher!!.externalCost.toString() else ""
+        )
+    }
+
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val allDbCities by viewModel.allCities.collectAsState()
+    val destinationCities = remember(allDbCities) {
+        if (allDbCities.isNotEmpty()) allDbCities.map { it.name }
+        else listOf("Casablanca", "Marrakech", "Rabat", "Tanger", "Agadir", "Fès", "Meknès", "Oujda", "Laâyoune")
+    }
+
+    // Détection automatique de toute modification pour afficher le bouton flottant "Enregistrer"
+    fun currentFormSignature(): String {
+        val parcelsSig = parcels.joinToString("|") {
+            "${it.quantityStr}~${it.nature}~${it.weightStr}~${it.priceStr}~${it.status}"
+        }
+        return listOf(
+            isManualTracking.toString(),
+            manualTrackingNumber,
+            departureCity,
+            destinationCity,
+            senderName,
+            senderCin,
+            senderPhone,
+            senderAddress,
+            recipientName,
+            recipientPhone,
+            recipientAddress,
+            totalWeightStr,
+            totalPriceStr,
+            selectedCurrency,
+            parcelsSig,
+            paymentStatus,
+            paymentMethod,
+            advanceAmountStr,
+            remarks,
+            pickupCin,
+            bonReelPhotoPath.orEmpty(),
+            parcelPhotoPaths.joinToString(","),
+            isExternalTransport.toString(),
+            externalCarrierName,
+            externalCarrierPhone,
+            externalCarrierVoucherRef,
+            externalCostStr
+        ).joinToString("##")
+    }
+    val initialFormSignature = remember(editingVoucher) { currentFormSignature() }
+    val hasChanges = currentFormSignature() != initialFormSignature
+
+    fun saveVoucherAction() {
+        validationError = null
+        val extCost = if (isExternalTransport) (externalCostStr.toDoubleOrNull() ?: 0.0) else 0.0
+        val extCarrierName = if (isExternalTransport) externalCarrierName.trim() else ""
+        val extCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else ""
+        val extCarrierRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else ""
+
+        val rawSafeDep = departureCity.trim().ifBlank {
+            if (selectedOriginCountry == Voucher.ORIGIN_FRANCE) "Paris"
+            else lastDepCity.ifBlank { config.agencyCity.ifBlank { "Casablanca" } }
+        }
+        val safeDep = Voucher.tagCityWithOriginIfUnknown(rawSafeDep, selectedOriginCountry)
+        val safeDest = destinationCity.trim().ifBlank { "Casablanca" }
+        val safeSender = senderName.trim().ifBlank { "Expéditeur" }
+        val safeSenderPhone = senderPhone.trim()
+        val safeRecipient = recipientName.trim().ifBlank { "Destinataire" }
+        val safeRecipientPhone = recipientPhone.trim()
+
+        val finalItems: List<VoucherItem> = parcels.map { p ->
+            val lineQty = p.quantity
+            val proportion = if (totalColis > 0) lineQty.toDouble() / totalColis else (1.0 / parcels.size)
+            val lineWeight = if (p.weightKg > 0.0) {
+                p.weightKg
+            } else if (totalWeight > 0.0) {
+                Math.round(totalWeight * proportion * 10.0) / 10.0
+            } else 0.0
+
+            val linePrice = if (p.price > 0.0) {
+                p.price
+            } else if (totalPrice > 0.0) {
+                Math.round(totalPrice * proportion * 100.0) / 100.0
+            } else 0.0
+
+            VoucherItem(
+                id = p.id,
+                nature = p.nature.ifBlank { "Colis" },
+                weightKg = lineWeight,
+                quantity = lineQty,
+                price = linePrice,
+                status = p.status
+            )
+        }
+
+        if (isEditMode && editingVoucher != null) {
+            viewModel.updateVoucherFull(
+                existingId = editingVoucher!!.id,
+                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) manualTrackingNumber else null,
+                departureCity = safeDep,
+                destinationCity = safeDest,
+                senderName = safeSender,
+                senderCin = senderCin,
+                senderPhone = safeSenderPhone,
+                senderAddress = senderAddress,
+                recipientName = safeRecipient,
+                recipientPhone = safeRecipientPhone,
+                recipientAddress = recipientAddress,
+                isStudent = false,
+                items = finalItems,
+                totalPrice = totalPrice,
+                paymentStatus = paymentStatus,
+                advanceAmount = advanceAmount,
+                paymentMethod = paymentMethod,
+                bonReelPhotoUri = bonReelPhotoPath,
+                casePhotosJson = JSONArray(parcelPhotoPaths).toString(),
+                isExternalTransport = isExternalTransport,
+                externalCarrierName = extCarrierName,
+                externalCarrierPhone = extCarrierPhone,
+                externalCarrierVoucherRef = extCarrierRef,
+                externalCost = extCost,
+                remarks = remarks,
+                totalColisOverride = totalColis,
+                totalWeightKgOverride = totalWeight,
+                pickupCin = pickupCin,
+                currency = selectedCurrency,
+                onSuccess = {
+                    viewModel.clearEditingVoucher()
+                    onNavigateBack()
+                }
+            )
+        } else {
+            viewModel.createVoucher(
+                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) manualTrackingNumber else null,
+                departureCity = safeDep,
+                destinationCity = safeDest,
+                senderName = safeSender,
+                senderCin = senderCin,
+                senderPhone = safeSenderPhone,
+                senderAddress = senderAddress,
+                recipientName = safeRecipient,
+                recipientPhone = safeRecipientPhone,
+                recipientAddress = recipientAddress,
+                isStudent = false,
+                items = finalItems,
+                totalPrice = totalPrice,
+                paymentStatus = paymentStatus,
+                advanceAmount = advanceAmount,
+                paymentMethod = paymentMethod,
+                bonReelPhotoUri = bonReelPhotoPath,
+                casePhotosJson = JSONArray(parcelPhotoPaths).toString(),
+                isExternalTransport = isExternalTransport,
+                externalCarrierName = extCarrierName,
+                externalCarrierPhone = extCarrierPhone,
+                externalCarrierVoucherRef = extCarrierRef,
+                externalCost = extCost,
+                remarks = remarks,
+                totalColisOverride = totalColis,
+                totalWeightKgOverride = totalWeight,
+                pickupCin = pickupCin,
+                currency = selectedCurrency,
+                onSuccess = {
+                    onNavigateBack()
+                }
+            )
+        }
+    }
+
+    Scaffold(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("voucher_form_screen"),
+        contentWindowInsets = WindowInsets(0.dp),
+        floatingActionButtonPosition = FabPosition.End,
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = hasChanges,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut()
+            ) {
+                ExtendedFloatingActionButton(
+                    onClick = { saveVoucherAction() },
+                    containerColor = SafetyOrange,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Default.Save, contentDescription = "Enregistrer") },
+                    text = { Text("Enregistrer", fontWeight = FontWeight.Bold, maxLines = 1) },
+                    modifier = Modifier.testTag("floating_save_voucher_button")
+                )
+            }
+        },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = if (isEditMode) "✏️ Modifier le Bon #${editingVoucher!!.trackingNumber}" else "Nouveau Bon d'Expédition",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isEditMode) {
+                            Text(
+                                text = "Créé par : ${editingVoucher!!.creatorDisplayName}",
+                                fontSize = 11.sp,
+                                color = SafetyOrange,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        if (isEditMode) {
+                            viewModel.clearEditingVoucher()
+                        }
+                        onNavigateBack()
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = TextPrimary)
+                    }
+                },
+                actions = {
+                    if (isEditMode) {
+                        IconButton(onClick = {
+                            viewModel.clearEditingVoucher()
+                            onNavigateBack()
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Annuler modification", tint = TextSecondary)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ObsidianCard)
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(ObsidianDarkest),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+            // Validation Error Box
+            if (validationError != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = RoseDanger.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = RoseDanger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = validationError ?: "", color = RoseDanger, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // 1. Identifiant du Bon & Trajet
+            ObsidianSectionCard(title = "1. Numéro & Trajet", icon = Icons.Default.AltRoute) {
+                val activeTrackingDisplay = if (isManualTracking && manualTrackingNumber.isNotBlank()) {
+                    manualTrackingNumber
+                } else {
+                    autoTrackingPreview
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianDarkest)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = if (isManualTracking) "N° DE BON (MANUEL) :" else "N° DE BON (AUTOMATIQUE) :",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = activeTrackingDisplay,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                color = SafetyOrange
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isManualTracking) "Personnalisé" else "Auto",
+                                fontSize = 11.sp,
+                                color = if (isManualTracking) SafetyOrange else TextSecondary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Switch(
+                                checked = isManualTracking,
+                                onCheckedChange = { checked ->
+                                    isManualTracking = checked
+                                    if (checked && manualTrackingNumber.isBlank()) {
+                                        manualTrackingNumber = autoTrackingPreview
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = SafetyOrange)
+                            )
+                        }
+                    }
+                }
+
+                if (isManualTracking) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = manualTrackingNumber,
+                        onValueChange = { manualTrackingNumber = it },
+                        label = { Text("Modifier le N° de bon pour cette expédition") },
+                        placeholder = { Text(autoTrackingPreview) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manual_tracking_input")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Quick link to edit prefix/counter settings
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTrackingSettingsDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "Paramètres N° Suivi (Préfixe: ${config.trackingPrefix}, Compteur: ${config.lastSequenceNumber})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SafetyOrange
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Pays de création / départ du bon (Maroc / France)
+                Text(
+                    text = "Pays de départ (classement Maroc / France) :",
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isMarocSelected = selectedOriginCountry == Voucher.ORIGIN_MAROC
+                    val isFranceSelected = selectedOriginCountry == Voucher.ORIGIN_FRANCE
+
+                    Surface(
+                        onClick = {
+                            selectedOriginCountry = Voucher.ORIGIN_MAROC
+                            val trimmedPhone = senderPhone.trim()
+                            if (trimmedPhone.isEmpty() || trimmedPhone == "+33") {
+                                senderPhone = "+212 "
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isMarocSelected) EmeraldSuccess.copy(alpha = 0.2f) else ObsidianDarkest,
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = if (isMarocSelected) 1.5.dp else 1.dp,
+                            color = if (isMarocSelected) EmeraldSuccess else ObsidianSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("form_origin_maroc_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "🇲🇦 Départ Maroc",
+                                fontSize = 12.sp,
+                                fontWeight = if (isMarocSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isMarocSelected) EmeraldSuccess else TextSecondary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            selectedOriginCountry = Voucher.ORIGIN_FRANCE
+                            val trimmedPhone = senderPhone.trim()
+                            if (trimmedPhone.isEmpty() || trimmedPhone == "+212") {
+                                senderPhone = "+33 "
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isFranceSelected) FranceBlue.copy(alpha = 0.2f) else ObsidianDarkest,
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = if (isFranceSelected) 1.5.dp else 1.dp,
+                            color = if (isFranceSelected) FranceBlue else ObsidianSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("form_origin_france_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "🇫🇷 Départ France",
+                                fontSize = 12.sp,
+                                fontWeight = if (isFranceSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isFranceSelected) FranceBlue else TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val quickDepartureCities = if (selectedOriginCountry == Voucher.ORIGIN_FRANCE) {
+                    Voucher.FRENCH_CITIES_PRESET
+                } else {
+                    Voucher.MOROCCAN_CITIES_PRESET
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val accent = if (selectedOriginCountry == Voucher.ORIGIN_FRANCE) FranceBlue else EmeraldSuccess
+                    quickDepartureCities.forEach { city ->
+                        val isCitySelected = departureCity.trim().equals(city, ignoreCase = true)
+                        FilterChip(
+                            selected = isCitySelected,
+                            onClick = { departureCity = city },
+                            label = { Text(city, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent,
+                                selectedLabelColor = Color.White,
+                                containerColor = ObsidianDarkest,
+                                labelColor = TextSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                borderColor = if (isCitySelected) accent else ObsidianSurface,
+                                enabled = true,
+                                selected = isCitySelected
+                            )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Smart Typo Matching for Departure & Destination
+                val departureMatch = remember(departureCity, destinationCities) {
+                    val clean = departureCity.trim()
+                    if (clean.length >= 2) {
+                        val norm = SavedCity.normalize(clean)
+                        destinationCities.firstOrNull { SavedCity.normalize(it) == norm || (clean.length >= 3 && SavedCity.normalize(it).startsWith(norm)) }
+                    } else null
+                }
+
+                val destinationMatch = remember(destinationCity, destinationCities) {
+                    val clean = destinationCity.trim()
+                    if (clean.length >= 2) {
+                        val norm = SavedCity.normalize(clean)
+                        destinationCities.firstOrNull { SavedCity.normalize(it) == norm || (clean.length >= 3 && SavedCity.normalize(it).startsWith(norm)) }
+                    } else null
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            value = departureCity,
+                            onValueChange = { departureCity = it },
+                            label = { Text("Ville de Départ *") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (departureMatch != null && !departureMatch.equals(departureCity.trim(), ignoreCase = false)) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            FilterChip(
+                                selected = false,
+                                onClick = { departureCity = departureMatch },
+                                label = { Text("Corriger: $departureMatch", fontSize = 10.sp, color = EmeraldSuccess) },
+                                colors = FilterChipDefaults.filterChipColors(containerColor = ObsidianSurface)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            value = destinationCity,
+                            onValueChange = { destinationCity = it },
+                            label = { Text("Ville d'Arrivée *") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (destinationMatch != null && !destinationMatch.equals(destinationCity.trim(), ignoreCase = false)) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            FilterChip(
+                                selected = false,
+                                onClick = { destinationCity = destinationMatch },
+                                label = { Text("Corriger: $destinationMatch", fontSize = 10.sp, color = EmeraldSuccess) },
+                                colors = FilterChipDefaults.filterChipColors(containerColor = ObsidianSurface)
+                            )
+                        } else if (destinationCity.isNotBlank() && !destinationCities.any { it.equals(destinationCity.trim(), ignoreCase = true) }) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            FilterChip(
+                                selected = true,
+                                onClick = { viewModel.addCity(destinationCity.trim()) },
+                                label = { Text("+ Enregistrer \"${destinationCity.trim()}\"", fontSize = 10.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SafetyOrange.copy(alpha = 0.2f),
+                                    selectedLabelColor = SafetyOrange
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // Quick destination buttons from saved cities
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Choisir parmi vos villes d'expédition enregistrées :",
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    destinationCities.forEach { city ->
+                        FilterChip(
+                            selected = destinationCity.equals(city, ignoreCase = true),
+                            onClick = { destinationCity = city },
+                            label = { Text(city, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SafetyOrange,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 2. Expéditeur
+            ObsidianSectionCard(title = "2. Coordonnées Expéditeur", icon = Icons.Default.Person) {
+                OutlinedTextField(
+                    value = senderName,
+                    onValueChange = {
+                        senderName = it
+                        if (isSamePersonAsSender) recipientName = it
+                    },
+                    label = { Text("Nom complet Expéditeur") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = senderCin,
+                        onValueChange = { senderCin = it },
+                        label = { Text("N° CIN Expéditeur") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedTextField(
+                        value = senderPhone,
+                        onValueChange = {
+                            senderPhone = it
+                            if (isSamePersonAsSender) recipientPhone = it
+                        },
+                        label = { Text("Téléphone Expéditeur") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = senderAddress,
+                    onValueChange = {
+                        senderAddress = it
+                        if (isSamePersonAsSender) recipientAddress = it
+                    },
+                    label = { Text("Adresse Expéditeur (facultatif)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 3. Destinataire
+            ObsidianSectionCard(title = "3. Coordonnées Destinataire", icon = Icons.Default.LocationOn) {
+                // Option "Lui-même" (Expéditeur = Destinataire)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianDarkest)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "L'expéditeur est le destinataire ?",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Recopie automatiquement les coordonnées de l'expéditeur",
+                            fontSize = 10.sp,
+                            color = TextSecondary
+                        )
+                    }
+                    FilterChip(
+                        selected = isSamePersonAsSender,
+                        onClick = {
+                            val nextVal = !isSamePersonAsSender
+                            isSamePersonAsSender = nextVal
+                            if (nextVal) {
+                                recipientName = senderName
+                                recipientPhone = senderPhone
+                                recipientAddress = senderAddress
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = if (isSamePersonAsSender) "✓ Lui-même (Actif)" else "👤 Option Lui-même",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SafetyOrange,
+                            selectedLabelColor = Color.White,
+                            containerColor = ObsidianElevated,
+                            labelColor = SafetyOrange
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = recipientName,
+                    onValueChange = {
+                        recipientName = it
+                        if (isSamePersonAsSender && it != senderName) {
+                            isSamePersonAsSender = false
+                        }
+                    },
+                    label = { Text("Nom complet Destinataire") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = recipientPhone,
+                    onValueChange = {
+                        recipientPhone = it
+                        if (isSamePersonAsSender && it != senderPhone) {
+                            isSamePersonAsSender = false
+                        }
+                    },
+                    label = { Text("Téléphone Destinataire") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = recipientAddress,
+                    onValueChange = {
+                        recipientAddress = it
+                        if (isSamePersonAsSender && it != senderAddress) {
+                            isSamePersonAsSender = false
+                        }
+                    },
+                    label = { Text("Adresse de Livraison en ville (facultatif)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 4. Colis & Tarification (Mode Rapide Global & Mode Détaillé)
+            ObsidianSectionCard(
+                title = "4. Colis, Poids & Tarification",
+                icon = Icons.Default.Luggage
+            ) {
+                Text(
+                    text = "1. Types et descriptions des colis de l'envoi :",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Indiquez le nombre et le nom de chaque colis (ex: 3 Cartons, 2 Sacs rouges et verts, 1 Matelas...). Vous pouvez ajouter autant de types de colis que vous voulez.",
+                    fontSize = 10.5.sp,
+                    color = TextSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Liste dynamique des types de colis
+                parcels.forEachIndexed { index, parcel ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        colors = CardDefaults.cardColors(containerColor = ObsidianElevated),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianSurface)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(SafetyOrange.copy(alpha = 0.2f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SafetyOrange
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${parcel.quantity}x ${parcel.nature.ifBlank { "Colis" }}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = TextPrimary
+                                    )
+                                }
+
+                                if (parcels.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            parcels.removeAt(index)
+                                            syncTotalsFromParcels()
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Supprimer cette ligne",
+                                            tint = RoseDanger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Ligne Quantité adaptative (- [Nb] +)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // Bouton - pour la quantité
+                                OutlinedButton(
+                                    onClick = {
+                                        val q = parcel.quantity
+                                        if (q > 1) {
+                                            parcels[index] = parcel.copy(quantityStr = (q - 1).toString())
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                ) {
+                                    Text("-", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SafetyOrange)
+                                }
+
+                                // Champ Nombre libre (permet de taper directement 1, 2, 3, 10, etc.)
+                                OutlinedTextField(
+                                    value = parcel.quantityStr,
+                                    onValueChange = { qInput ->
+                                        parcels[index] = parcel.copy(quantityStr = qInput.filter { it.isDigit() })
+                                    },
+                                    label = { Text("Quantité", fontSize = 10.sp) },
+                                    placeholder = { Text("1") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.width(72.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = SafetyOrange,
+                                        unfocusedBorderColor = ObsidianSurface
+                                    )
+                                )
+
+                                // Bouton + pour la quantité
+                                OutlinedButton(
+                                    onClick = {
+                                        val q = parcel.quantity
+                                        parcels[index] = parcel.copy(quantityStr = (q + 1).toString())
+                                    },
+                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                ) {
+                                    Text("+", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SafetyOrange)
+                                }
+
+                                Spacer(modifier = Modifier.width(4.dp))
+
+                                Text(
+                                    text = "colis de ce type",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Champ Nom / Nature du colis (100% pleine largeur, texte libre)
+                            OutlinedTextField(
+                                value = parcel.nature,
+                                onValueChange = { newNat ->
+                                    parcels[index] = parcel.copy(nature = newNat)
+                                },
+                                label = { Text("Nom / Nature du colis *", fontSize = 11.5.sp) },
+                                placeholder = { Text("Ex: Cartons, Sacs rouges et verts, Matelas...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SafetyOrange,
+                                    unfocusedBorderColor = ObsidianSurface
+                                )
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Puces raccourcis rapides pour le nom
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("Cartons", "Sacs", "Valises", "Matelas", "Caisses", "Effets persos", "Meubles", "Électro").forEach { chip ->
+                                    FilterChip(
+                                        selected = parcel.nature.equals(chip, ignoreCase = true),
+                                        onClick = {
+                                            parcels[index] = parcel.copy(nature = chip)
+                                        },
+                                        label = { Text(chip, fontSize = 10.5.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = SafetyOrange.copy(alpha = 0.25f),
+                                            selectedLabelColor = SafetyOrange,
+                                            containerColor = ObsidianDarkest,
+                                            labelColor = TextSecondary
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Poids et Prix indicatifs pour ce type de colis (Facultatifs / Standart vide)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = parcel.weightStr,
+                                    onValueChange = { wInput ->
+                                        val lineW = wInput.toDoubleOrNull() ?: 0.0
+                                        val autoPrice = if (lineW > 0.0) {
+                                            val p = lineW * ratePerKg
+                                            if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()
+                                        } else ""
+                                        parcels[index] = parcel.copy(
+                                            weightStr = wInput,
+                                            priceStr = autoPrice
+                                        )
+                                        syncTotalsFromParcels()
+                                    },
+                                    label = { Text("Poids ce type (kg) (opt.)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Ex: 10", fontSize = 10.sp) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = SafetyOrange,
+                                        unfocusedBorderColor = ObsidianSurface
+                                    )
+                                )
+
+                                OutlinedTextField(
+                                    value = parcel.priceStr,
+                                    onValueChange = { pInput ->
+                                        parcels[index] = parcel.copy(priceStr = pInput)
+                                        syncTotalsFromParcels()
+                                    },
+                                    label = { Text("Prix ce type ($currencySymbol) (opt.)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Auto (${if (selectedCurrency == Voucher.CURRENCY_DH) "20 DH/kg" else "2 €/kg"})", fontSize = 9.sp) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = SafetyOrange,
+                                        unfocusedBorderColor = ObsidianSurface
+                                    )
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Statut individuel du colis (En attente, Chargé, Livré)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Statut colis :",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextSecondary
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    listOf(
+                                        Triple("PENDING", "En attente", AmberWarning),
+                                        Triple("LOADED", "Chargé", Color(0xFF38BDF8)),
+                                        Triple("DELIVERED", "Livré", EmeraldSuccess)
+                                    ).forEach { (statusCode, statusLabel, statusColor) ->
+                                        val isSelected = (parcel.status.uppercase() == statusCode)
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = {
+                                                parcels[index] = parcel.copy(status = statusCode)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = statusLabel,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = statusColor.copy(alpha = 0.22f),
+                                                selectedLabelColor = statusColor,
+                                                containerColor = ObsidianDarkest,
+                                                labelColor = TextSecondary
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isSelected,
+                                                borderColor = if (isSelected) statusColor else ObsidianSurface
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Bouton pour ajouter un autre type de colis
+                Button(
+                    onClick = {
+                        parcels.add(FormParcelItem(quantityStr = "1", nature = "Colis"))
+                        syncTotalsFromParcels()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_parcel_type_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = ObsidianElevated),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("+ Ajouter un autre type de colis (Sac, Matelas...)", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Badge récapitulatif total colis
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianDarkest)
+                        .border(1.dp, ObsidianSurface, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("📦 Total colis de l'envoi :", fontSize = 11.5.sp, color = TextSecondary)
+                        Text(
+                            text = "$totalColis colis (${parcels.joinToString(" + ") { "${it.quantity} ${it.nature.ifBlank { "Colis" }}" }})",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SafetyOrange
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // ==============================================================
+                // GROS CADRE ULTRA-VISIBLE : POIDS TOTAL & PRIX TOTAL DE LA BALANCE
+                // ==============================================================
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SafetyOrange.copy(alpha = 0.1f))
+                        .border(1.5.dp, SafetyOrange, RoundedCornerShape(12.dp))
+                        .padding(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(SafetyOrange)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "⚖️ POIDS TOTAL & PRIX GLOBAL (BALANCE)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                color = SafetyOrange
+                            )
+                        }
+
+                        Text(
+                            text = "Pesez l'ensemble des colis sur votre balance et tapez le poids total ci-dessous :",
+                            fontSize = 10.5.sp,
+                            color = TextSecondary
+                        )
+
+                        // Champ 1 : Poids Total (kg)
+                        OutlinedTextField(
+                            value = totalWeightStr,
+                            onValueChange = { wStr ->
+                                totalWeightStr = wStr
+                                isWeightManuallyEdited = wStr.isNotBlank()
+                                if (!isPriceManuallyEdited) {
+                                    val w = wStr.toDoubleOrNull() ?: 0.0
+                                    val autoP = w * ratePerKg
+                                    totalPriceStr = if (autoP > 0) {
+                                        if (autoP % 1.0 == 0.0) autoP.toLong().toString() else autoP.toString()
+                                    } else ""
+                                }
+                            },
+                            label = { Text("POIDS TOTAL DE LA BALANCE (kg) *", fontWeight = FontWeight.Bold) },
+                            placeholder = { Text("Ex: 45") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("total_weight_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SafetyOrange,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedLabelColor = SafetyOrange
+                            )
+                        )
+
+                        // Sélecteur de devise (EUR par défaut ou DH) + Champ 2 : Prix Total
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Devise du bon :",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ObsidianDarkest)
+                                    .border(1.dp, ObsidianSurface, RoundedCornerShape(10.dp))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(
+                                    Voucher.CURRENCY_EUR to "€ Euro",
+                                    Voucher.CURRENCY_DH to "DH Dirham"
+                                ).forEach { (code, label) ->
+                                    val isSelected = selectedCurrency == code
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isSelected) EmeraldSuccess else Color.Transparent)
+                                            .clickable {
+                                                if (selectedCurrency != code) {
+                                                    val oldCurrency = selectedCurrency
+                                                    fun convertStr(raw: String): String {
+                                                        val v = raw.trim().replace(',', '.').toDoubleOrNull() ?: return raw
+                                                        val converted = Voucher.convertAmount(v, oldCurrency, code)
+                                                        return if (converted % 1.0 == 0.0) converted.toLong().toString() else converted.toString()
+                                                    }
+                                                    if (totalPriceStr.isNotBlank()) totalPriceStr = convertStr(totalPriceStr)
+                                                    if (advanceAmountStr.isNotBlank()) advanceAmountStr = convertStr(advanceAmountStr)
+                                                    if (externalCostStr.isNotBlank()) externalCostStr = convertStr(externalCostStr)
+                                                    for (i in parcels.indices) {
+                                                        val p = parcels[i]
+                                                        if (p.priceStr.isNotBlank()) {
+                                                            parcels[i] = p.copy(priceStr = convertStr(p.priceStr))
+                                                        }
+                                                    }
+                                                    selectedCurrency = code
+                                                }
+                                            }
+                                            .testTag(if (code == Voucher.CURRENCY_EUR) "currency_eur_button" else "currency_dh_button")
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Black else FontWeight.SemiBold,
+                                            color = if (isSelected) Color.White else TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = totalPriceStr,
+                            onValueChange = { pStr ->
+                                totalPriceStr = pStr
+                                isPriceManuallyEdited = pStr.isNotBlank()
+                            },
+                            label = { Text("PRIX TOTAL À FACTURER ($currencySymbol) *", fontWeight = FontWeight.Bold) },
+                            placeholder = {
+                                Text(
+                                    if (selectedCurrency == Voucher.CURRENCY_DH)
+                                        "Calculé auto ou saisie libre (ex: 300)"
+                                    else
+                                        "Calculé auto ou saisie libre (ex: 30)"
+                                )
+                            },
+                            supportingText = if (totalPrice > 0.0) {
+                                {
+                                    val equivText = if (selectedCurrency == Voucher.CURRENCY_DH) {
+                                        "≈ ${Formatters.formatEuro(Formatters.toEuro(totalPrice, selectedCurrency))} (10 DH = 1 €)"
+                                    } else {
+                                        "≈ ${Formatters.formatCurrency(Voucher.fromEuro(totalPrice, Voucher.CURRENCY_DH), Voucher.CURRENCY_DH)} (1 € = 10 DH)"
+                                    }
+                                    Text(
+                                        text = equivText,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldSuccess
+                                    )
+                                }
+                            } else null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("total_price_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldSuccess,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedLabelColor = EmeraldSuccess
+                            )
+                        )
+
+                        // Boutons forfaits rapides adaptés à la devise sélectionnée
+                        val quickForfaits = if (selectedCurrency == Voucher.CURRENCY_DH) {
+                            listOf("50", "100", "150", "200", "250", "300", "350", "400", "500", "600")
+                        } else {
+                            listOf("5", "10", "15", "20", "25", "30", "40", "50", "60", "100")
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            quickForfaits.forEach { forfait ->
+                                FilterChip(
+                                    selected = totalPriceStr == forfait,
+                                    onClick = {
+                                        totalPriceStr = forfait
+                                        isPriceManuallyEdited = true
+                                    },
+                                    label = { Text("$forfait $currencySymbol", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = EmeraldSuccess,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+
+                        // Récapitulatif et bouton de réalignement sur les colis
+                        val filledWeightsSum = parcels.mapNotNull { it.weightStr.toDoubleOrNull() }.filter { it > 0.0 }.sum()
+                        val filledPricesSum = parcels.mapNotNull { it.priceStr.toDoubleOrNull() }.filter { it > 0.0 }.sum()
+
+                        if (filledWeightsSum > 0.0 || filledPricesSum > 0.0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ObsidianDarkest)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Somme des colis : ${if (filledWeightsSum % 1.0 == 0.0) filledWeightsSum.toLong() else filledWeightsSum} kg • ${if (filledPricesSum % 1.0 == 0.0) filledPricesSum.toLong() else filledPricesSum} $currencySymbol",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        isWeightManuallyEdited = false
+                                        isPriceManuallyEdited = false
+                                        syncTotalsFromParcels(forceWeight = true, forcePrice = true)
+                                    },
+                                    label = { Text("🔄 Réaligner", fontSize = 10.sp, color = SafetyOrange) },
+                                    colors = FilterChipDefaults.filterChipColors(containerColor = ObsidianSurface)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // ==============================================================
+                // ENCADRÉ RÉCAPITULATIF FINAL AVANT FACTURATION (TRÈS VISIBLE)
+                // ==============================================================
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianDarkest)
+                        .border(1.5.dp, ObsidianSurface, RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "RÉSUMÉ EXPÉDITION POUR LE BON :",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "$totalColis colis (${parcels.joinToString(" + ") { "${it.quantity} ${it.nature.ifBlank { "Colis" }}" }}) • ${if (totalWeight % 1.0 == 0.0) totalWeight.toLong() else totalWeight} kg au total",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "MONTANT TOTAL :",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SafetyOrange
+                            )
+                            Text(
+                                text = Formatters.formatCurrency(totalPrice, selectedCurrency),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Black,
+                                color = EmeraldSuccess
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Facturation & Statut du Règlement
+            ObsidianSectionCard(title = "5. Facturation & Règlement", icon = Icons.Default.Payments) {
+                // Big Final Total Banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianDarkest)
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("PRIX TOTAL FINAL :", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                            val isManualPrice = totalPriceStr.isNotBlank() && isPriceManuallyEdited
+                            Text(
+                                text = if (isManualPrice) "Prix global saisi / négocié ($selectedCurrency)" else "Calculé selon le tarif (${if (selectedCurrency == Voucher.CURRENCY_DH) "20 DH/kg" else "2 €/kg"})",
+                                fontSize = 10.sp,
+                                color = if (isManualPrice) SafetyOrange else EmeraldSuccess
+                            )
+                        }
+                        Text(
+                            text = Formatters.formatCurrency(totalPrice, selectedCurrency),
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            color = SafetyOrange
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text("Statut du Règlement :", fontSize = 12.sp, color = TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("PAYE" to "Payé", "AVANCE" to "Avance", "NON_PAYE" to "Non Payé").forEach { (key, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable { paymentStatus = key }
+                                .padding(end = 12.dp)
+                        ) {
+                            RadioButton(selected = paymentStatus == key, onClick = { paymentStatus = key })
+                            Text(label, fontSize = 12.sp, color = TextPrimary)
+                        }
+                    }
+                }
+
+                if (paymentStatus == "AVANCE") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = advanceAmountStr,
+                        onValueChange = { advanceAmountStr = it },
+                        label = { Text("Montant de l'avance reçue ($currencySymbol) *") },
+                        placeholder = { Text(if (selectedCurrency == Voucher.CURRENCY_DH) "Ex: 100" else "Ex: 10") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Calculated Reste à Payer Box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (remainingAmount > 0) RoseDanger.copy(alpha = 0.15f) else EmeraldSuccess.copy(alpha = 0.15f))
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("RESTE À RECOUVRER :", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary)
+                        Text(
+                            text = Formatters.formatCurrency(remainingAmount, selectedCurrency),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 16.sp,
+                            color = if (remainingAmount > 0) RoseDanger else EmeraldSuccess
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text("Mode de Paiement :", fontSize = 12.sp, color = TextSecondary)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("ESPECES", "CHEQUE", "VIREMENT", "A_LA_LIVRAISON").forEach { m ->
+                        FilterChip(
+                            selected = paymentMethod == m,
+                            onClick = { paymentMethod = m },
+                            label = { Text(m.replace("_", " "), fontSize = 10.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SafetyOrange,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 6. Prise / Chargement de Photos Smartphone (Bon Réel & Colis)
+            ObsidianSectionCard(title = "6. Photos & Preuves Smartphone", icon = Icons.Default.CameraAlt) {
+                Text(
+                    text = "Prenez en photo ou chargez depuis la galerie (même plus tard si les colis ne sont pas encore présents).",
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text("Bon réel manuscrit", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { cameraLauncher.launch() },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (bonReelCaptured) EmeraldSuccess else SafetyOrange)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (bonReelCaptured) "Reprendre ✓" else "Caméra",
+                            fontSize = 11.sp,
+                            color = TextPrimary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            bonReelGalleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("form_bon_reel_gallery_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (bonReelCaptured) EmeraldSuccess else SafetyOrange)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Galerie",
+                            fontSize = 11.sp,
+                            color = TextPrimary
+                        )
+                    }
+                }
+
+                if (!bonReelPhotoPath.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FormPhotoThumbnail(
+                        path = bonReelPhotoPath!!,
+                        contentDescription = "Aperçu Bon Réel",
+                        onRemove = {
+                            bonReelPhotoPath = null
+                            bonReelCaptured = false
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = ObsidianSurface, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = if (parcelPhotoPaths.isNotEmpty()) "Photos des colis (${parcelPhotoPaths.size})" else "Photos des colis (facultatif)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { parcelCameraLauncher.launch() },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberWarning)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Photo Colis", fontSize = 11.sp, color = TextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            parcelGalleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("form_parcel_gallery_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberWarning)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Charger Galerie", fontSize = 11.sp, color = TextPrimary)
+                    }
+                }
+
+                if (parcelPhotoPaths.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        parcelPhotoPaths.forEachIndexed { idx, path ->
+                            FormPhotoThumbnail(
+                                path = path,
+                                contentDescription = "Photo colis ${idx + 1}",
+                                onRemove = { parcelPhotoPaths.removeAt(idx) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 7. Volet Sous-traitance Externe
+            ObsidianSectionCard(title = "7. Sous-traitance / Transporteur Tiers", icon = Icons.Default.Business) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Expédition Sous-Traitée", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text("CTM, Ghazala Messagerie, SDTM...", fontSize = 10.sp, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = isExternalTransport,
+                        onCheckedChange = { enabled ->
+                            isExternalTransport = enabled
+                            if (!enabled) {
+                                externalCarrierName = ""
+                                externalCarrierPhone = ""
+                                externalCarrierVoucherRef = ""
+                                externalCostStr = ""
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = SafetyOrange)
+                    )
+                }
+
+                if (isExternalTransport) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = externalCarrierName,
+                        onValueChange = { externalCarrierName = it },
+                        label = { Text("Nom du transporteur externe") },
+                        placeholder = { Text("Ex: Ghazala Messagerie, CTM, SDTM...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = externalCarrierVoucherRef,
+                            onValueChange = { externalCarrierVoucherRef = it },
+                            label = { Text("Réf Récépissé Tiers") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        OutlinedTextField(
+                            value = externalCostStr,
+                            onValueChange = { externalCostStr = it },
+                            label = { Text("Coût payé ($currencySymbol)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 8. Remarque & Consignes Particulières (Facultatif mais très visible)
+            ObsidianSectionCard(
+                title = "8. Remarque & Consigne Spéciale (Facultatif)",
+                icon = Icons.Default.PushPin
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Facultatif : Notez toute consigne particulière pour ce bon (ex: garder le bagage jusqu'à l'arrivée du client, colis fragile, client prévenu...). Dès qu'une remarque est notée, elle apparaîtra avec un bandeau ambré et une icône très visibles lors du défilement des bons et clients.",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+
+                    // Suggestions rapides pour remplir en un clic
+                    Text(
+                        text = "💡 Suggestions rapides (cliquez pour insérer) :",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AmberWarning
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "📌 Garder le bagage jusqu'à l'arrivée du client",
+                            "⚠️ Colis très fragile - Ne pas empiler",
+                            "📞 Appeler le destinataire avant livraison",
+                            "⏳ Conserver à l'agence 48h max",
+                            "🔒 Remettre uniquement sur présentation CIN"
+                        ).forEach { suggestion ->
+                            val cleanText = suggestion.substringAfter(" ")
+                            val isSelected = remarks.contains(cleanText)
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    remarks = if (remarks.isBlank()) {
+                                        cleanText
+                                    } else if (!remarks.contains(cleanText)) {
+                                        "$remarks - $cleanText"
+                                    } else {
+                                        remarks
+                                    }
+                                },
+                                label = {
+                                    Text(suggestion, fontSize = 10.5.sp)
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = ObsidianDarkest,
+                                    labelColor = TextPrimary,
+                                    selectedContainerColor = AmberWarning.copy(alpha = 0.22f),
+                                    selectedLabelColor = AmberWarning
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = if (isSelected) AmberWarning else ObsidianSurface
+                                )
+                            )
+                        }
+                    }
+
+                    // Champ de texte libre multi-lignes pour la remarque
+                    OutlinedTextField(
+                        value = remarks,
+                        onValueChange = { remarks = it },
+                        label = { Text("Texte libre de la remarque / consigne", fontWeight = FontWeight.SemiBold) },
+                        placeholder = { Text("Ex: Garder le bagage à l'agence jusqu'à l'arrivée du client vendredi...") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voucher_remarks_input"),
+                        minLines = 3,
+                        maxLines = 5,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AmberWarning,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = AmberWarning,
+                            cursorColor = AmberWarning
+                        )
+                    )
+
+                    // Aperçu en direct du bandeau ultra-visible tel qu'il apparaîtra lors du défilement
+                    if (remarks.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AmberWarning.copy(alpha = 0.16f))
+                                .border(1.5.dp, AmberWarning, RoundedCornerShape(10.dp))
+                                .padding(12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.PushPin,
+                                        contentDescription = null,
+                                        tint = AmberWarning,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "APERÇU DU BANDEAU VISIBLE DANS LA LISTE :",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = AmberWarning
+                                    )
+                                }
+                                Text(
+                                    text = remarks,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Champ CIN au retrait (visible surtout lors de la modification ou récupération des colis)
+            if (isEditMode) {
+                OutlinedTextField(
+                    value = pickupCin,
+                    onValueChange = { pickupCin = it.uppercase() },
+                    label = { Text("N° CIN Retrait (si colis récupéré)") },
+                    placeholder = { Text("Ex : AB123456") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("form_pickup_cin_input")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Submit Button
+            Button(
+                onClick = { saveVoucherAction() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("submit_voucher_button"),
+                colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(if (isEditMode) Icons.Default.Edit else Icons.Default.Check, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isEditMode) "Enregistrer les Modifications du Bon" else "Enregistrer le Bon (ou Brouillon rapide)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(84.dp))
+            }
+        }
+    }
+
+    if (showTrackingSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showTrackingSettingsDialog = false },
+            title = {
+                Text(
+                    text = "Paramètres du N° de Suivi",
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Modifiez le préfixe ou le compteur de départ pour la numérotation automatique :",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+
+                    OutlinedTextField(
+                        value = dialogPrefix,
+                        onValueChange = { dialogPrefix = it.uppercase() },
+                        label = { Text("Préfixe (ex: LT-, LOY-)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = dialogSequence,
+                        onValueChange = { dialogSequence = it.filter { char -> char.isDigit() } },
+                        label = { Text("Prochain Numéro") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    val previewNum = dialogSequence.toLongOrNull() ?: 1001L
+                    Text(
+                        text = "Aperçu : $dialogPrefix${String.format(java.util.Locale.US, "%06d", previewNum)}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SafetyOrange
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val seq = dialogSequence.toLongOrNull() ?: 1001L
+                        viewModel.updateTrackingSettings(dialogPrefix, seq)
+                        showTrackingSettingsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange)
+                ) {
+                    Text("Enregistrer")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showTrackingSettingsDialog = false }) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ObsidianSectionCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    content: @Composable () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+        shape = RoundedCornerShape(14.dp),
+        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(ObsidianSurface))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(18.dp))
+                Text(text = title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = ObsidianSurface)
+            Spacer(modifier = Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FormPhotoThumbnail(
+    path: String,
+    contentDescription: String,
+    onRemove: () -> Unit
+) {
+    val bmp = remember(path) {
+        try {
+            val file = File(path)
+            if (!file.exists()) null
+            else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                var sampleSize = 1
+                while (bounds.outWidth / sampleSize > 320 || bounds.outHeight / sampleSize > 320) {
+                    sampleSize *= 2
+                }
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(72.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianDarkest)
+            .border(1.dp, ObsidianElevated, RoundedCornerShape(10.dp))
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                Icons.Default.PhotoLibrary,
+                contentDescription = contentDescription,
+                tint = TextSecondary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .align(Alignment.Center)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(3.dp)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(RoseDanger.copy(alpha = 0.92f))
+                .clickable { onRemove() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Retirer",
+                tint = Color.White,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
