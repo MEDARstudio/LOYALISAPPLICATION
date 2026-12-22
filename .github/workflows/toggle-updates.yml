@@ -1,0 +1,66 @@
+name: Toggle Update Notifications (Admin Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        description: "Activer les notifications de mise à jour dans l'application ?"
+        required: true
+        type: boolean
+      message:
+        description: "Nouveau message (laisser vide pour conserver le message actuel)"
+        required: false
+        default: ""
+        type: string
+      force_update:
+        description: "Forcer l'affichage jusqu'à mise à jour ?"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  toggle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Mettre à jour update.json
+        env:
+          ENABLED: ${{ github.event.inputs.enabled }}
+          NEW_MESSAGE: ${{ github.event.inputs.message }}
+          FORCE: ${{ github.event.inputs.force_update }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          with open("update.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          data["enabled"] = os.environ["ENABLED"].lower() == "true"
+          data["forceUpdate"] = os.environ["FORCE"].lower() == "true"
+          new_msg = os.environ.get("NEW_MESSAGE", "").strip()
+          if new_msg:
+              data["message"] = new_msg
+
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          if git diff --cached --quiet; then
+            echo "Aucun changement à enregistrer."
+          else
+            git commit -m "chore(update): set enabled=${ENABLED}"
+            git push origin main
+          fi

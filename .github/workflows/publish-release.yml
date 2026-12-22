@@ -1,0 +1,219 @@
+name: Publish Official Release (Admin Manual Trigger)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_message:
+        description: "Message affiché aux utilisateurs dans l'application"
+        required: true
+        default: "Nouvelle version disponible avec améliorations et corrections."
+        type: string
+      notify_users:
+        description: "Activer immédiatement la notification de mise à jour pour les utilisateurs ?"
+        required: true
+        default: true
+        type: boolean
+      force_update:
+        description: "Empêcher le masquage temporaire (mise à jour fortement recommandée)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Récupérer le code source
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Vérifier les secrets de signature obligatoires
+        env:
+          HAS_KS: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_SP: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KP: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KS" != "true" ] || [ "$HAS_SP" != "true" ] || [ "$HAS_KP" != "true" ]; then
+            echo "::error::Les secrets GitHub RELEASE_KEYSTORE_BASE64, STORE_PASSWORD et KEY_PASSWORD doivent tous être configurés avant une publication officielle."
+            exit 1
+          fi
+
+      - name: Lire les métadonnées depuis app/build.gradle.kts
+        id: meta
+        run: |
+          APP_ID=$(grep -E '^\s*applicationId\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VC=$(grep -E '^\s*versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          VN=$(grep -E '^\s*versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          MIN_SDK=$(grep -E '^\s*minSdk\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+
+          if [ -z "$APP_ID" ] || [ -z "$VC" ] || [ -z "$VN" ]; then
+            echo "::error::Impossible de lire applicationId, versionCode ou versionName dans app/build.gradle.kts"
+            exit 1
+          fi
+
+          TAG="v${VN}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "::error::Le tag $TAG existe déjà. Incrémentez versionCode et versionName dans app/build.gradle.kts avant de publier."
+            exit 1
+          fi
+
+          PREV_VC=$(python3 -c 'import json; d=json.load(open("update.json")); print(int(d.get("latestVersionCode", 0)))' 2>/dev/null || echo "0")
+          if [ "$VC" -le "$PREV_VC" ]; then
+            echo "::error::versionCode ($VC) doit être strictement supérieur à la dernière version publiée ($PREV_VC) pour préserver les données utilisateurs."
+            exit 1
+          fi
+
+          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          echo "min_sdk=${MIN_SDK:-24}" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Configurer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurer Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restaurer la clé officielle de signature
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          chmod +x ./gradlew
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+
+      - name: Exécuter les tests unitaires
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Construire l'APK Release officiel
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Vérifier l'intégrité et la signature de l'APK
+        id: apk
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_NAME="loyalis-trans-v${{ steps.meta.outputs.name }}-b${{ steps.meta.outputs.code }}.apk"
+          mkdir -p release-dist
+          cp "$APK_SRC" "release-dist/$APK_NAME"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner introuvable dans ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "release-dist/$APK_NAME"
+
+          SHA256=$(sha256sum "release-dist/$APK_NAME" | awk '{print $1}')
+          echo "$SHA256  $APK_NAME" > "release-dist/$APK_NAME.sha256"
+
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "published_at=$PUBLISHED_AT" >> "$GITHUB_OUTPUT"
+
+      - name: Nettoyer la clé de signature temporaire
+        if: always()
+        run: rm -f "$RUNNER_TEMP/my-upload-key.jks"
+
+      - name: Créer la GitHub Release officielle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_PATH: release-dist/${{ steps.apk.outputs.name }}
+          SHA_PATH: release-dist/${{ steps.apk.outputs.name }}.sha256
+          MSG: ${{ github.event.inputs.release_message }}
+          SHA256: ${{ steps.apk.outputs.sha256 }}
+          VERSION_CODE: ${{ steps.meta.outputs.code }}
+          VERSION_NAME: ${{ steps.meta.outputs.name }}
+          APP_ID: ${{ steps.meta.outputs.app_id }}
+        run: |
+          BODY=$(printf "### Loyalis Trans v%s (build %s)\n\n%s\n\n- **Vérification SHA-256** : \`%s\`\n- **Application ID** : \`%s\`\n- **Conservation des données** : installation par-dessus l'ancienne version sans perte de données." "$VERSION_NAME" "$VERSION_CODE" "$MSG" "$SHA256" "$APP_ID")
+          gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
+            --title "Loyalis Trans v${VERSION_NAME} (build ${VERSION_CODE})" \
+            --notes "$BODY" \
+            --target main
+
+      - name: Mettre à jour update.json et publier l'historique
+        env:
+          APP_ID: ${{ steps.meta.outputs.app_id }}
+          VC: ${{ steps.meta.outputs.code }}
+          VN: ${{ steps.meta.outputs.name }}
+          MIN_SDK: ${{ steps.meta.outputs.min_sdk }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_NAME: ${{ steps.apk.outputs.name }}
+          SHA256: ${{ steps.apk.outputs.sha256 }}
+          PUBLISHED_AT: ${{ steps.apk.outputs.published_at }}
+          REPO: ${{ github.repository }}
+          MSG: ${{ github.event.inputs.release_message }}
+          NOTIFY: ${{ github.event.inputs.notify_users }}
+          FORCE: ${{ github.event.inputs.force_update }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          with open("update.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG"]
+          apk_name = os.environ["APK_NAME"]
+          download_url = f"https://github.com/{repo}/releases/download/{tag}/{apk_name}"
+          release_page_url = f"https://github.com/{repo}/releases/tag/{tag}"
+
+          entry = {
+              "versionCode": int(os.environ["VC"]),
+              "versionName": os.environ["VN"],
+              "publishedAt": os.environ["PUBLISHED_AT"],
+              "downloadUrl": download_url,
+              "releasePageUrl": release_page_url,
+              "sha256": os.environ["SHA256"],
+              "message": os.environ["MSG"]
+          }
+
+          history = [h for h in data.get("history", []) if h.get("versionCode") != entry["versionCode"]]
+          history.insert(0, entry)
+
+          data.update({
+              "schemaVersion": 1,
+              "enabled": os.environ["NOTIFY"].lower() == "true",
+              "channel": "stable",
+              "applicationId": os.environ["APP_ID"],
+              "latestVersionCode": entry["versionCode"],
+              "latestVersionName": entry["versionName"],
+              "minSdk": int(os.environ["MIN_SDK"]),
+              "forceUpdate": os.environ["FORCE"].lower() == "true",
+              "publishedAt": entry["publishedAt"],
+              "downloadUrl": download_url,
+              "releasePageUrl": release_page_url,
+              "sha256": entry["sha256"],
+              "message": entry["message"],
+              "history": history[:30]
+          })
+
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git commit -m "chore(release): publish update.json for v${VN} (build ${VC})"
+          git push origin main

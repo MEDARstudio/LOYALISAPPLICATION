@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
@@ -99,6 +100,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.example.BuildConfig
 import com.example.data.model.Voucher
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
@@ -1214,6 +1216,101 @@ fun HistoryStatementsScreen(
                                 Icon(Icons.Default.DeleteForever, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Vider le Téléphone (${rawVouchers.size} bons)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // 8. MISES À JOUR À DISTANCE GITHUB (ADMIN UNIQUEMENT)
+                    val configuredUpdateUrl by viewModel.configuredUpdateUrl.collectAsState()
+                    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+                    val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
+                    var updateUrlInput by remember(configuredUpdateUrl) { mutableStateOf(configuredUpdateUrl) }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+                        shape = RoundedCornerShape(14.dp),
+                        border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(SafetyOrange.copy(alpha = 0.45f)))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = "8. Mises à jour à distance (Admin)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Text(
+                                text = "Version installée : v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Contrôle via GitHub Releases (update.json).",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+
+                            OutlinedTextField(
+                                value = updateUrlInput,
+                                onValueChange = { updateUrlInput = it },
+                                label = { Text("URL HTTPS de update.json (GitHub)") },
+                                placeholder = { Text("https://raw.githubusercontent.com/compte/depot/main/update.json") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_update_url_input")
+                            )
+
+                            if (!updateStatusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = updateStatusMessage ?: "",
+                                    fontSize = 11.sp,
+                                    color = EmeraldSuccess,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.saveCustomUpdateUrl(updateUrlInput) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_save_update_url_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Enregistrer", fontSize = 11.5.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { viewModel.checkForAppUpdate(manual = true) },
+                                    enabled = !isCheckingUpdate,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_check_update_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    if (isCheckingUpdate) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Vérifier", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     }

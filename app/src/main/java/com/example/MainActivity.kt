@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.HistoryStatementsScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.SplashScreen
@@ -117,13 +119,16 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsState()
     val pendingConflict by viewModel.pendingConflict.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Actualisation automatique à la reprise au premier plan
+    // Actualisation automatique à la reprise au premier plan (+ vérif mise à jour espacée de 12h)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.syncGoogleSheetsNow(silent = true)
+                viewModel.checkForAppUpdate(manual = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -143,6 +148,14 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
     // Back button returns to Vouchers tab
     BackHandler(enabled = currentTab != MainTab.VOUCHERS) {
         currentTab = MainTab.VOUCHERS
+    }
+
+    if (availableUpdate != null && pendingConflict == null) {
+        UpdateAvailableDialog(
+            manifest = availableUpdate!!,
+            onUpdateClick = { viewModel.startAppUpdateDownload(context) },
+            onDismiss = { viewModel.dismissUpdatePrompt() }
+        )
     }
 
     if (pendingConflict != null) {

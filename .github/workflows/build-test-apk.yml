@@ -1,0 +1,120 @@
+name: Build Test APK (Admin Only - No User Notification)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: "Type d'APK de test (release = signé avec votre clé officielle si configurée, debug = test rapide)"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+  push:
+    branches:
+      - develop
+      - "test/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Récupérer le code source
+        uses: actions/checkout@v4
+
+      - name: Configurer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurer Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Vérifier les droits sur gradlew
+        run: chmod +x ./gradlew
+
+      - name: Exécuter les tests unitaires
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Déterminer la variante et préparer la signature (si secrets présents)
+        id: signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          REQUESTED_VARIANT: ${{ github.event.inputs.build_variant || 'release' }}
+        run: |
+          if [ "$REQUESTED_VARIANT" = "release" ] && [ "$HAS_KEYSTORE" = "true" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+            echo "keystore_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$REQUESTED_VARIANT" = "release" ]; then
+              echo "::warning::Secrets de signature absents : compilation en variante debug pour test rapide."
+            fi
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+            echo "keystore_ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Lire versionCode et versionName
+        id: version
+        run: |
+          VC=$(grep -E '^\s*versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          VN=$(grep -E '^\s*versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "code=${VC:-0}" >> "$GITHUB_OUTPUT"
+          echo "name=${VN:-0.0}" >> "$GITHUB_OUTPUT"
+
+      - name: Construire l'APK de test (Release signée)
+        if: steps.signing.outputs.variant == 'release'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Construire l'APK de test (Debug)
+        if: steps.signing.outputs.variant == 'debug'
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Préparer l'artefact et son empreinte SHA-256
+        id: artifact
+        run: |
+          if [ "${{ steps.signing.outputs.variant }}" = "release" ]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            OUT_NAME="loyalis-trans-test-v${{ steps.version.outputs.name }}-b${{ steps.version.outputs.code }}-release.apk"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            OUT_NAME="loyalis-trans-test-v${{ steps.version.outputs.name }}-b${{ steps.version.outputs.code }}-debug.apk"
+          fi
+          mkdir -p dist-test
+          cp "$SRC_APK" "dist-test/$OUT_NAME"
+          sha256sum "dist-test/$OUT_NAME" | awk '{print $1}' > "dist-test/$OUT_NAME.sha256"
+          SHA=$(cat "dist-test/$OUT_NAME.sha256")
+          echo "file=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "### APK de test prêt (NON publié aux utilisateurs)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Version** : \`v${{ steps.version.outputs.name }}\` (build \`${{ steps.version.outputs.code }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Variante** : \`${{ steps.signing.outputs.variant }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Fichier** : \`$OUT_NAME\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-256** : \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier l'artefact téléchargeable (30 jours)
+        uses: actions/upload-artifact@v4
+        with:
+          name: loyalis-trans-test-apk-v${{ steps.version.outputs.name }}-b${{ steps.version.outputs.code }}
+          path: dist-test/
+          retention-days: 30
+
+      - name: Nettoyer la clé temporaire
+        if: always()
+        run: rm -f "$RUNNER_TEMP/my-upload-key.jks"

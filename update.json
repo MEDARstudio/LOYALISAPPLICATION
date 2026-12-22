@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "enabled": false,
+  "channel": "stable",
+  "applicationId": "com.aistudio.loyalistrans.arrntg",
+  "latestVersionCode": 2,
+  "latestVersionName": "2.0",
+  "minSdk": 24,
+  "forceUpdate": false,
+  "publishedAt": "",
+  "downloadUrl": "",
+  "releasePageUrl": "",
+  "sha256": "",
+  "message": "Aucune mise à jour publiée pour le moment.",
+  "history": []
+}

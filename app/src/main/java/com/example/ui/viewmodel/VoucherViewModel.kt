@@ -11,9 +11,12 @@ import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.data.model.SavedCity
 import com.example.data.remote.ApiResponse
+import com.example.data.remote.AppUpdateManager
 import com.example.data.remote.GoogleSheetsApiClient
+import com.example.data.remote.RemoteUpdateManifest
 import com.example.data.remote.ServerHistoryEntry
 import com.example.data.remote.SessionManager
+import com.example.data.remote.UpdateCheckResult
 import com.example.data.remote.UserSession
 import com.example.data.repository.FullSyncSummary
 import com.example.data.repository.SyncOutcome
@@ -59,6 +62,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         sessionManager = sessionManager
     )
     private val networkObserver = NetworkObserver(application)
+    val updateManager = AppUpdateManager(application)
 
     val networkStatus: StateFlow<NetworkStatus> = networkObserver.networkStatus
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworkStatus.OFFLINE)
@@ -93,6 +97,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     val serverHistory = MutableStateFlow<List<ServerHistoryEntry>>(emptyList())
     val isLoadingHistory = MutableStateFlow(false)
     val serverHistoryError = MutableStateFlow<String?>(null)
+
+    // Système de mise à jour à distance (GitHub Releases + update.json)
+    val availableUpdate = MutableStateFlow<RemoteUpdateManifest?>(null)
+    val isCheckingUpdate = MutableStateFlow(false)
+    val updateStatusMessage = MutableStateFlow<String?>(null)
+    val configuredUpdateUrl = MutableStateFlow(updateManager.getConfiguredUpdateUrl())
 
     // Données brutes : tous les bons actifs sont visibles par tous les utilisateurs connectés
     val rawVouchers: StateFlow<List<Voucher>> = combine(
@@ -270,6 +280,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 applySession(savedSession)
                 if (networkObserver.isCurrentlyConnected()) {
                     verifyAndSyncOnStartup()
+                    checkForAppUpdate(manual = false)
                 }
             } else if (savedSession != null && savedSession.isExpired) {
                 repository.logout()
@@ -1586,5 +1597,90 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         val normalized = SavedCity.normalize(trimmed)
         val match = allCities.value.firstOrNull { it.normalizedName == normalized }
         return match?.name ?: SavedCity.toTitleCase(trimmed)
+    }
+
+    // =========================================================================
+    // MISES À JOUR À DISTANCE (GitHub Releases + update.json)
+    // =========================================================================
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        if (isCheckingUpdate.value) return
+        if (!manual && !networkObserver.isCurrentlyConnected()) return
+        if (!manual && !updateManager.shouldRunPeriodicCheck()) return
+
+        viewModelScope.launch {
+            isCheckingUpdate.value = true
+            if (manual) {
+                updateStatusMessage.value = "Vérification en cours..."
+            }
+            when (val result = updateManager.checkForUpdate(manual = manual)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    availableUpdate.value = result.manifest
+                    updateStatusMessage.value = "Nouvelle version disponible : v${result.manifest.latestVersionName} (build ${result.manifest.latestVersionCode})."
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    availableUpdate.value = null
+                    updateStatusMessage.value = "Votre application est à jour (v${result.currentVersionName})."
+                    if (manual) showToast("Application à jour (v${result.currentVersionName}).")
+                }
+                is UpdateCheckResult.Disabled -> {
+                    availableUpdate.value = null
+                    if (manual) {
+                        updateStatusMessage.value = "Les mises à jour sont actuellement désactivées par l'administrateur."
+                    }
+                }
+                is UpdateCheckResult.NotConfigured -> {
+                    availableUpdate.value = null
+                    if (manual) {
+                        updateStatusMessage.value = "URL de mise à jour GitHub non configurée."
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    updateStatusMessage.value = result.message
+                    if (manual) showToast(result.message)
+                }
+            }
+            isCheckingUpdate.value = false
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        val manifest = availableUpdate.value
+        if (manifest != null && !manifest.forceUpdate) {
+            updateManager.dismissVersionPrompt(manifest.latestVersionCode)
+            availableUpdate.value = null
+        }
+    }
+
+    fun startAppUpdateDownload(context: android.content.Context) {
+        val manifest = availableUpdate.value ?: return
+        val launched = updateManager.launchOfficialDownload(context, manifest)
+        if (!launched) {
+            showToast("Impossible d'ouvrir le lien officiel de mise à jour.")
+        } else if (!manifest.forceUpdate) {
+            updateManager.dismissVersionPrompt(manifest.latestVersionCode)
+            availableUpdate.value = null
+        }
+    }
+
+    fun saveCustomUpdateUrl(rawUrl: String): Boolean {
+        val isAdmin = _currentSession.value?.isAdmin == true
+        if (!isAdmin) {
+            showToast("Action réservée à l'administrateur.")
+            return false
+        }
+        val ok = updateManager.saveCustomUpdateUrl(rawUrl)
+        if (ok) {
+            configuredUpdateUrl.value = updateManager.getConfiguredUpdateUrl()
+            updateStatusMessage.value = if (rawUrl.isBlank()) {
+                "URL personnalisée effacée."
+            } else {
+                "URL GitHub de mise à jour enregistrée."
+            }
+            showToast("Configuration de mise à jour enregistrée.")
+        } else {
+            showToast("URL refusée : utilisez une URL HTTPS GitHub (raw.githubusercontent.com).")
+        }
+        return ok
     }
 }
