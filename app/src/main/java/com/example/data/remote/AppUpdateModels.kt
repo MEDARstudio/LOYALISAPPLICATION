@@ -14,7 +14,8 @@ import java.net.URI
  * aucune notification de mise à jour n'est affichée aux utilisateurs.
  */
 object AppUpdateConfig {
-    const val DEFAULT_UPDATE_JSON_URL: String = ""
+    const val DEFAULT_UPDATE_JSON_URL: String =
+        "https://raw.githubusercontent.com/MEDARstudio/LOYALISAPPLICATION/main/update.json"
     const val AUTO_CHECK_INTERVAL_MS: Long = 12L * 60L * 60L * 1000L // 12 heures
     const val DISMISS_SNOOZE_MS: Long = 24L * 60L * 60L * 1000L // 24 heures
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024 // 256 Ko
