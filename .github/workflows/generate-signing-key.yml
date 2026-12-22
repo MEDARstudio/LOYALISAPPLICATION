@@ -21,11 +21,11 @@ jobs:
             exit 1
           fi
 
-      - name: Configurer Java 17 (keytool inclus automatiquement)
-        uses: actions/setup-java@v4
+      - name: Configurer Java 21 (keytool inclus automatiquement)
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Générer my-upload-key.jks et préparer les 3 secrets
         run: |
