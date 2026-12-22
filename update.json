@@ -1,16 +1,26 @@
 {
   "schemaVersion": 1,
-  "enabled": false,
+  "enabled": true,
   "channel": "stable",
   "applicationId": "com.aistudio.loyalistrans.arrntg",
-  "latestVersionCode": 2,
-  "latestVersionName": "2.0",
+  "latestVersionCode": 3,
+  "latestVersionName": "2.1",
   "minSdk": 24,
   "forceUpdate": false,
-  "publishedAt": "",
-  "downloadUrl": "",
-  "releasePageUrl": "",
-  "sha256": "",
-  "message": "Aucune mise à jour publiée pour le moment.",
-  "history": []
+  "publishedAt": "2026-12-22T14:41:00Z",
+  "downloadUrl": "https://github.com/MEDARstudio/LOYALISAPPLICATION/releases/download/v2.1/loyalis-trans-v2.1-b3.apk",
+  "releasePageUrl": "https://github.com/MEDARstudio/LOYALISAPPLICATION/releases/tag/v2.1",
+  "sha256": "2998aca55b5323a427c57f4b88da7da83c6a41699adca2aa0b579a2327c88755",
+  "message": "Nouvelle version disponible ! Mettez à jour votre application.",
+  "history": [
+    {
+      "versionCode": 3,
+      "versionName": "2.1",
+      "publishedAt": "2026-12-22T14:41:00Z",
+      "downloadUrl": "https://github.com/MEDARstudio/LOYALISAPPLICATION/releases/download/v2.1/loyalis-trans-v2.1-b3.apk",
+      "releasePageUrl": "https://github.com/MEDARstudio/LOYALISAPPLICATION/releases/tag/v2.1",
+      "sha256": "2998aca55b5323a427c57f4b88da7da83c6a41699adca2aa0b579a2327c88755",
+      "message": "Nouvelle version disponible ! Mettez à jour votre application."
+    }
+  ]
 }
