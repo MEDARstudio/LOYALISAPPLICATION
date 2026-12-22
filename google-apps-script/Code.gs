@@ -656,7 +656,8 @@ function consolidateAndStyleUsersSheet_(ss) {
   }
 
   // 5. Menus déroulants clairs pour tout gérer en un clic dans UTILISATEURS
-  var maxRows = Math.max(usersSheet.getMaxRows() - 1, 100);
+  ensureSheetDimensions_(usersSheet, 101, USERS_HEADERS.length);
+  var maxRows = Math.max(usersSheet.getMaxRows() - 1, 1);
   var roleRule = SpreadsheetApp.newDataValidation().requireValueInList(['ADMIN', 'USER'], true).setAllowInvalid(false).build();
   var yesNoRule = SpreadsheetApp.newDataValidation().requireValueInList(['OUI', 'NON'], true).setAllowInvalid(false).build();
   var statusRule = SpreadsheetApp.newDataValidation().requireValueInList(['ACTIF', 'SUSPENDU'], true).setAllowInvalid(false).build();
@@ -926,7 +927,8 @@ function styleVoucherRow_(sheet, rowIndex, rowArray, layout) {
 }
 
 function applyBonsConditionalFormatting_(sheet, lastCol, layout) {
-  var maxRows = Math.max(sheet.getMaxRows() - 1, 100);
+  ensureSheetDimensions_(sheet, 2, Math.max(lastCol || 0, BONS_HEADERS.length));
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
   var rules = [];
 
   function colRange(idx) {
@@ -1040,6 +1042,27 @@ function setColWidthSafe_(sheet, idx, widthPx) {
       sheet.setColumnWidth(idx + 1, widthPx);
     } catch (ignored) {}
   }
+}
+
+function ensureSheetDimensions_(sheet, minRows, minCols) {
+  var targetCols = Math.max(minCols || 1, 1);
+  var curCols = sheet.getMaxColumns();
+  if (curCols < targetCols) {
+    sheet.insertColumnsAfter(Math.max(curCols, 1), targetCols - curCols);
+  }
+  var targetRows = Math.max(minRows || 1, 1);
+  var curRows = sheet.getMaxRows();
+  if (curRows < targetRows) {
+    sheet.insertRowsAfter(Math.max(curRows, 1), targetRows - curRows);
+  }
+}
+
+function safeBreakApartSheet_(sheet) {
+  try {
+    var rows = Math.max(sheet.getMaxRows(), 1);
+    var cols = Math.max(sheet.getMaxColumns(), 1);
+    sheet.getRange(1, 1, rows, cols).breakApart();
+  } catch (ignoredBa) {}
 }
 
 function colIndexToLetter_(indexZeroBased) {
@@ -1795,18 +1818,22 @@ function ensureSheetWithHeaders_(ss, name, headers) {
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
     sheet = ss.insertSheet(name);
+    ensureSheetDimensions_(sheet, 2, headers.length);
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
   } else if (sheet.getLastRow() === 0) {
+    ensureSheetDimensions_(sheet, 2, headers.length);
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
+  } else {
+    ensureSheetDimensions_(sheet, 2, headers.length);
   }
   return sheet;
 }
 
 function getBonsLayout_(sheet) {
-  var lastCol = Math.max(sheet.getLastColumn(), BONS_HEADERS.length);
-  var rawHeaders = sheet.getLastRow() >= 1
+  var lastCol = Math.min(Math.max(sheet.getLastColumn(), BONS_HEADERS.length), sheet.getMaxColumns());
+  var rawHeaders = sheet.getLastRow() >= 1 && lastCol >= 1
     ? sheet.getRange(1, 1, 1, lastCol).getValues()[0]
     : BONS_HEADERS;
 
@@ -2588,7 +2615,8 @@ function enforceEuroOnlyOnBons_(ss) {
 
 function applyCleanBonsDataValidations_(bonsSheet, layout) {
   try {
-    var maxRows = Math.max(bonsSheet.getMaxRows() - 1, 200);
+    ensureSheetDimensions_(bonsSheet, 2, Math.max((layout && layout.width) || 0, BONS_HEADERS.length));
+    var maxRows = Math.max(bonsSheet.getMaxRows() - 1, 1);
     if (layout.currency >= 0) {
       var eurRule = SpreadsheetApp.newDataValidation().requireValueInList(['EUR'], true).setAllowInvalid(false).build();
       bonsSheet.getRange(2, layout.currency + 1, maxRows, 1).setDataValidation(eurRule);
@@ -3000,10 +3028,14 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
     if (existingFilter) existingFilter.remove();
   } catch (ignoredRmF) {}
 
+  safeBreakApartSheet_(sheet);
   sheet.clear();
   try { sheet.setTabColor(tabColor); } catch (ignoredTc) {}
 
   var width = BONS_HEADERS.length;
+  // Google Sheets crée les nouveaux onglets avec 26 colonnes (A-Z) par défaut :
+  // on garantit 36 colonnes (A-AJ) et assez de lignes avant toute écriture/fusion.
+  ensureSheetDimensions_(sheet, Math.max(rows.length + 10, 50), width);
   var canonicalLayout = {
     width: width,
     tracking: 0, date: 1, heureCreation: 2, departureCity: 3, destinationCity: 4,
@@ -3138,10 +3170,12 @@ function rebuildParametersDashboard_(ss) {
     if (oldFilter) oldFilter.remove();
   } catch (ignoredF) {}
 
+  safeBreakApartSheet_(dash);
   dash.clear();
   try { dash.setTabColor('#0F766E'); } catch (ignoredTc) {}
 
   var colCount = 8;
+  ensureSheetDimensions_(dash, 150, colCount);
   var widths = [250, 145, 145, 145, 110, 110, 130, 135];
   for (var w = 0; w < widths.length; w++) {
     dash.setColumnWidth(w + 1, widths[w]);
@@ -3176,6 +3210,7 @@ function rebuildParametersDashboard_(ss) {
   var curRow = 1;
 
   function sectionBanner(title, bg) {
+    ensureSheetDimensions_(dash, curRow + 5, colCount);
     dash.getRange(curRow, 1, 1, colCount).merge()
       .setValue(title)
       .setBackground(bg || '#1E293B')
@@ -3189,6 +3224,7 @@ function rebuildParametersDashboard_(ss) {
   }
 
   function tableHeader(labels, bg) {
+    ensureSheetDimensions_(dash, curRow + 5, colCount);
     var r = dash.getRange(curRow, 1, 1, labels.length);
     r.setValues([labels])
       .setBackground(bg || '#334155')
@@ -3528,6 +3564,7 @@ function rebuildParametersDashboard_(ss) {
   sortedCities.sort(function (a, b) { return b.colis - a.colis; });
   var topCities = sortedCities.slice(0, 15);
 
+  ensureSheetDimensions_(dash, curRow + topCities.length + 10, colCount);
   sectionBanner('6. TOP VILLES DE DESTINATION (BONS + COLIS RÉELS + CA €)', '#334155');
   tableHeader(['Ville d\'Arrivée', '🇲🇦 Bons MA', '🇫🇷 Bons FR', 'Total Bons', 'Total Colis', 'Poids (kg)', 'CA (€)', 'Reste (€)'], '#475569');
   if (topCities.length === 0) {
@@ -3574,6 +3611,7 @@ function rebuildParametersDashboard_(ss) {
   // 7. PERFORMANCE PAR AGENT / UTILISATEUR (IDs propres ADMIN-01, USR-001...)
   var usersSheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
   var uVals = usersSheet.getDataRange().getValues();
+  ensureSheetDimensions_(dash, curRow + uVals.length + 10, colCount);
   sectionBanner('7. PERFORMANCE PAR UTILISATEUR / AGENT (IDENTIFIANTS PROPRES)', '#5B21B6');
   tableHeader(['Agent / Nom', 'User ID', 'Rôle', 'Ville Agence', 'Statut', 'Bons MA', 'Bons FR', 'CA (€)'], '#6D28D9');
   var userCount = 0;
