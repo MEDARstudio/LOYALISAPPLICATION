@@ -11,6 +11,11 @@ on:
         options:
           - release
           - debug
+      run_tests:
+        description: "Exécuter aussi les tests unitaires ? (plus lent)"
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - develop
@@ -27,6 +32,8 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ORG_GRADLE_PROJECT_jvmargs: "-Xmx3g"
 
     steps:
       - name: Récupérer le code source
@@ -44,8 +51,9 @@ jobs:
       - name: Vérifier les droits sur gradlew
         run: chmod +x ./gradlew
 
-      - name: Exécuter les tests unitaires
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+      - name: Exécuter les tests unitaires (optionnel)
+        if: github.event.inputs.run_tests == 'true'
+        run: ./gradlew :app:testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs=-Xmx3g
 
       - name: Déterminer la variante et préparer la signature (si secrets présents)
         id: signing
@@ -80,7 +88,7 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease --no-daemon -Dorg.gradle.jvmargs=-Xmx3g
 
       - name: Préparer debug.keystore pour la variante debug (si absent)
         if: steps.signing.outputs.variant == 'debug'
@@ -95,7 +103,7 @@ jobs:
 
       - name: Construire l'APK de test (Debug)
         if: steps.signing.outputs.variant == 'debug'
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon -Dorg.gradle.jvmargs=-Xmx3g
 
       - name: Préparer l'artefact et son empreinte SHA-256
         id: artifact
