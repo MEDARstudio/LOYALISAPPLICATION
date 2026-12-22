@@ -557,19 +557,11 @@ fun VoucherCard(
                 // Price & Payment Status
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = Formatters.formatCurrency(voucher.totalPrice, voucher.currency),
+                        text = Formatters.formatEuro(voucher.totalPriceEur),
                         fontWeight = FontWeight.Black,
                         fontSize = 14.sp,
                         color = TextPrimary
                     )
-                    if (voucher.normalizedCurrency == Voucher.CURRENCY_DH) {
-                        Text(
-                            text = "≈ ${Formatters.formatEuro(voucher.totalPriceEur)}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = EmeraldSuccess
-                        )
-                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

@@ -14,9 +14,7 @@ object Formatters {
         minimumFractionDigits = 0
     }
 
-    fun currencySymbol(currency: String?): String {
-        return if (Voucher.normalizeCurrency(currency) == Voucher.CURRENCY_DH) "DH" else "€"
-    }
+    fun currencySymbol(currency: String?): String = "€"
 
     fun toEuro(amount: Double, currency: String?): Double {
         return Voucher.toEuro(amount, currency)
@@ -27,7 +25,7 @@ object Formatters {
     }
 
     fun formatCurrency(amount: Double, currency: String = Voucher.CURRENCY_EUR): String {
-        return "${numberFormat.format(amount)} ${currencySymbol(currency)}"
+        return formatEuro(amount)
     }
 
     fun formatDate(timestamp: Long): String {

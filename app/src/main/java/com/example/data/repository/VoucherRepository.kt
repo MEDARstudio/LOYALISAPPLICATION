@@ -129,14 +129,43 @@ class VoucherRepository(
                     existing.managerEmail
                 }
                 val updatedUrl = existing.googleSheetsUrl.ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
-                if (updatedEmail != existing.managerEmail || updatedUrl != existing.googleSheetsUrl) {
+                if (updatedEmail != existing.managerEmail || updatedUrl != existing.googleSheetsUrl || existing.currency != Voucher.CURRENCY_EUR) {
                     agencyConfigDao.saveConfig(
                         existing.copy(
                             managerEmail = updatedEmail,
-                            googleSheetsUrl = updatedUrl
+                            googleSheetsUrl = updatedUrl,
+                            currency = Voucher.CURRENCY_EUR
                         )
                     )
                 }
+            }
+        }
+
+        // Convert any lingering local legacy DH vouchers to Euro (€) silently (÷ 10)
+        val legacyLocal = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.isLegacyDh }
+        if (legacyLocal.isNotEmpty()) {
+            for (v in legacyLocal) {
+                val newTotal = Voucher.roundCurrency(v.totalPrice / Voucher.DH_PER_EURO)
+                val newAdvance = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
+                val newRemaining = if (v.remainingAmount > 0.0) {
+                    Voucher.roundCurrency(v.remainingAmount / Voucher.DH_PER_EURO)
+                } else {
+                    maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvance))
+                }
+                val newExternalCost = Voucher.roundCurrency(v.externalCost / Voucher.DH_PER_EURO)
+                val newItems = v.parseItems().map { item ->
+                    item.copy(price = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO))
+                }
+                voucherDao.updateVoucher(
+                    v.copy(
+                        totalPrice = newTotal,
+                        advanceAmount = newAdvance,
+                        remainingAmount = newRemaining,
+                        externalCost = newExternalCost,
+                        itemsJson = Voucher.serializeItems(newItems),
+                        currency = Voucher.CURRENCY_EUR
+                    )
+                )
             }
         }
 
@@ -2115,7 +2144,7 @@ class VoucherRepository(
         val all = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
             it.syncStatus != Voucher.SYNC_STATUS_PENDING_DELETE
         }
-        val targets = if (forceAll) all else all.filter { it.normalizedCurrency == Voucher.CURRENCY_DH }
+        val targets = if (forceAll) all else all.filter { it.isLegacyDh }
         if (targets.isEmpty()) return@withContext 0
 
         val author = sessionManager?.getSession()?.name?.ifBlank { "Admin" } ?: "Admin"

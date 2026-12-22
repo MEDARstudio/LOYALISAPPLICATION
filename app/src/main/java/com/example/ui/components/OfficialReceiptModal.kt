@@ -1128,15 +1128,7 @@ private fun NativeAppVoucherView(
                 ) {
                     Text("Total Facturé TTC :", fontSize = 12.sp, color = TextSecondary)
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), fontSize = 14.sp, fontWeight = FontWeight.Black, color = TextPrimary)
-                        if (voucher.normalizedCurrency == Voucher.CURRENCY_DH) {
-                            Text(
-                                text = "≈ ${Formatters.formatEuro(voucher.totalPriceEur)} (10 DH = 1 €)",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = EmeraldSuccess
-                            )
-                        }
+                        Text(Formatters.formatEuro(voucher.totalPriceEur), fontSize = 14.sp, fontWeight = FontWeight.Black, color = TextPrimary)
                     }
                 }
 
@@ -1161,7 +1153,7 @@ private fun NativeAppVoucherView(
                 ) {
                     Text("RESTE À PAYER :", fontSize = 12.sp, fontWeight = FontWeight.Black, color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess)
                     Text(
-                        text = if (voucher.remainingAmount > 0) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "Soldé (0 ${voucher.displayCurrency})",
+                        text = if (voucher.remainingAmountEur > 0) Formatters.formatEuro(voucher.remainingAmountEur) else "Soldé (0 €)",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Black,
                         color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess

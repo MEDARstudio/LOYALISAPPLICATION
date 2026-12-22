@@ -356,10 +356,10 @@ class GoogleSheetsApiClient(
             .put("recipientAddress", v.recipientAddress)
             .put("totalColis", v.totalColis)
             .put("totalWeightKg", v.totalWeightKg)
-            .put("totalPrice", v.totalPrice)
-            .put("currency", v.normalizedCurrency)
-            .put("advanceAmount", v.advanceAmount)
-            .put("remainingAmount", v.remainingAmount)
+            .put("totalPrice", v.totalPriceEur)
+            .put("currency", Voucher.CURRENCY_EUR)
+            .put("advanceAmount", v.advanceAmountEur)
+            .put("remainingAmount", v.remainingAmountEur)
             .put("paymentStatus", v.paymentStatus)
             .put("paymentMethod", v.paymentMethod)
             .put("status", v.status)
@@ -371,8 +371,17 @@ class GoogleSheetsApiClient(
             .put("isExternalTransport", v.isExternalTransport)
             .put("externalCarrierName", if (v.isExternalTransport) v.externalCarrierName else "")
             .put("externalCarrierVoucherRef", if (v.isExternalTransport) v.externalCarrierVoucherRef else "")
-            .put("externalCost", if (v.isExternalTransport) v.externalCost else 0.0)
-            .put("detailArticles", v.toSheetItemsDetail())
+            .put("externalCost", if (v.isExternalTransport) v.externalCostEur else 0.0)
+            .put(
+                "detailArticles",
+                if (v.isLegacyDh) {
+                    v.parseItems().joinToString(" | ") { item ->
+                        val st = item.status.ifBlank { "PENDING" }
+                        val eurP = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO)
+                        "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${eurP}EUR) [$st]"
+                    }.ifBlank { "Colis standard" }
+                } else v.toSheetItemsDetail()
+            )
             .put("userId", v.userId)
             .put("version", v.version)
     }
@@ -457,21 +466,34 @@ class GoogleSheetsApiClient(
             isStudent = false,
             departureCity = depCity,
             destinationCity = destCity,
-            itemsJson = itemsJson,
+            itemsJson = run {
+                val rawCurrency = obj.optString("currency", "").trim().uppercase()
+                if (rawCurrency in setOf("DH", "DHS", "MAD") && itemsJson.isNotBlank() && itemsJson != "[]") {
+                    val temp = Voucher.parseItemsFromSheetDetail(obj.optString("detailArticles", ""), status)
+                    if (temp.isNotEmpty()) {
+                        Voucher.serializeItems(temp.map { it.copy(price = Voucher.roundCurrency(it.price / Voucher.DH_PER_EURO)) })
+                    } else itemsJson
+                } else itemsJson
+            },
             totalColis = obj.optInt("totalColis", existingLocal?.totalColis ?: 1).coerceAtLeast(1),
             totalWeightKg = obj.optDouble("totalWeightKg", existingLocal?.totalWeightKg ?: 0.0),
-            totalPrice = obj.optDouble("totalPrice", existingLocal?.totalPrice ?: 0.0),
-            currency = run {
-                val serverCurrency = obj.optString("currency", "").trim()
-                if (serverCurrency.isNotBlank()) {
-                    Voucher.normalizeCurrency(serverCurrency)
-                } else {
-                    Voucher.normalizeCurrency(existingLocal?.currency ?: Voucher.CURRENCY_DH)
-                }
+            totalPrice = run {
+                val raw = obj.optDouble("totalPrice", existingLocal?.totalPrice ?: 0.0)
+                val rawCurr = obj.optString("currency", "").trim().uppercase()
+                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
             },
+            currency = Voucher.CURRENCY_EUR,
             paymentStatus = obj.optString("paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE"),
-            advanceAmount = obj.optDouble("advanceAmount", existingLocal?.advanceAmount ?: 0.0),
-            remainingAmount = obj.optDouble("remainingAmount", existingLocal?.remainingAmount ?: 0.0),
+            advanceAmount = run {
+                val raw = obj.optDouble("advanceAmount", existingLocal?.advanceAmount ?: 0.0)
+                val rawCurr = obj.optString("currency", "").trim().uppercase()
+                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+            },
+            remainingAmount = run {
+                val raw = obj.optDouble("remainingAmount", existingLocal?.remainingAmount ?: 0.0)
+                val rawCurr = obj.optString("currency", "").trim().uppercase()
+                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+            },
             paymentMethod = obj.optString("paymentMethod", existingLocal?.paymentMethod ?: "ESPECES"),
             status = status,
             isValidated = obj.optBoolean("isValidated", existingLocal?.isValidated ?: false),
@@ -484,7 +506,11 @@ class GoogleSheetsApiClient(
             externalCarrierName = obj.optString("externalCarrierName", existingLocal?.externalCarrierName ?: ""),
             externalCarrierPhone = existingLocal?.externalCarrierPhone ?: "",
             externalCarrierVoucherRef = obj.optString("externalCarrierVoucherRef", existingLocal?.externalCarrierVoucherRef ?: ""),
-            externalCost = obj.optDouble("externalCost", existingLocal?.externalCost ?: 0.0),
+            externalCost = run {
+                val raw = obj.optDouble("externalCost", existingLocal?.externalCost ?: 0.0)
+                val rawCurr = obj.optString("currency", "").trim().uppercase()
+                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+            },
             externalPaymentStatus = existingLocal?.externalPaymentStatus ?: "UNPAID",
             retrievalCode = obj.optString("retrievalCode", existingLocal?.retrievalCode ?: ""),
             pickupCin = obj.optString("pickupCin", existingLocal?.pickupCin ?: ""),

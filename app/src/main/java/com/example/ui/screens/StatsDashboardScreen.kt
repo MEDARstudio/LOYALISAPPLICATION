@@ -293,7 +293,7 @@ fun StatsDashboardScreen(
                                     color = EmeraldSuccess
                                 )
                                 Text(
-                                    text = "Tout calculé en Euro • 10 DH = 1 €",
+                                    text = "Tous les montants sont en Euro (€)",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = TextSecondary

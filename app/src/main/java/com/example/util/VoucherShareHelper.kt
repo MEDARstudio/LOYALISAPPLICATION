@@ -505,7 +505,7 @@ object VoucherShareHelper {
         canvas.drawText("POIDS", 620f, tableY + 24f, paint)
         canvas.drawText("QTÉ", 780f, tableY + 24f, paint)
         paint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("MONTANT (${voucher.displayCurrency})", width - 80f, tableY + 24f, paint)
+        canvas.drawText("MONTANT (€)", width - 80f, tableY + 24f, paint)
 
         val items = voucher.parseItems()
         var rowY = tableY + 36f
@@ -825,7 +825,7 @@ object VoucherShareHelper {
         canvas.drawText("Poids (kg)", 650f, tY + 24f, paint)
         canvas.drawText("Quantité", 820f, tY + 24f, paint)
         paint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("Prix (${voucher.displayCurrency})", width - 75f, tY + 24f, paint)
+        canvas.drawText("Prix (€)", width - 75f, tY + 24f, paint)
 
         val items = voucher.parseItems()
         var rY = tY + 36f

@@ -1030,7 +1030,7 @@ fun HistoryStatementsScreen(
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
-                                    text = "Corriger anciens prix DH → € (10 DH = 1 €)",
+                                    text = "Corriger anciens montants (÷ 10 → €)",
                                     fontSize = 11.5.sp,
                                     color = AmberWarning,
                                     fontWeight = FontWeight.Bold,
@@ -1043,7 +1043,7 @@ fun HistoryStatementsScreen(
                                     containerColor = ObsidianCard,
                                     title = {
                                         Text(
-                                            text = "Convertir anciens prix (1 € = 10 DH)",
+                                            text = "Normaliser les anciens montants en Euro (€)",
                                             color = AmberWarning,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 16.sp
@@ -1052,7 +1052,7 @@ fun HistoryStatementsScreen(
                                     text = {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(
-                                                text = "Divise automatiquement les prix, avances, restes, coûts externes et prix des colis par 10 (ex : 1000 → 100 €) et met à jour Google Sheets.",
+                                                text = "Outil exceptionnel : divise par 10 d'anciens prix encore saisis dans l'ancienne unité (ex : 1000 → 100 €) et met à jour Google Sheets en Euro.",
                                                 color = TextPrimary,
                                                 fontSize = 12.sp
                                             )
@@ -1069,7 +1069,7 @@ fun HistoryStatementsScreen(
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Text(
-                                                    text = "Corriger TOUS les anciens bons (÷ 10)",
+                                                    text = "Diviser TOUS les bons par 10 (→ €)",
                                                     color = ObsidianDarkest,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 12.sp,
@@ -1088,7 +1088,7 @@ fun HistoryStatementsScreen(
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Text(
-                                                    text = "Convertir uniquement les bons en DH (÷ 10)",
+                                                    text = "Convertir uniquement les anciens bons non-EUR (÷ 10)",
                                                     color = EmeraldSuccess,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 12.sp,
@@ -1485,7 +1485,7 @@ private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start
     sb.append("Période : $start au $end\n")
     sb.append("Nombre total d'expéditions : ${vouchers.size} bons\n")
     sb.append("Volume fret : $totalColis colis | %.1f kg\n".format(totalWeight))
-    sb.append("Taux de conversion : 10 DH = 1 €\n")
+    sb.append("Devise officielle : EUR (€)\n")
     sb.append("----------------------------------------------------\n")
     sb.append("CHIFFRE D'AFFAIRES BRUT : ${Formatters.formatEuro(totalCA)}\n")
     sb.append("TOTAL ENCAISSÉ          : ${Formatters.formatEuro(totalCollected)}\n")
@@ -1495,10 +1495,7 @@ private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start
     vouchers.forEachIndexed { i, v ->
         sb.append("${i + 1}. [#${v.trackingNumber}] ${v.date} : ${v.departureCity} -> ${v.destinationCity}\n")
         sb.append("   ${v.senderName} -> ${v.recipientName} (${v.totalColis} colis, ${v.totalWeightKg} kg)\n")
-        val eurNote = if (v.normalizedCurrency == com.example.data.model.Voucher.CURRENCY_DH) {
-            " (≈ ${Formatters.formatEuro(v.totalPriceEur)})"
-        } else ""
-        sb.append("   Prix: ${Formatters.formatCurrency(v.totalPrice, v.currency)}$eurNote [${v.paymentStatus}]\n")
+        sb.append("   Prix: ${Formatters.formatEuro(v.totalPriceEur)} [${v.paymentStatus}]\n")
     }
     sb.append("====================================================\n")
     sb.append("Cachet & Signature Direction Loyalis Trans Casablanca\n")

@@ -219,15 +219,10 @@ fun VoucherFormScreen(
     var recipientAddress by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientAddress ?: "") }
     var isSamePersonAsSender by remember { mutableStateOf(false) }
 
-    // 5. Colis, Poids & Tarification (Standard en EUR, choix EUR ou DH par bon)
-    var selectedCurrency by remember(editingVoucher) {
-        mutableStateOf(
-            if (editingVoucher != null) Voucher.normalizeCurrency(editingVoucher!!.currency)
-            else Voucher.normalizeCurrency(config.currency)
-        )
-    }
-    val currencySymbol = Formatters.currencySymbol(selectedCurrency)
-    val ratePerKg = if (selectedCurrency == Voucher.CURRENCY_DH) 20.0 else 2.0
+    // 5. Colis, Poids & Tarification (100% Euro € uniquement)
+    val selectedCurrency = Voucher.CURRENCY_EUR
+    val currencySymbol = "€"
+    val ratePerKg = 2.0
     var totalWeightStr by remember(editingVoucher) {
         mutableStateOf(
             if (editingVoucher != null && editingVoucher!!.totalWeightKg > 0) {
@@ -237,8 +232,8 @@ fun VoucherFormScreen(
     }
     var totalPriceStr by remember(editingVoucher) {
         mutableStateOf(
-            if (editingVoucher != null && editingVoucher!!.totalPrice > 0) {
-                editingVoucher!!.totalPrice.toString()
+            if (editingVoucher != null && editingVoucher!!.totalPriceEur > 0) {
+                editingVoucher!!.totalPriceEur.toString()
             } else ""
         )
     }
@@ -257,7 +252,12 @@ fun VoucherFormScreen(
                             quantityStr = item.quantity.toString(),
                             nature = item.nature,
                             weightStr = if (item.weightKg > 0.0) item.weightKg.toString() else "",
-                            priceStr = if (item.price > 0.0) item.price.toString() else "",
+                            priceStr = if (item.price > 0.0) {
+                                val itemEur = if (editingVoucher?.isLegacyDh == true) {
+                                    Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO)
+                                } else item.price
+                                itemEur.toString()
+                            } else "",
                             status = item.status
                         )
                     )
@@ -306,7 +306,7 @@ fun VoucherFormScreen(
     var paymentMethod by remember(editingVoucher) { mutableStateOf(editingVoucher?.paymentMethod ?: "ESPECES") }
     var advanceAmountStr by remember(editingVoucher) {
         mutableStateOf(
-            if (editingVoucher != null && editingVoucher!!.advanceAmount > 0) editingVoucher!!.advanceAmount.toString() else ""
+            if (editingVoucher != null && editingVoucher!!.advanceAmountEur > 0) editingVoucher!!.advanceAmountEur.toString() else ""
         )
     }
 
@@ -415,7 +415,7 @@ fun VoucherFormScreen(
     }
     var externalCostStr by remember(editingVoucher) {
         mutableStateOf(
-            if (editingVoucher?.isExternalTransport == true && editingVoucher!!.externalCost > 0) editingVoucher!!.externalCost.toString() else ""
+            if (editingVoucher?.isExternalTransport == true && editingVoucher!!.externalCostEur > 0) editingVoucher!!.externalCostEur.toString() else ""
         )
     }
 
@@ -1360,8 +1360,8 @@ fun VoucherFormScreen(
                                         parcels[index] = parcel.copy(priceStr = pInput)
                                         syncTotalsFromParcels()
                                     },
-                                    label = { Text("Prix ce type ($currencySymbol) (opt.)", fontSize = 10.5.sp) },
-                                    placeholder = { Text("Auto (${if (selectedCurrency == Voucher.CURRENCY_DH) "20 DH/kg" else "2 €/kg"})", fontSize = 9.sp) },
+                                    label = { Text("Prix ce type (€) (opt.)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Auto (2 €/kg)", fontSize = 9.sp) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
@@ -1537,98 +1537,19 @@ fun VoucherFormScreen(
                             )
                         )
 
-                        // Sélecteur de devise (EUR par défaut ou DH) + Champ 2 : Prix Total
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Devise du bon :",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextSecondary
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ObsidianDarkest)
-                                    .border(1.dp, ObsidianSurface, RoundedCornerShape(10.dp))
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf(
-                                    Voucher.CURRENCY_EUR to "€ Euro",
-                                    Voucher.CURRENCY_DH to "DH Dirham"
-                                ).forEach { (code, label) ->
-                                    val isSelected = selectedCurrency == code
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSelected) EmeraldSuccess else Color.Transparent)
-                                            .clickable {
-                                                if (selectedCurrency != code) {
-                                                    val oldCurrency = selectedCurrency
-                                                    fun convertStr(raw: String): String {
-                                                        val v = raw.trim().replace(',', '.').toDoubleOrNull() ?: return raw
-                                                        val converted = Voucher.convertAmount(v, oldCurrency, code)
-                                                        return if (converted % 1.0 == 0.0) converted.toLong().toString() else converted.toString()
-                                                    }
-                                                    if (totalPriceStr.isNotBlank()) totalPriceStr = convertStr(totalPriceStr)
-                                                    if (advanceAmountStr.isNotBlank()) advanceAmountStr = convertStr(advanceAmountStr)
-                                                    if (externalCostStr.isNotBlank()) externalCostStr = convertStr(externalCostStr)
-                                                    for (i in parcels.indices) {
-                                                        val p = parcels[i]
-                                                        if (p.priceStr.isNotBlank()) {
-                                                            parcels[i] = p.copy(priceStr = convertStr(p.priceStr))
-                                                        }
-                                                    }
-                                                    selectedCurrency = code
-                                                }
-                                            }
-                                            .testTag(if (code == Voucher.CURRENCY_EUR) "currency_eur_button" else "currency_dh_button")
-                                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (isSelected) FontWeight.Black else FontWeight.SemiBold,
-                                            color = if (isSelected) Color.White else TextSecondary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
+                        // Prix total en Euro (€) uniquement
                         OutlinedTextField(
                             value = totalPriceStr,
                             onValueChange = { pStr ->
                                 totalPriceStr = pStr
                                 isPriceManuallyEdited = pStr.isNotBlank()
                             },
-                            label = { Text("PRIX TOTAL À FACTURER ($currencySymbol) *", fontWeight = FontWeight.Bold) },
-                            placeholder = {
-                                Text(
-                                    if (selectedCurrency == Voucher.CURRENCY_DH)
-                                        "Calculé auto ou saisie libre (ex: 300)"
-                                    else
-                                        "Calculé auto ou saisie libre (ex: 30)"
-                                )
-                            },
+                            label = { Text("PRIX TOTAL À FACTURER (€) *", fontWeight = FontWeight.Bold) },
+                            placeholder = { Text("Calculé auto ou saisie libre (ex: 30)") },
                             supportingText = if (totalPrice > 0.0) {
                                 {
-                                    val equivText = if (selectedCurrency == Voucher.CURRENCY_DH) {
-                                        "≈ ${Formatters.formatEuro(Formatters.toEuro(totalPrice, selectedCurrency))} (10 DH = 1 €)"
-                                    } else {
-                                        "≈ ${Formatters.formatCurrency(Voucher.fromEuro(totalPrice, Voucher.CURRENCY_DH), Voucher.CURRENCY_DH)} (1 € = 10 DH)"
-                                    }
                                     Text(
-                                        text = equivText,
+                                        text = "Devise unique : Euro (€)",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = EmeraldSuccess
@@ -1648,12 +1569,8 @@ fun VoucherFormScreen(
                             )
                         )
 
-                        // Boutons forfaits rapides adaptés à la devise sélectionnée
-                        val quickForfaits = if (selectedCurrency == Voucher.CURRENCY_DH) {
-                            listOf("50", "100", "150", "200", "250", "300", "350", "400", "500", "600")
-                        } else {
-                            listOf("5", "10", "15", "20", "25", "30", "40", "50", "60", "100")
-                        }
+                        // Boutons forfaits rapides en Euro (€)
+                        val quickForfaits = listOf("5", "10", "15", "20", "25", "30", "40", "50", "60", "100")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1667,7 +1584,7 @@ fun VoucherFormScreen(
                                         totalPriceStr = forfait
                                         isPriceManuallyEdited = true
                                     },
-                                    label = { Text("$forfait $currencySymbol", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    label = { Text("$forfait €", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = EmeraldSuccess,
                                         selectedLabelColor = Color.White
@@ -1781,7 +1698,7 @@ fun VoucherFormScreen(
                             Text("PRIX TOTAL FINAL :", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
                             val isManualPrice = totalPriceStr.isNotBlank() && isPriceManuallyEdited
                             Text(
-                                text = if (isManualPrice) "Prix global saisi / négocié ($selectedCurrency)" else "Calculé selon le tarif (${if (selectedCurrency == Voucher.CURRENCY_DH) "20 DH/kg" else "2 €/kg"})",
+                                text = if (isManualPrice) "Prix global saisi / négocié (EUR)" else "Calculé selon le tarif (2 €/kg)",
                                 fontSize = 10.sp,
                                 color = if (isManualPrice) SafetyOrange else EmeraldSuccess
                             )
@@ -1820,8 +1737,8 @@ fun VoucherFormScreen(
                     OutlinedTextField(
                         value = advanceAmountStr,
                         onValueChange = { advanceAmountStr = it },
-                        label = { Text("Montant de l'avance reçue ($currencySymbol) *") },
-                        placeholder = { Text(if (selectedCurrency == Voucher.CURRENCY_DH) "Ex: 100" else "Ex: 10") },
+                        label = { Text("Montant de l'avance reçue (€) *") },
+                        placeholder = { Text("Ex: 10") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()

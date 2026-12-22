@@ -586,29 +586,41 @@ class GoogleSheetsSyncTest {
         assertEquals("CTM", parsed.externalCarrierName)
         assertEquals(3L, parsed.version)
 
-        // Vérification devise DH + conversion 10 DH = 1 €
+        // Vérification conversion automatique d'anciens bons DH -> 100% EUR (10 DH = 1 €)
         val dhVoucher = v.copy(currency = "DH", totalPrice = 350.0, advanceAmount = 150.0, remainingAmount = 200.0, externalCost = 80.0)
         val dhJson = client.serializeVoucherToJson(dhVoucher)
-        assertEquals("DH", dhJson.optString("currency"))
-        val parsedDh = client.parseVoucherFromJson(dhJson)
-        assertEquals("DH", parsedDh.currency)
-        assertEquals("DH", parsedDh.displayCurrency)
+        assertEquals("EUR", dhJson.optString("currency"))
+        assertEquals(35.0, dhJson.optDouble("totalPrice"), 0.001)
+        assertEquals(15.0, dhJson.optDouble("advanceAmount"), 0.001)
+        assertEquals(20.0, dhJson.optDouble("remainingAmount"), 0.001)
+        assertEquals(8.0, dhJson.optDouble("externalCost"), 0.001)
+        val rawServerDh = JSONObject(dhJson.toString()).apply {
+            put("currency", "DH")
+            put("totalPrice", 350.0)
+            put("advanceAmount", 150.0)
+            put("remainingAmount", 200.0)
+            put("externalCost", 80.0)
+        }
+        val parsedDh = client.parseVoucherFromJson(rawServerDh)
+        assertEquals("EUR", parsedDh.currency)
+        assertEquals("€", parsedDh.displayCurrency)
+        assertEquals(35.0, parsedDh.totalPrice, 0.001)
         assertEquals(35.0, parsedDh.totalPriceEur, 0.001)
         assertEquals(15.0, parsedDh.advanceAmountEur, 0.001)
         assertEquals(20.0, parsedDh.remainingAmountEur, 0.001)
         assertEquals(8.0, parsedDh.externalCostEur, 0.001)
-        // Si un serveur plus ancien omet 'currency', la devise locale est préservée
+        // Si un serveur plus ancien omet 'currency', la devise reste EUR
         val withoutServerCurrency = JSONObject(dhJson.toString()).apply { remove("currency") }
         val preserved = client.parseVoucherFromJson(withoutServerCurrency, existingLocal = dhVoucher)
-        assertEquals("DH", preserved.currency)
-        // Si un bon provient d'un ancien Sheet sans colonne Devise (et sans local), défaut = DH (1000 DH = 100 €)
+        assertEquals("EUR", preserved.currency)
+        assertEquals("€", preserved.displayCurrency)
         val freshOldSheetJson = JSONObject(json.toString()).apply {
             remove("currency")
-            put("totalPrice", 1000.0)
+            put("totalPrice", 100.0)
         }
         val parsedOldSheet = client.parseVoucherFromJson(freshOldSheetJson, existingLocal = null)
-        assertEquals("DH", parsedOldSheet.currency)
-        assertEquals(1000.0, parsedOldSheet.totalPrice, 0.001)
+        assertEquals("EUR", parsedOldSheet.currency)
+        assertEquals(100.0, parsedOldSheet.totalPrice, 0.001)
         assertEquals(100.0, parsedOldSheet.totalPriceEur, 0.001)
 
         val parsedItems = parsed.parseItems()
@@ -1164,7 +1176,7 @@ class GoogleSheetsSyncTest {
     @Test
     fun `dh to euro recalculation divides 1000 dh into 100 eur across all amounts and items`() = runBlocking {
         assertEquals(100.0, Voucher.convertAmount(1000.0, Voucher.CURRENCY_DH, Voucher.CURRENCY_EUR), 0.001)
-        assertEquals(1000.0, Voucher.convertAmount(100.0, Voucher.CURRENCY_EUR, Voucher.CURRENCY_DH), 0.001)
+        assertEquals(100.0, Voucher.convertAmount(100.0, Voucher.CURRENCY_EUR, Voucher.CURRENCY_EUR), 0.001)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)

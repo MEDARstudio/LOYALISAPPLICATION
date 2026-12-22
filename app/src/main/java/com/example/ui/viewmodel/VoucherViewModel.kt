@@ -670,12 +670,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val count = repository.recalculateAllOldPricesDhToEuro(forceAll = forceAll)
             if (count > 0) {
-                showToast("$count bon(s) converti(s) en € (10 DH = 1 €). Synchronisation en cours...")
+                showToast("$count bon(s) converti(s) en Euro (€). Synchronisation en cours...")
                 syncGoogleSheetsNow(silent = false)
             } else {
                 showToast(
                     if (forceAll) "Aucun bon à convertir."
-                    else "Aucun bon en DH trouvé."
+                    else "Tous les bons sont déjà en Euro (€)."
                 )
             }
         }

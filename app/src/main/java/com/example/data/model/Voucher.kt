@@ -59,8 +59,8 @@ data class Voucher(
     val itemsJson: String = "[]",
     val totalColis: Int = 1,
     val totalWeightKg: Double = 0.0,
-    val totalPrice: Double = 0.0, // dans la devise du bon (EUR par défaut, ou DH)
-    val currency: String = CURRENCY_EUR, // 'EUR' | 'DH'
+    val totalPrice: Double = 0.0, // toujours en Euro (€)
+    val currency: String = CURRENCY_EUR, // 'EUR' uniquement
 
     // Paiement
     val paymentStatus: String = "NON_PAYE", // 'NON_PAYE' | 'PAYE' | 'AVANCE'
@@ -117,23 +117,26 @@ data class Voucher(
     val hasSyncError: Boolean
         get() = syncStatus == SYNC_STATUS_ERROR
 
+    val isLegacyDh: Boolean
+        get() = currency.trim().uppercase() in setOf("DH", "DHS", "MAD")
+
     val normalizedCurrency: String
-        get() = normalizeCurrency(currency)
+        get() = CURRENCY_EUR
 
     val displayCurrency: String
-        get() = if (normalizedCurrency == CURRENCY_DH) "DH" else "€"
+        get() = "€"
 
     val totalPriceEur: Double
-        get() = toEuro(totalPrice, normalizedCurrency)
+        get() = if (isLegacyDh) toEuro(totalPrice, CURRENCY_DH) else roundCurrency(totalPrice)
 
     val advanceAmountEur: Double
-        get() = toEuro(advanceAmount, normalizedCurrency)
+        get() = if (isLegacyDh) toEuro(advanceAmount, CURRENCY_DH) else roundCurrency(advanceAmount)
 
     val remainingAmountEur: Double
-        get() = toEuro(remainingAmount, normalizedCurrency)
+        get() = if (isLegacyDh) toEuro(remainingAmount, CURRENCY_DH) else roundCurrency(remainingAmount)
 
     val externalCostEur: Double
-        get() = toEuro(externalCost, normalizedCurrency)
+        get() = if (isLegacyDh) toEuro(externalCost, CURRENCY_DH) else roundCurrency(externalCost)
 
     val originCountry: String
         get() = resolveOriginCountry(
@@ -223,10 +226,9 @@ data class Voucher(
     fun toSheetItemsDetail(): String {
         val parsed = parseItems()
         if (parsed.isEmpty()) return "Colis standard"
-        val unit = if (normalizedCurrency == CURRENCY_DH) "DH" else "EUR"
         return parsed.joinToString(" | ") { item ->
             val st = item.status.ifBlank { "PENDING" }
-            "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}$unit) [$st]"
+            "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}EUR) [$st]"
         }
     }
 
@@ -372,8 +374,8 @@ data class Voucher(
                 detectCountryFromCity(address)?.let { return it }
             }
 
-            // 4. Devise DH -> créé au Maroc
-            if (normalizeCurrency(currency) == CURRENCY_DH) return ORIGIN_MAROC
+            // 4. Ancienne devise DH (compatibilité historique uniquement) -> créé au Maroc
+            if (currency?.trim()?.uppercase() in setOf("DH", "DHS", "MAD")) return ORIGIN_MAROC
 
             // 5. Fallback inverse sur la ville de destination (ex: destination Casablanca -> départ France)
             when (detectCountryFromCity(destinationCity)) {
@@ -405,11 +407,7 @@ data class Voucher(
         const val SYNC_STATUS_ERROR = "ERROR"
 
         fun normalizeCurrency(code: String?): String {
-            val clean = code?.trim()?.uppercase().orEmpty()
-            return when (clean) {
-                "DH", "DHS", "MAD" -> CURRENCY_DH
-                else -> CURRENCY_EUR
-            }
+            return CURRENCY_EUR
         }
 
         fun roundCurrency(amount: Double): Double {
@@ -417,19 +415,16 @@ data class Voucher(
         }
 
         fun toEuro(amount: Double, currency: String?): Double {
-            return if (normalizeCurrency(currency) == CURRENCY_DH) roundCurrency(amount / DH_PER_EURO) else roundCurrency(amount)
+            val clean = currency?.trim()?.uppercase().orEmpty()
+            return if (clean == "DH" || clean == "DHS" || clean == "MAD") roundCurrency(amount / DH_PER_EURO) else roundCurrency(amount)
         }
 
         fun fromEuro(amountEur: Double, targetCurrency: String?): Double {
-            return if (normalizeCurrency(targetCurrency) == CURRENCY_DH) roundCurrency(amountEur * DH_PER_EURO) else roundCurrency(amountEur)
+            return roundCurrency(amountEur)
         }
 
         fun convertAmount(amount: Double, fromCurrency: String?, toCurrency: String?): Double {
-            val from = normalizeCurrency(fromCurrency)
-            val to = normalizeCurrency(toCurrency)
-            if (from == to) return roundCurrency(amount)
-            val inEur = toEuro(amount, from)
-            return fromEuro(inEur, to)
+            return toEuro(amount, fromCurrency)
         }
 
         fun serializeItems(items: List<VoucherItem>): String {

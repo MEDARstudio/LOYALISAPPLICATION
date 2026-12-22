@@ -85,9 +85,8 @@ object ExcelExporter {
             sumRemaining += v.remainingAmountEur
             sumExternalCost += v.externalCostEur
 
-            val unit = v.displayCurrency
             val itemsSummary = v.parseItems().joinToString(" | ") { item ->
-                "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}$unit)"
+                "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}€)"
             }.ifBlank { "Colis standard" }
 
             val row = listOf(
@@ -130,7 +129,7 @@ object ExcelExporter {
         // Summary Row
         writer.write("\r\n")
         val summaryRow = listOf(
-            "TOTAL GÉNÉRAL EUR (${vouchers.size} BONS • 10 DH = 1 €)",
+            "TOTAL GÉNÉRAL EUR (${vouchers.size} BONS)",
             "",
             "",
             "",
