@@ -1,11 +1,18 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.remote.UpdateNotificationHelper
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.HistoryStatementsScreen
 import com.example.ui.screens.LoginScreen
@@ -89,10 +97,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleUpdateNotificationIntent(intent)
         setContent {
             LoyalisTheme {
                 MainRoot(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateNotificationIntent(intent)
+    }
+
+    private fun handleUpdateNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            val autoStart = intent.getBooleanExtra(UpdateNotificationHelper.EXTRA_AUTO_START_UPDATE, false)
+            intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
+            intent.removeExtra(UpdateNotificationHelper.EXTRA_AUTO_START_UPDATE)
+            viewModel.handleNotificationOpenUpdate(autoStartDownload = autoStart)
         }
     }
 }
@@ -120,15 +144,47 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
     val toastMessage by viewModel.toastMessage.collectAsState()
     val pendingConflict by viewModel.pendingConflict.collectAsState()
     val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Actualisation automatique à la reprise au premier plan (+ vérif mise à jour espacée de 12h)
+    // Demande proprement la permission de notification système sur Android 13+ (une seule fois)
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val pending = viewModel.availableUpdate.value
+            if (pending != null) {
+                UpdateNotificationHelper.postUpdateAvailableNotification(
+                    context = context,
+                    manifest = pending,
+                    forceNotify = false
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        UpdateNotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val alreadyGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!alreadyGranted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Actualisation automatique à la reprise au premier plan (+ vérif mise à jour espacée de 5 min)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.syncGoogleSheetsNow(silent = true)
                 viewModel.checkForAppUpdate(manual = false)
+                viewModel.onResumeCheckPendingInstallPermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -150,10 +206,13 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
         currentTab = MainTab.VOUCHERS
     }
 
-    if (availableUpdate != null && pendingConflict == null) {
+    if (showUpdateDialog && availableUpdate != null && pendingConflict == null) {
         UpdateAvailableDialog(
             manifest = availableUpdate!!,
+            downloadState = updateDownloadState,
             onUpdateClick = { viewModel.startAppUpdateDownload(context) },
+            onOpenSettingsClick = { viewModel.openInstallPermissionSettings(context) },
+            onBrowserFallbackClick = { viewModel.openUpdateInBrowserFallback(context) },
             onDismiss = { viewModel.dismissUpdatePrompt() }
         )
     }

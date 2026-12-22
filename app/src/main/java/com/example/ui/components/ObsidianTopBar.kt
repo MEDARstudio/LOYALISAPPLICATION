@@ -31,12 +31,18 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.remote.UpdateDownloadState
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.ObsidianCard
@@ -101,6 +108,10 @@ fun ObsidianTopBar(
     val savedLastUsername by viewModel.lastUsername.collectAsState()
     val authLoading by viewModel.authLoading.collectAsState()
     val authError by viewModel.authError.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+    val context = LocalContext.current
 
     var showProfileDialog by remember { mutableStateOf(false) }
     var showAdminSwitchDialog by remember { mutableStateOf(false) }
@@ -209,52 +220,99 @@ fun ObsidianTopBar(
                         )
                     }
 
-                    // Bouton Profil agrandi et bien lisible
-                    Surface(
-                        onClick = { showProfileDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = ObsidianSurface,
-                        border = BorderStroke(1.2.dp, roleColor.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .widthIn(min = 48.dp, max = if (isWide) 210.dp else 172.dp)
-                            .heightIn(min = if (isWide) 46.dp else 42.dp)
-                            .testTag("profile_switcher_button")
+                    // Actions droite : Cloche de notification mise à jour + Profil
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (isExtraCompact) 4.dp else 6.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(if (isExtraCompact) 5.dp else 7.dp),
-                            modifier = Modifier.padding(
-                                horizontal = if (isExtraCompact) 9.dp else 12.dp,
-                                vertical = 8.dp
-                            )
+                        val hasUpdate = availableUpdate != null
+                        IconButton(
+                            onClick = { viewModel.openUpdateDialogOrCheck() },
+                            modifier = Modifier.testTag("topbar_update_notification_button")
                         ) {
-                            Box(contentAlignment = Alignment.BottomEnd) {
-                                Icon(
-                                    imageVector = Icons.Default.AccountCircle,
-                                    contentDescription = "Mon Profil",
-                                    tint = roleColor,
-                                    modifier = Modifier.size(if (isWide) 24.dp else 21.dp)
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isCheckingUpdate) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = SafetyOrange,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (hasUpdate) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                                        contentDescription = if (hasUpdate) "Mise à jour disponible" else "Vérifier les mises à jour",
+                                        tint = if (hasUpdate) SafetyOrange else TextSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                if (hasUpdate && !isCheckingUpdate) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 4.dp, y = (-3).dp)
+                                            .size(15.dp)
+                                            .clip(CircleShape)
+                                            .background(RoseDanger),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "1",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            lineHeight = 9.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bouton Profil agrandi et bien lisible
+                        Surface(
+                            onClick = { showProfileDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianSurface,
+                            border = BorderStroke(1.2.dp, roleColor.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .widthIn(min = 48.dp, max = if (isWide) 200.dp else if (isExtraCompact) 118.dp else 148.dp)
+                                .heightIn(min = if (isWide) 46.dp else 42.dp)
+                                .testTag("profile_switcher_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (isExtraCompact) 4.dp else 6.dp),
+                                modifier = Modifier.padding(
+                                    horizontal = if (isExtraCompact) 8.dp else 10.dp,
+                                    vertical = 8.dp
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (networkStatus == NetworkStatus.ONLINE) EmeraldSuccess else RoseDanger)
+                            ) {
+                                Box(contentAlignment = Alignment.BottomEnd) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccountCircle,
+                                        contentDescription = "Mon Profil",
+                                        tint = roleColor,
+                                        modifier = Modifier.size(if (isWide) 24.dp else 20.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (networkStatus == NetworkStatus.ONLINE) EmeraldSuccess else RoseDanger)
+                                    )
+                                }
+                                Text(
+                                    text = topRightLabel,
+                                    fontSize = when {
+                                        isWide -> 14.sp
+                                        isExtraCompact -> 11.sp
+                                        else -> 12.5.sp
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = topRightLabel,
-                                fontSize = when {
-                                    isWide -> 14.sp
-                                    isExtraCompact -> 11.5.sp
-                                    else -> 13.sp
-                                },
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
@@ -303,6 +361,89 @@ fun ObsidianTopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                // Bandeau persistant de mise à jour disponible (même après "Plus tard")
+                AnimatedVisibility(visible = availableUpdate != null) {
+                    val manifest = availableUpdate
+                    if (manifest != null) {
+                        Surface(
+                            color = SafetyOrange.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.openUpdateDialogOrCheck() }
+                                .testTag("topbar_update_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = padH, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = SafetyOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val bannerTitle = when (val dl = updateDownloadState) {
+                                        is UpdateDownloadState.Downloading -> {
+                                            val pct = dl.progressPercent
+                                            if (pct != null) "Téléchargement : $pct %" else "Téléchargement en cours…"
+                                        }
+                                        is UpdateDownloadState.Verifying -> "Vérification de sécurité…"
+                                        is UpdateDownloadState.ReadyToInstall -> "v${manifest.latestVersionName} prête à installer"
+                                        is UpdateDownloadState.AwaitingInstallPermission -> "Autorisation requise"
+                                        else -> "Mise à jour v${manifest.latestVersionName} disponible"
+                                    }
+                                    val bannerSub = when (updateDownloadState) {
+                                        is UpdateDownloadState.Downloading, is UpdateDownloadState.Verifying -> "Restez dans l'application…"
+                                        is UpdateDownloadState.ReadyToInstall -> "Appuyez pour lancer l'installation"
+                                        else -> "Installation rapide • données conservées"
+                                    }
+                                    Text(
+                                        text = bannerTitle,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = bannerSub,
+                                        color = TextSecondary,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = { viewModel.startAppUpdateDownload(context) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (updateDownloadState is UpdateDownloadState.ReadyToInstall) EmeraldSuccess else SafetyOrange
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("topbar_update_apply_button")
+                                ) {
+                                    Text(
+                                        text = when (updateDownloadState) {
+                                            is UpdateDownloadState.Downloading, is UpdateDownloadState.Verifying -> "Voir"
+                                            is UpdateDownloadState.ReadyToInstall -> "Installer"
+                                            else -> "Mettre à jour"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

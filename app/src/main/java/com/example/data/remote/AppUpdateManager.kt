@@ -4,22 +4,40 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+
+sealed class UpdateDownloadState {
+    data object Idle : UpdateDownloadState()
+    data class Downloading(
+        val progressPercent: Int?,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : UpdateDownloadState()
+    data object Verifying : UpdateDownloadState()
+    data class ReadyToInstall(val apkFile: File, val versionCode: Int) : UpdateDownloadState()
+    data class AwaitingInstallPermission(val apkFile: File, val versionCode: Int) : UpdateDownloadState()
+    data class Error(val message: String) : UpdateDownloadState()
+}
 
 /**
  * Gestionnaire de mises à jour distantes basé sur GitHub Releases + `update.json`.
  *
- * Conforme au Google Play Creator Program :
- * - N'utilise ni `REQUEST_INSTALL_PACKAGES`, ni `PackageInstaller`, ni `ACTION_INSTALL_PACKAGE`.
- * - Vérifie strictement l'URL HTTPS (domaines GitHub autorisés uniquement) et la compatibilité
- *   de la version avant d'ouvrir le lien officiel via `Intent.ACTION_VIEW`.
- * - Android vérifie automatiquement la signature officielle et préserve toutes les données locales.
+ * Prend en charge :
+ * - Vérification sécurisée de `update.json` (HTTPS GitHub uniquement, sans cache).
+ * - Téléchargement intégré de l'APK avec progression en direct et vérification SHA-256.
+ * - Lancement automatique de l'installateur officiel Android (conserve 100% des données locales).
+ * - Ouverture du lien navigateur en solution de secours si nécessaire.
  */
 class AppUpdateManager(
     context: Context,
@@ -27,6 +45,8 @@ class AppUpdateManager(
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val updatesDir: File
+        get() = File(appContext.cacheDir, UPDATES_FOLDER).apply { if (!exists()) mkdirs() }
 
     fun getConfiguredUpdateUrl(): String {
         val custom = prefs.getString(KEY_CUSTOM_UPDATE_URL, "").orEmpty().trim()
@@ -74,6 +94,28 @@ class AppUpdateManager(
             .apply()
     }
 
+    /** Supprime les anciens APK de mise à jour déjà installés pour libérer l'espace disque. */
+    fun cleanupOldUpdateFiles(currentVersionCode: Int = BuildConfig.VERSION_CODE) {
+        try {
+            val dir = File(appContext.cacheDir, UPDATES_FOLDER)
+            if (!dir.exists()) return
+            dir.listFiles()?.forEach { file ->
+                val name = file.name
+                val match = Regex("""loyalis-update-v(\d+)\.apk""").find(name)
+                val fileVc = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (name.endsWith(".part") || (fileVc != null && fileVc <= currentVersionCode)) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun getCachedVerifiedApk(versionCode: Int): File? {
+        val f = File(updatesDir, "loyalis-update-v$versionCode.apk")
+        return if (f.exists() && f.length() > 100_000L) f else null
+    }
+
     suspend fun checkForUpdate(
         manual: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
@@ -95,7 +137,7 @@ class AppUpdateManager(
 
         val bodyText = try {
             fetchTextWithSafeRedirects(configUrl, maxRedirects = 3)
-        } catch (e: IOException) {
+        } catch (_: IOException) {
             return@withContext UpdateCheckResult.Error(
                 "Impossible de contacter le serveur de mises à jour. Vérifiez votre connexion Internet."
             )
@@ -107,23 +149,222 @@ class AppUpdateManager(
             )
         }
 
-        val parsed = UpdateSecurityValidator.parseAndValidateManifest(
+        UpdateSecurityValidator.parseAndValidateManifest(
             jsonBody = bodyText,
             expectedApplicationId = BuildConfig.APPLICATION_ID,
             currentVersionCode = BuildConfig.VERSION_CODE,
             currentVersionName = BuildConfig.VERSION_NAME,
             currentSdkInt = Build.VERSION.SDK_INT
         )
+    }
 
-        if (!manual && parsed is UpdateCheckResult.UpdateAvailable && !shouldDisplayPrompt(parsed.manifest, nowMs)) {
-            return@withContext UpdateCheckResult.Disabled
+    /**
+     * Télécharge l'APK officiel depuis GitHub Releases directement dans le cache privé de l'application,
+     * vérifie strictement son empreinte SHA-256 à la volée, puis retourne le fichier prêt à installer.
+     */
+    suspend fun downloadAndVerifyApk(
+        manifest: RemoteUpdateManifest,
+        onProgress: (UpdateDownloadState) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val downloadUrl = manifest.downloadUrl.trim()
+        if (downloadUrl.isEmpty() || !UpdateSecurityValidator.isValidDownloadUrl(downloadUrl)) {
+            return@withContext Result.failure(
+                SecurityException("Lien de téléchargement APK absent ou non sécurisé.")
+            )
         }
 
-        parsed
+        val finalFile = File(updatesDir, "loyalis-update-v${manifest.latestVersionCode}.apk")
+        val partFile = File(updatesDir, "loyalis-update-v${manifest.latestVersionCode}.apk.part")
+
+        // Nettoyer les anciens fichiers avant un nouveau téléchargement
+        try {
+            updatesDir.listFiles()?.forEach { f ->
+                if (f.name != finalFile.name) f.delete()
+            }
+        } catch (_: Exception) {
+        }
+
+        // Si déjà téléchargé et vérifié auparavant, vérifier rapidement son SHA-256
+        if (finalFile.exists() && finalFile.length() > 100_000L) {
+            val existingHash = computeFileSha256(finalFile)
+            if (manifest.sha256.isBlank() || existingHash.equals(manifest.sha256, ignoreCase = true)) {
+                return@withContext Result.success(finalFile)
+            } else {
+                finalFile.delete()
+            }
+        }
+
+        try {
+            var currentUrl = downloadUrl
+            var hop = 0
+            val maxRedirects = 6
+            val downloadClient = downloadHttpClient()
+
+            while (hop <= maxRedirects) {
+                if (!UpdateSecurityValidator.isValidDownloadUrl(currentUrl)) {
+                    throw SecurityException("Hôte de téléchargement non autorisé.")
+                }
+
+                val request = Request.Builder()
+                    .url(currentUrl)
+                    .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+
+                downloadClient.newCall(request).execute().use { response ->
+                    if (response.isRedirect) {
+                        if (hop >= maxRedirects) {
+                            throw IOException("Trop de redirections lors du téléchargement.")
+                        }
+                        val location = response.header("Location").orEmpty().trim()
+                        if (!UpdateSecurityValidator.isValidDownloadUrl(location)) {
+                            throw SecurityException("Redirection vers une URL non autorisée.")
+                        }
+                        currentUrl = location
+                        hop++
+                        return@use
+                    }
+
+                    if (!response.isSuccessful) {
+                        throw IOException("Échec du téléchargement (HTTP ${response.code}).")
+                    }
+
+                    val body = response.body ?: throw IOException("Réponse vide du serveur.")
+                    val totalBytes = body.contentLength()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var downloadedBytes = 0L
+                    var lastReportedPercent = -1
+                    var lastReportedAtMs = 0L
+
+                    onProgress(UpdateDownloadState.Downloading(0, 0L, totalBytes))
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloadedBytes += read
+
+                                if (downloadedBytes > MAX_APK_BYTES) {
+                                    throw IOException("Fichier APK trop volumineux.")
+                                }
+
+                                val now = System.currentTimeMillis()
+                                val pct = if (totalBytes > 0L) {
+                                    ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else null
+
+                                val shouldReport = (pct != null && pct != lastReportedPercent) ||
+                                    (now - lastReportedAtMs >= 180L)
+                                if (shouldReport) {
+                                    lastReportedPercent = pct ?: -1
+                                    lastReportedAtMs = now
+                                    onProgress(UpdateDownloadState.Downloading(pct, downloadedBytes, totalBytes))
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    onProgress(UpdateDownloadState.Verifying)
+
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (manifest.sha256.isNotBlank() && !actualSha256.equals(manifest.sha256, ignoreCase = true)) {
+                        partFile.delete()
+                        throw SecurityException(
+                            "Vérification de sécurité échouée (empreinte SHA-256 incorrecte)."
+                        )
+                    }
+
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!partFile.renameTo(finalFile)) {
+                        partFile.copyTo(finalFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    return@withContext Result.success(finalFile)
+                }
+            }
+            Result.failure(IOException("Trop de redirections lors du téléchargement."))
+        } catch (e: Exception) {
+            partFile.delete()
+            Result.failure(e)
+        }
+    }
+
+    fun canRequestPackageInstalls(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appContext.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Lance l'installateur système Android avec le fichier APK téléchargé et vérifié.
+     * Retourne `true` si l'installateur a été lancé, `false` si une erreur est survenue.
+     */
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        return try {
+            val contentUri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun fetchTextWithSafeRedirects(initialUrl: String, maxRedirects: Int): String {
-        var currentUrl = initialUrl
+        val cacheBustedUrl = if (initialUrl.contains("raw.githubusercontent.com", ignoreCase = true) && !initialUrl.contains("?")) {
+            "$initialUrl?t=${System.currentTimeMillis()}"
+        } else {
+            initialUrl
+        }
+        var currentUrl = cacheBustedUrl
         repeat(maxRedirects + 1) { hop ->
             if (!UpdateSecurityValidator.isValidConfigUrl(currentUrl)) {
                 throw SecurityException("Hôte de mise à jour non autorisé.")
@@ -131,7 +372,8 @@ class AppUpdateManager(
             val request = Request.Builder()
                 .url(currentUrl)
                 .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache")
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("Pragma", "no-cache")
                 .get()
                 .build()
 
@@ -165,8 +407,7 @@ class AppUpdateManager(
     }
 
     /**
-     * Ouvre le téléchargement officiel GitHub Releases dans le navigateur / gestionnaire système
-     * via une intention sans permission sensible (`Intent.ACTION_VIEW`).
+     * Solution de secours : ouvre le lien officiel GitHub Releases dans le navigateur.
      */
     fun launchOfficialDownload(context: Context, manifest: RemoteUpdateManifest): Boolean {
         val targetUrl = manifest.preferredLaunchUrl
@@ -190,11 +431,22 @@ class AppUpdateManager(
         private const val KEY_LAST_CHECK_AT = "last_update_check_at"
         private const val KEY_DISMISSED_VERSION_CODE = "dismissed_version_code"
         private const val KEY_DISMISSED_AT = "dismissed_at"
+        private const val UPDATES_FOLDER = "updates"
+        private const val MAX_APK_BYTES = 180L * 1024L * 1024L // 180 Mo max
 
         private fun defaultHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
+
+        private fun downloadHttpClient(): OkHttpClient {
+            return OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .build()

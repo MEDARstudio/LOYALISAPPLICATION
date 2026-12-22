@@ -33,9 +33,10 @@ jobs:
 
     steps:
       - name: Récupérer le code source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: main
+          fetch-depth: 0
 
       - name: Vérifier les secrets de signature obligatoires
         env:
@@ -48,36 +49,136 @@ jobs:
             exit 1
           fi
 
-      - name: Lire les métadonnées depuis app/build.gradle.kts
+      - name: Calculer automatiquement la prochaine version valide (zéro conflit)
         id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          APP_ID=$(grep -E '^\s*applicationId\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VC=$(grep -E '^\s*versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
-          VN=$(grep -E '^\s*versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          MIN_SDK=$(grep -E '^\s*minSdk\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
 
-          if [ -z "$APP_ID" ] || [ -z "$VC" ] || [ -z "$VN" ]; then
-            echo "::error::Impossible de lire applicationId, versionCode ou versionName dans app/build.gradle.kts"
-            exit 1
-          fi
+          gradle_path = "app/build.gradle.kts"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              gradle_txt = f.read()
 
-          TAG="v${VN}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "::error::Le tag $TAG existe déjà. Incrémentez versionCode et versionName dans app/build.gradle.kts avant de publier."
-            exit 1
-          fi
+          m_app = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_txt)
+          m_vc = re.search(r'\bversionCode\s*=\s*(\d+)', gradle_txt)
+          m_vn = re.search(r'\bversionName\s*=\s*"([^"]+)"', gradle_txt)
+          m_min = re.search(r'\bminSdk\s*=\s*(\d+)', gradle_txt)
 
-          PREV_VC=$(python3 -c 'import json; d=json.load(open("update.json")); print(int(d.get("latestVersionCode", 0)))' 2>/dev/null || echo "0")
-          if [ "$VC" -le "$PREV_VC" ]; then
-            echo "::error::versionCode ($VC) doit être strictement supérieur à la dernière version publiée ($PREV_VC) pour préserver les données utilisateurs."
-            exit 1
-          fi
+          if not (m_app and m_vc and m_vn):
+              print("::error::Impossible de lire applicationId, versionCode ou versionName dans app/build.gradle.kts")
+              sys.exit(1)
 
-          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
-          echo "code=$VC" >> "$GITHUB_OUTPUT"
-          echo "name=$VN" >> "$GITHUB_OUTPUT"
-          echo "min_sdk=${MIN_SDK:-24}" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          app_id = m_app.group(1)
+          gradle_vc = int(m_vc.group(1))
+          gradle_vn = m_vn.group(1).strip()
+          min_sdk = int(m_min.group(1)) if m_min else 24
+
+          # Collecter le versionCode maximal déjà publié (update.json + tags + Releases GitHub)
+          max_published_vc = 0
+          max_published_vn = gradle_vn
+          try:
+              with open("update.json", "r", encoding="utf-8") as f:
+                  u = json.load(f)
+              max_published_vc = max(max_published_vc, int(u.get("latestVersionCode", 0)))
+              if u.get("latestVersionName"):
+                  max_published_vn = str(u["latestVersionName"]).strip()
+              for h in u.get("history", []):
+                  max_published_vc = max(max_published_vc, int(h.get("versionCode", 0)))
+          except Exception:
+              pass
+
+          # Récupérer tous les tags git locaux/distants
+          tags = set()
+          try:
+              out = subprocess.check_output(["git", "tag", "-l"], text=True)
+              tags = {line.strip() for line in out.splitlines() if line.strip()}
+          except Exception:
+              pass
+
+          # Récupérer aussi les Releases GitHub existantes (même si update.json a été écrasé)
+          try:
+              rel_out = subprocess.check_output(
+                  ["gh", "release", "list", "--limit", "100", "--json", "tagName,name"],
+                  text=True,
+              )
+              for rel in json.loads(rel_out):
+                  t = str(rel.get("tagName", "")).strip()
+                  if t:
+                      tags.add(t)
+                  name = str(rel.get("name", ""))
+                  mb = re.search(r'\bbuild\s+(\d+)\b', name, re.IGNORECASE)
+                  if mb:
+                      max_published_vc = max(max_published_vc, int(mb.group(1)))
+          except Exception:
+              pass
+
+          # Extraire la version semver la plus élevée parmi les tags vX.Y(.Z)
+          def parse_ver(v):
+              nums = [int(x) for x in re.findall(r'\d+', v)]
+              while len(nums) < 2:
+                  nums.append(0)
+              return tuple(nums[:3]) if len(nums) >= 3 else tuple(nums[:2])
+
+          def bump_patch(v):
+              parts = re.findall(r'\d+', v)
+              if not parts:
+                  return "1.1"
+              if len(parts) == 1:
+                  return f"{parts[0]}.1"
+              parts[-1] = str(int(parts[-1]) + 1)
+              return ".".join(parts)
+
+          best_ver_tuple = parse_ver(gradle_vn)
+          best_ver_str = gradle_vn
+          for t in tags:
+              if re.match(r'^v\d+(\.\d+)+$', t):
+                  tv = t[1:]
+                  tup = parse_ver(tv)
+                  if tup > best_ver_tuple:
+                      best_ver_tuple = tup
+                      best_ver_str = tv
+
+          new_vc = gradle_vc
+          new_vn = gradle_vn
+          tag = f"v{new_vn}"
+
+          bumped = False
+          if new_vc <= max_published_vc:
+              new_vc = max_published_vc + 1
+              bumped = True
+
+          if tag in tags or bumped:
+              candidate = best_ver_str if tag in tags else new_vn
+              # Si la version actuelle est déjà prise ou si on a incrémenté le build, on incrémente jusqu'à un tag libre
+              if f"v{candidate}" in tags or candidate == max_published_vn:
+                  candidate = bump_patch(best_ver_str)
+              while f"v{candidate}" in tags:
+                  candidate = bump_patch(candidate)
+              if candidate != new_vn:
+                  new_vn = candidate
+                  tag = f"v{new_vn}"
+                  bumped = True
+
+          if new_vc != gradle_vc or new_vn != gradle_vn:
+              updated = re.sub(r'(\bversionCode\s*=\s*)\d+', rf'\g<1>{new_vc}', gradle_txt, count=1)
+              updated = re.sub(r'(\bversionName\s*=\s*)"[^"]+"', rf'\g<1>"{new_vn}"', updated, count=1)
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.write(updated)
+              print(f"Version auto-incrémentée : v{gradle_vn} (b{gradle_vc}) -> v{new_vn} (b{new_vc})")
+          else:
+              print(f"Version prête : v{new_vn} (b{new_vc})")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_f:
+              out_f.write(f"app_id={app_id}\n")
+              out_f.write(f"code={new_vc}\n")
+              out_f.write(f"name={new_vn}\n")
+              out_f.write(f"min_sdk={min_sdk}\n")
+              out_f.write(f"tag={tag}\n")
+              out_f.write(f"bumped={'true' if bumped else 'false'}\n")
+          PY
 
       - name: Configurer Java 21
         uses: actions/setup-java@v5
@@ -150,7 +251,7 @@ jobs:
             --notes "$BODY" \
             --target main
 
-      - name: Mettre à jour update.json et publier l'historique
+      - name: Mettre à jour update.json, app/build.gradle.kts et publier l'historique
         env:
           APP_ID: ${{ steps.meta.outputs.app_id }}
           VC: ${{ steps.meta.outputs.code }}
@@ -168,8 +269,11 @@ jobs:
           python3 - <<'PY'
           import json, os
 
-          with open("update.json", "r", encoding="utf-8") as f:
-              data = json.load(f)
+          try:
+              with open("update.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              data = {}
 
           repo = os.environ["REPO"]
           tag = os.environ["TAG"]
@@ -184,7 +288,7 @@ jobs:
               "downloadUrl": download_url,
               "releasePageUrl": release_page_url,
               "sha256": os.environ["SHA256"],
-              "message": os.environ["MSG"]
+              "message": os.environ["MSG"].strip()
           }
 
           history = [h for h in data.get("history", []) if h.get("versionCode") != entry["versionCode"]]
@@ -214,6 +318,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add update.json
-          git commit -m "chore(release): publish update.json for v${VN} (build ${VC})"
+          git add update.json app/build.gradle.kts
+          git commit -m "chore(release): publish v${VN} (build ${VC}) and update.json" || echo "Aucun changement à commiter."
+          git pull --rebase origin main || true
           git push origin main

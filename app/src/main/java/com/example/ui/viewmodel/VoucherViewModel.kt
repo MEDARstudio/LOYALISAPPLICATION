@@ -17,6 +17,8 @@ import com.example.data.remote.RemoteUpdateManifest
 import com.example.data.remote.ServerHistoryEntry
 import com.example.data.remote.SessionManager
 import com.example.data.remote.UpdateCheckResult
+import com.example.data.remote.UpdateDownloadState
+import com.example.data.remote.UpdateNotificationHelper
 import com.example.data.remote.UserSession
 import com.example.data.repository.FullSyncSummary
 import com.example.data.repository.SyncOutcome
@@ -100,6 +102,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     // Système de mise à jour à distance (GitHub Releases + update.json)
     val availableUpdate = MutableStateFlow<RemoteUpdateManifest?>(null)
+    val showUpdateDialog = MutableStateFlow(false)
+    val pendingOpenUpdateFromNotification = MutableStateFlow(false)
+    val pendingAutoStartUpdate = MutableStateFlow(false)
+    val updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val isCheckingUpdate = MutableStateFlow(false)
     val updateStatusMessage = MutableStateFlow<String?>(null)
     val configuredUpdateUrl = MutableStateFlow(updateManager.getConfiguredUpdateUrl())
@@ -272,6 +278,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.initializeDefaults()
             repository.cleanupExpiredParcelPhotos(getApplication())
+            updateManager.cleanupOldUpdateFiles()
             lastDepartureCity.value = repository.getLastDepartureCity()
 
             // Restaurer session locale si valide, puis vérifier auprès du serveur et synchroniser
@@ -294,13 +301,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 if (status == NetworkStatus.ONLINE && previousStatus == NetworkStatus.OFFLINE) {
                     if (_currentSession.value != null) {
                         syncGoogleSheetsNow(silent = true)
+                        checkForAppUpdate(manual = false)
                     }
                 }
                 previousStatus = status
             }
         }
 
-        // Actualisation périodique automatique toutes les 45 secondes quand connecté
+        // Actualisation périodique automatique toutes les 45 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
         viewModelScope.launch {
             while (isActive) {
                 delay(45_000L)
@@ -310,6 +318,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     pendingConflict.value == null
                 ) {
                     syncGoogleSheetsNow(silent = true)
+                    checkForAppUpdate(manual = false)
                 }
             }
         }
@@ -1603,7 +1612,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     // MISES À JOUR À DISTANCE (GitHub Releases + update.json)
     // =========================================================================
 
-    fun checkForAppUpdate(manual: Boolean = false) {
+    fun checkForAppUpdate(manual: Boolean = false, openDialogOnHit: Boolean = false) {
         if (isCheckingUpdate.value) return
         if (!manual && !networkObserver.isCurrentlyConnected()) return
         if (!manual && !updateManager.shouldRunPeriodicCheck()) return
@@ -1615,22 +1624,53 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             }
             when (val result = updateManager.checkForUpdate(manual = manual)) {
                 is UpdateCheckResult.UpdateAvailable -> {
-                    availableUpdate.value = result.manifest
-                    updateStatusMessage.value = "Nouvelle version disponible : v${result.manifest.latestVersionName} (build ${result.manifest.latestVersionCode})."
+                    val manifest = result.manifest
+                    val wasAlreadyPresent = availableUpdate.value?.latestVersionCode == manifest.latestVersionCode
+                    availableUpdate.value = manifest
+                    updateStatusMessage.value = "Nouvelle version disponible : v${manifest.latestVersionName} (build ${manifest.latestVersionCode})."
+
+                    // Déclenche la notification système Android (une seule fois par version publiée)
+                    UpdateNotificationHelper.postUpdateAvailableNotification(
+                        context = getApplication(),
+                        manifest = manifest,
+                        forceNotify = false
+                    )
+
+                    val openFromNotif = pendingOpenUpdateFromNotification.value
+                    val autoStart = pendingAutoStartUpdate.value
+                    pendingOpenUpdateFromNotification.value = false
+                    pendingAutoStartUpdate.value = false
+                    if (manual || openDialogOnHit || openFromNotif || autoStart || (!wasAlreadyPresent && updateManager.shouldDisplayPrompt(manifest))) {
+                        showUpdateDialog.value = true
+                    }
+                    if (autoStart) {
+                        startAppUpdateDownload(getApplication())
+                    }
                 }
                 is UpdateCheckResult.UpToDate -> {
                     availableUpdate.value = null
+                    showUpdateDialog.value = false
+                    pendingOpenUpdateFromNotification.value = false
+                    pendingAutoStartUpdate.value = false
+                    updateDownloadState.value = UpdateDownloadState.Idle
+                    UpdateNotificationHelper.cancelUpdateNotification(getApplication())
                     updateStatusMessage.value = "Votre application est à jour (v${result.currentVersionName})."
                     if (manual) showToast("Application à jour (v${result.currentVersionName}).")
                 }
                 is UpdateCheckResult.Disabled -> {
                     availableUpdate.value = null
+                    showUpdateDialog.value = false
+                    pendingOpenUpdateFromNotification.value = false
+                    pendingAutoStartUpdate.value = false
+                    updateDownloadState.value = UpdateDownloadState.Idle
+                    UpdateNotificationHelper.cancelUpdateNotification(getApplication())
                     if (manual) {
                         updateStatusMessage.value = "Les mises à jour sont actuellement désactivées par l'administrateur."
                     }
                 }
                 is UpdateCheckResult.NotConfigured -> {
                     availableUpdate.value = null
+                    showUpdateDialog.value = false
                     if (manual) {
                         updateStatusMessage.value = "URL de mise à jour GitHub non configurée."
                     }
@@ -1644,22 +1684,114 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun openUpdateDialogOrCheck() {
+        val manifest = availableUpdate.value
+        if (manifest != null) {
+            showUpdateDialog.value = true
+        } else {
+            checkForAppUpdate(manual = true, openDialogOnHit = true)
+        }
+    }
+
+    fun handleNotificationOpenUpdate(autoStartDownload: Boolean = false) {
+        val manifest = availableUpdate.value
+        if (manifest != null) {
+            showUpdateDialog.value = true
+            if (autoStartDownload) {
+                startAppUpdateDownload(getApplication())
+            }
+        } else {
+            pendingOpenUpdateFromNotification.value = true
+            pendingAutoStartUpdate.value = autoStartDownload
+            checkForAppUpdate(manual = true, openDialogOnHit = true)
+        }
+    }
+
     fun dismissUpdatePrompt() {
+        val currentDl = updateDownloadState.value
+        if (currentDl is UpdateDownloadState.Downloading || currentDl is UpdateDownloadState.Verifying) {
+            return
+        }
         val manifest = availableUpdate.value
         if (manifest != null && !manifest.forceUpdate) {
             updateManager.dismissVersionPrompt(manifest.latestVersionCode)
-            availableUpdate.value = null
+            showUpdateDialog.value = false
         }
     }
 
     fun startAppUpdateDownload(context: android.content.Context) {
         val manifest = availableUpdate.value ?: return
+        val currentDl = updateDownloadState.value
+        if (currentDl is UpdateDownloadState.Downloading || currentDl is UpdateDownloadState.Verifying) {
+            showUpdateDialog.value = true
+            return
+        }
+        showUpdateDialog.value = true
+
+        // Si le fichier APK vérifié est déjà prêt, lancer directement l'installateur
+        if (currentDl is UpdateDownloadState.ReadyToInstall && currentDl.apkFile.exists()) {
+            proceedToInstallApk(context, currentDl.apkFile, currentDl.versionCode)
+            return
+        }
+        if (currentDl is UpdateDownloadState.AwaitingInstallPermission && currentDl.apkFile.exists()) {
+            proceedToInstallApk(context, currentDl.apkFile, currentDl.versionCode)
+            return
+        }
+
+        updateDownloadState.value = UpdateDownloadState.Downloading(0, 0L, -1L)
+        viewModelScope.launch {
+            val result = updateManager.downloadAndVerifyApk(manifest) { progressState ->
+                updateDownloadState.value = progressState
+            }
+            result.fold(
+                onSuccess = { apkFile ->
+                    proceedToInstallApk(context, apkFile, manifest.latestVersionCode)
+                },
+                onFailure = { err ->
+                    updateDownloadState.value = UpdateDownloadState.Error(
+                        err.message ?: "Impossible de télécharger la mise à jour."
+                    )
+                }
+            )
+        }
+    }
+
+    private fun proceedToInstallApk(context: android.content.Context, apkFile: java.io.File, versionCode: Int) {
+        if (!updateManager.canRequestPackageInstalls()) {
+            updateDownloadState.value = UpdateDownloadState.AwaitingInstallPermission(apkFile, versionCode)
+            updateManager.openInstallPermissionSettings(context)
+            return
+        }
+        updateDownloadState.value = UpdateDownloadState.ReadyToInstall(apkFile, versionCode)
+        val launched = updateManager.launchApkInstaller(context, apkFile)
+        if (!launched) {
+            updateDownloadState.value = UpdateDownloadState.Error(
+                "Impossible de lancer l'installateur Android. Essayez le téléchargement via le navigateur."
+            )
+        }
+    }
+
+    /** Dès que l'utilisateur revient des réglages après avoir autorisé la source, lance l'installateur automatiquement. */
+    fun onResumeCheckPendingInstallPermission(context: android.content.Context) {
+        val state = updateDownloadState.value
+        if (state is UpdateDownloadState.AwaitingInstallPermission && updateManager.canRequestPackageInstalls()) {
+            if (state.apkFile.exists()) {
+                proceedToInstallApk(context, state.apkFile, state.versionCode)
+            } else {
+                updateDownloadState.value = UpdateDownloadState.Idle
+            }
+        }
+    }
+
+    fun openInstallPermissionSettings(context: android.content.Context) {
+        updateManager.openInstallPermissionSettings(context)
+    }
+
+    fun openUpdateInBrowserFallback(context: android.content.Context) {
+        val manifest = availableUpdate.value ?: return
         val launched = updateManager.launchOfficialDownload(context, manifest)
         if (!launched) {
             showToast("Impossible d'ouvrir le lien officiel de mise à jour.")
-        } else if (!manifest.forceUpdate) {
-            updateManager.dismissVersionPrompt(manifest.latestVersionCode)
-            availableUpdate.value = null
         }
     }
 

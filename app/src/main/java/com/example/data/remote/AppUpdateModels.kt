@@ -16,8 +16,8 @@ import java.net.URI
 object AppUpdateConfig {
     const val DEFAULT_UPDATE_JSON_URL: String =
         "https://raw.githubusercontent.com/MEDARstudio/LOYALISAPPLICATION/main/update.json"
-    const val AUTO_CHECK_INTERVAL_MS: Long = 12L * 60L * 60L * 1000L // 12 heures
-    const val DISMISS_SNOOZE_MS: Long = 24L * 60L * 60L * 1000L // 24 heures
+    const val AUTO_CHECK_INTERVAL_MS: Long = 5L * 60L * 1000L // 5 minutes
+    const val DISMISS_SNOOZE_MS: Long = 6L * 60L * 60L * 1000L // 6 heures
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024 // 256 Ko
     const val MAX_MESSAGE_LENGTH: Int = 800
 }
