@@ -1,0 +1,81 @@
+name: Generate Signing Key (Private Repo Only - One-Time)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Vérifier que le dépôt est privé (sécurité obligatoire)
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "::error::Par sécurité, ce workflow refuse de s'exécuter sur un dépôt PUBLIC. Passez temporairement votre dépôt en Private (Settings > Change visibility), relancez ce workflow, puis récupérez votre ZIP privé."
+            exit 1
+          fi
+
+      - name: Configurer Java 17 (keytool inclus automatiquement)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Générer my-upload-key.jks et préparer les 3 secrets
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/loyalis-key-bundle"
+          OUT_DIR="$RUNNER_TEMP/loyalis-key-bundle"
+
+          PASSWORD=$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-16)
+          keytool -genkeypair -noprompt \
+            -keystore "$OUT_DIR/my-upload-key.jks" \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "$PASSWORD" \
+            -keypass "$PASSWORD" \
+            -dname "CN=Loyalis Trans,OU=Logistique,O=Loyalis Trans,L=Casablanca,ST=Casablanca-Settat,C=MA" >/dev/null 2>&1
+
+          base64 -w 0 "$OUT_DIR/my-upload-key.jks" > "$OUT_DIR/1_RELEASE_KEYSTORE_BASE64.txt"
+          printf "%s" "$PASSWORD" > "$OUT_DIR/2_STORE_PASSWORD.txt"
+          printf "%s" "$PASSWORD" > "$OUT_DIR/3_KEY_PASSWORD.txt"
+
+          cat > "$OUT_DIR/LISEZ_MOI.txt" << 'EOF'
+          CONSERVEZ CE FICHIER ZIP EN LIEU SÛR (clé USB / disque privé).
+          NE LE PARTAGEZ JAMAIS ET NE L'ENVOYEZ JAMAIS SUR GITHUB.
+
+          Dans GitHub > Settings > Secrets and variables > Actions > New repository secret :
+
+          1) Name   : RELEASE_KEYSTORE_BASE64
+             Secret : tout le contenu du fichier 1_RELEASE_KEYSTORE_BASE64.txt
+
+          2) Name   : STORE_PASSWORD
+             Secret : le contenu du fichier 2_STORE_PASSWORD.txt
+
+          3) Name   : KEY_PASSWORD
+             Secret : le contenu du fichier 3_KEY_PASSWORD.txt
+
+          Une fois les 3 secrets enregistrés, supprimez cet artefact dans l'onglet Actions.
+          EOF
+
+          echo "### Clé générée avec succès (aucun mot de passe affiché ici)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Téléchargez l'artefact privé ci-dessous (valable 1 jour), copiez les 3 fichiers dans vos GitHub Secrets, sauvegardez \`my-upload-key.jks\` sur votre ordinateur/clé USB, puis supprimez l'artefact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Téléverser le pack privé (expire dans 1 jour)
+        uses: actions/upload-artifact@v4
+        with:
+          name: loyalis-signing-key-PRIVATE
+          path: ${{ runner.temp }}/loyalis-key-bundle/
+          retention-days: 1
+
+      - name: Nettoyer le runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/loyalis-key-bundle"
