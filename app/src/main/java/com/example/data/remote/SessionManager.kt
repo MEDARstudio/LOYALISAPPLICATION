@@ -13,10 +13,20 @@ data class UserSession(
     val role: String,
     val agencyCity: String,
     val canDelete: Boolean,
-    val canValidate: Boolean
+    val canValidate: Boolean,
+    val pinVersion: Int = 1
 ) {
+    val normalizedRole: String
+        get() = normalizeRole(role)
+
     val isAdmin: Boolean
-        get() = role.equals("ADMIN", ignoreCase = true)
+        get() = normalizedRole == ROLE_ADMIN
+
+    val isSuperUser: Boolean
+        get() = normalizedRole == ROLE_SUPER_USER
+
+    val isRegularUser: Boolean
+        get() = normalizedRole == ROLE_USER
 
     val isExpired: Boolean
         get() = expiresAt > 0L && System.currentTimeMillis() >= expiresAt
@@ -26,12 +36,27 @@ data class UserSession(
         name = name.ifBlank { username },
         username = username,
         password = "", // Jamais stocké localement
-        role = if (isAdmin) "ADMIN" else "USER",
-        agencyCity = agencyCity.ifBlank { "Casablanca" },
-        canDelete = canDelete || isAdmin,
+        role = normalizedRole,
+        agencyCity = agencyCity.ifBlank { "Agence" },
+        canDelete = isAdmin,
         canValidate = canValidate || isAdmin,
         isActive = true
     )
+
+    companion object {
+        const val ROLE_ADMIN = "ADMIN"
+        const val ROLE_SUPER_USER = "SUPER_USER"
+        const val ROLE_USER = "USER"
+
+        fun normalizeRole(raw: String?): String {
+            val clean = raw.orEmpty().trim().uppercase().replace(" ", "_").replace("-", "_")
+            return when (clean) {
+                ROLE_ADMIN -> ROLE_ADMIN
+                ROLE_SUPER_USER, "SUPERUSER" -> ROLE_SUPER_USER
+                else -> ROLE_USER
+            }
+        }
+    }
 }
 
 class SessionManager(context: Context) {
@@ -46,10 +71,11 @@ class SessionManager(context: Context) {
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USERNAME, session.username)
             .putString(KEY_NAME, session.name)
-            .putString(KEY_ROLE, session.role)
+            .putString(KEY_ROLE, session.normalizedRole)
             .putString(KEY_AGENCY_CITY, session.agencyCity)
-            .putBoolean(KEY_CAN_DELETE, session.canDelete)
+            .putBoolean(KEY_CAN_DELETE, session.isAdmin)
             .putBoolean(KEY_CAN_VALIDATE, session.canValidate)
+            .putInt(KEY_PIN_VERSION, session.pinVersion.coerceAtLeast(1))
             .apply()
     }
 
@@ -59,16 +85,18 @@ class SessionManager(context: Context) {
         val username = prefs.getString(KEY_USERNAME, null) ?: return null
         if (token.isBlank() || userId.isBlank()) return null
 
+        val role = UserSession.normalizeRole(prefs.getString(KEY_ROLE, UserSession.ROLE_USER))
         return UserSession(
             token = token,
             expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L),
             userId = userId,
             username = username,
             name = prefs.getString(KEY_NAME, username) ?: username,
-            role = prefs.getString(KEY_ROLE, "USER") ?: "USER",
-            agencyCity = prefs.getString(KEY_AGENCY_CITY, "Casablanca") ?: "Casablanca",
-            canDelete = prefs.getBoolean(KEY_CAN_DELETE, false),
-            canValidate = prefs.getBoolean(KEY_CAN_VALIDATE, true)
+            role = role,
+            agencyCity = prefs.getString(KEY_AGENCY_CITY, "") ?: "",
+            canDelete = role == UserSession.ROLE_ADMIN,
+            canValidate = prefs.getBoolean(KEY_CAN_VALIDATE, true),
+            pinVersion = prefs.getInt(KEY_PIN_VERSION, 1).coerceAtLeast(1)
         )
     }
 
@@ -83,6 +111,7 @@ class SessionManager(context: Context) {
             .remove(KEY_AGENCY_CITY)
             .remove(KEY_CAN_DELETE)
             .remove(KEY_CAN_VALIDATE)
+            .remove(KEY_PIN_VERSION)
             .apply()
     }
 
@@ -180,6 +209,7 @@ class SessionManager(context: Context) {
         private const val KEY_AGENCY_CITY = "session_agency_city"
         private const val KEY_CAN_DELETE = "session_can_delete"
         private const val KEY_CAN_VALIDATE = "session_can_validate"
+        private const val KEY_PIN_VERSION = "session_pin_version"
         private const val KEY_LAST_USERNAME = "last_username"
         private const val KEY_LAST_USER_NAME = "last_user_name"
         private const val KEY_LAST_AGENCY_CITY = "last_agency_city"

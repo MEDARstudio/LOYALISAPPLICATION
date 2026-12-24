@@ -14,6 +14,7 @@ import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.data.remote.ApiResponse
 import com.example.data.remote.GoogleSheetsApiClient
+import com.example.data.remote.PublicAccount
 import com.example.data.remote.ServerHistoryEntry
 import com.example.data.remote.SessionManager
 import com.example.data.remote.UserSession
@@ -76,41 +77,16 @@ class VoucherRepository(
         .build()
 
     suspend fun initializeDefaults() = withContext(Dispatchers.IO) {
-        // Initialize Default Admin (010904 / 010904)
-        val admin = agentProfileDao.getProfileByUsername("010904")
-        if (admin == null) {
-            val defaultAdmin = AgentProfile(
-                id = "admin-master-010904",
-                name = "Administrateur",
-                username = "010904",
-                password = "010904",
-                role = "ADMIN",
-                agencyCity = "Agadir",
-                canDelete = true,
-                canValidate = true,
-                isActive = true
-            )
-            val agentCasa = AgentProfile(
-                id = "agent-omar-casa",
-                name = "Omar",
-                username = "omar.casa",
-                password = "password",
-                role = "AGENT",
-                agencyCity = "Casablanca",
-                canDelete = false,
-                canValidate = true,
-                isActive = true
-            )
-            agentProfileDao.insertAll(listOf(defaultAdmin, agentCasa))
-        }
+        // Aucun compte par défaut : tous les comptes sont créés manuellement depuis l'application
+        // puis validés (rôle + statut ACTIF) par l'administrateur sur Google Sheets.
 
         // Initialize AgencyConfig if missing
         if (agencyConfigDao.getConfigSnapshot() == null) {
             agencyConfigDao.saveConfig(
                 AgencyConfig(
-                    agencyName = "LOYALIS Trans CASABLANCA",
+                    agencyName = "LOYALIS Trans",
                     agentName = "",
-                    activeUsername = "010904",
+                    activeUsername = "",
                     agencyCity = "Casablanca",
                     agencyPhone = "+212 781-612019",
                     managerEmail = "mmlprod.infos@gmail.com",
@@ -302,7 +278,9 @@ class VoucherRepository(
             if (voucher.casePhotosJson.isNotBlank() && voucher.casePhotosJson != "[]") {
                 val paths = PhotoStorageHelper.parseParcelPhotoPaths(voucher.casePhotosJson)
                 val kept = paths.filter { path ->
-                    if (deletedPaths.contains(path)) {
+                    if (PhotoStorageHelper.isRemoteUrl(path)) {
+                        true // Ne jamais supprimer les URLs Google Drive distantes
+                    } else if (deletedPaths.contains(path)) {
                         false
                     } else {
                         val f = File(path)
@@ -409,6 +387,27 @@ class VoucherRepository(
         return sameDate && samePrice && sameSender && sameRecipient && sameSenderPhone
     }
 
+    private fun mergePhotoFields(local: Voucher, server: Voucher): Pair<String?, String> {
+        val srvBon = server.bonReelPhotoUri?.trim()
+        val locBon = local.bonReelPhotoUri?.trim()
+        val mergedBon = when {
+            PhotoStorageHelper.isRemoteUrl(srvBon) -> srvBon
+            !locBon.isNullOrBlank() && PhotoStorageHelper.photoExistsOrRemote(locBon) -> locBon
+            else -> srvBon?.takeIf { it.isNotBlank() } ?: locBon?.takeIf { it.isNotBlank() }
+        }
+        val srvCase = PhotoStorageHelper.parseParcelPhotoPaths(server.casePhotosJson)
+            .filter { PhotoStorageHelper.isRemoteUrl(it) }
+        val locPending = PhotoStorageHelper.parseParcelPhotoPaths(local.casePhotosJson)
+            .filter { !PhotoStorageHelper.isRemoteUrl(it) && File(it).exists() }
+        val locRemote = PhotoStorageHelper.parseParcelPhotoPaths(local.casePhotosJson)
+            .filter { PhotoStorageHelper.isRemoteUrl(it) }
+        val mergedCase = PhotoStorageHelper.mergePhotoPaths(
+            first = if (srvCase.isNotEmpty()) srvCase else locRemote,
+            second = locPending
+        )
+        return mergedBon to mergedCase
+    }
+
     private fun mergeSyncedVoucherKeepingLocalExtras(target: Voucher, serverVoucher: Voucher): Voucher {
         val mergedHistory = if (
             target.parseHistory().any {
@@ -419,10 +418,11 @@ class VoucherRepository(
         } else {
             serverVoucher.historyJson
         }
+        val (mergedBon, mergedCase) = mergePhotoFields(target, serverVoucher)
         return serverVoucher.copy(
             id = target.id,
-            bonReelPhotoUri = target.bonReelPhotoUri,
-            casePhotosJson = target.casePhotosJson,
+            bonReelPhotoUri = mergedBon,
+            casePhotosJson = mergedCase,
             historyJson = mergedHistory,
             syncStatus = Voucher.SYNC_STATUS_SYNCED,
             pendingRequestId = "",
@@ -1074,22 +1074,10 @@ class VoucherRepository(
             )
         )
 
-        val profile = agentProfileDao.getProfileByUsername("010904")
-        if (profile != null) {
-            agentProfileDao.insertProfile(profile.copy(name = cleanName, agencyCity = cleanCity))
-        } else {
+        val activeSession = sessionManager?.getSession()
+        if (activeSession != null) {
             agentProfileDao.insertProfile(
-                AgentProfile(
-                    id = "admin-user-profile",
-                    name = cleanName,
-                    username = "010904",
-                    password = "password",
-                    role = "ADMIN",
-                    agencyCity = cleanCity,
-                    canDelete = true,
-                    canValidate = true,
-                    isActive = true
-                )
+                activeSession.copy(name = cleanName, agencyCity = cleanCity).toAgentProfile()
             )
         }
 
@@ -1149,15 +1137,38 @@ class VoucherRepository(
         return apiClient.ping(url.trim())
     }
 
-    suspend fun loginSimpleUserWithGoogleSheets(
-        name: String,
+    suspend fun fetchPublicAccounts(customUrl: String? = null): ApiResponse<List<PublicAccount>> = withContext(Dispatchers.IO) {
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val effectiveUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: cfg.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+        if (effectiveUrl != cfg.googleSheetsUrl) {
+            agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = effectiveUrl))
+        }
+        apiClient.listAccounts(effectiveUrl)
+    }
+
+    suspend fun registerAccountWithGoogleSheets(
+        fullName: String,
         agencyCity: String,
+        pin: String,
+        customUrl: String? = null
+    ): ApiResponse<PublicAccount> = withContext(Dispatchers.IO) {
+        val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        val effectiveUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: cfg.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
+        if (effectiveUrl != cfg.googleSheetsUrl) {
+            agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = effectiveUrl))
+        }
+        val cleanCity = SavedCity.toTitleCase(agencyCity.trim())
+        ensureCitySaved(cleanCity)
+        apiClient.registerAccount(effectiveUrl, fullName.trim(), cleanCity, pin.trim())
+    }
+
+    suspend fun loginAccountWithPin(
+        userId: String,
+        pin: String,
         customUrl: String? = null
     ): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
-        val cleanName = name.trim()
-        val cleanCity = SavedCity.toTitleCase(agencyCity.trim())
-        sessionManager?.saveLastUserProfile(cleanName, cleanCity)
-
         val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
         val effectiveUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
             ?: cfg.googleSheetsUrl.trim().ifBlank { AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL }
@@ -1165,35 +1176,50 @@ class VoucherRepository(
             agencyConfigDao.saveConfig(cfg.copy(googleSheetsUrl = effectiveUrl))
         }
 
-        val response = apiClient.loginSimpleUser(effectiveUrl, cleanName, cleanCity)
+        val response = apiClient.loginByAccount(effectiveUrl, userId.trim(), pin.trim())
         if (response is ApiResponse.Success) {
-            val session = response.data
-            sessionManager?.saveSession(session)
-            sessionManager?.saveUserAccountBackup(session)
-            ensureCitySaved(session.agencyCity)
-
-            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
-            agencyConfigDao.saveConfig(
-                latestCfg.copy(
-                    agentName = session.name,
-                    activeUsername = session.username,
-                    agencyCity = session.agencyCity.ifBlank { latestCfg.agencyCity },
-                    isOnboardingCompleted = true
-                )
-            )
-            agentProfileDao.insertProfile(session.toAgentProfile())
-
-            val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
-            unassignedLocals.forEach { localVoucher ->
-                voucherDao.updateVoucher(
-                    localVoucher.copy(
-                        userId = session.userId,
-                        updatedByUserId = session.userId
-                    )
-                )
-            }
+            persistAuthenticatedSession(response.data)
         }
         response
+    }
+
+    private suspend fun persistAuthenticatedSession(session: UserSession) {
+        sessionManager?.saveSession(session)
+        sessionManager?.saveLastUsername(session.username)
+        sessionManager?.saveLastUserProfile(session.name, session.agencyCity)
+        if (session.agencyCity.isNotBlank()) ensureCitySaved(session.agencyCity)
+
+        val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+        agencyConfigDao.saveConfig(
+            latestCfg.copy(
+                agentName = session.name,
+                activeUsername = session.username,
+                agencyCity = session.agencyCity.ifBlank { latestCfg.agencyCity },
+                isOnboardingCompleted = true
+            )
+        )
+        agentProfileDao.insertProfile(session.toAgentProfile())
+
+        val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
+        unassignedLocals.forEach { localVoucher ->
+            voucherDao.updateVoucher(
+                localVoucher.copy(
+                    userId = session.userId,
+                    updatedByUserId = session.userId
+                )
+            )
+        }
+    }
+
+    suspend fun loginSimpleUserWithGoogleSheets(
+        name: String,
+        agencyCity: String,
+        customUrl: String? = null
+    ): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
+        ApiResponse.Error(
+            code = "REGISTRATION_REQUIRED",
+            message = "Sélectionnez votre compte et saisissez votre code PIN, ou créez un nouveau compte."
+        )
     }
 
     suspend fun loginWithGoogleSheets(
@@ -1210,38 +1236,9 @@ class VoucherRepository(
 
         val response = apiClient.login(effectiveUrl, username, pin)
         if (response is ApiResponse.Success) {
-            val session = if (response.data.isAdmin) {
-                response.data.copy(agencyCity = "Agadir")
-            } else {
-                response.data
-            }
-            sessionManager?.saveSession(session)
-            sessionManager?.saveLastUsername(session.username)
-
-            // Met à jour la configuration locale sans jamais stocker le PIN
-            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
-            agencyConfigDao.saveConfig(
-                latestCfg.copy(
-                    agentName = session.name,
-                    activeUsername = session.username,
-                    agencyCity = session.agencyCity.ifBlank { latestCfg.agencyCity },
-                    isOnboardingCompleted = true
-                )
-            )
-            agentProfileDao.insertProfile(session.toAgentProfile())
-
-            // Associe les éventuels bons locaux créés hors-ligne sans userId à l'utilisateur connecté
-            val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
-            unassignedLocals.forEach { localVoucher ->
-                voucherDao.updateVoucher(
-                    localVoucher.copy(
-                        userId = session.userId,
-                        updatedByUserId = session.userId
-                    )
-                )
-            }
+            persistAuthenticatedSession(response.data)
             return@withContext ApiResponse.Success(
-                data = session,
+                data = response.data,
                 message = response.message,
                 duplicatePrevented = response.duplicatePrevented
             )
@@ -1250,42 +1247,10 @@ class VoucherRepository(
     }
 
     suspend fun switchBackToSavedUserAccount(): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
-        val backup = sessionManager?.getSavedUserAccountBackup()
-        val savedName = getLastUserName().ifBlank { backup?.name.orEmpty() }.trim()
-        val savedCity = getLastAgencyCity().ifBlank { backup?.agencyCity.orEmpty() }.trim()
-
-        if (savedName.isBlank()) {
-            return@withContext ApiResponse.Error("NO_SAVED_USER", "Aucun compte utilisateur enregistré sur cet appareil.")
-        }
-
-        val targetCity = savedCity.ifBlank { "Casablanca" }
-        val onlineRes = loginSimpleUserWithGoogleSheets(savedName, targetCity)
-        if (onlineRes is ApiResponse.Success) {
-            return@withContext onlineRes
-        }
-        if (onlineRes is ApiResponse.Error && onlineRes.isAccountSuspended) {
-            sessionManager?.clearUserAccountBackup()
-            return@withContext onlineRes
-        }
-
-        // Hors ligne : restaurer la session sauvegardée localement si encore valide
-        if (onlineRes is ApiResponse.Error && onlineRes.isNetworkError && backup != null && !backup.isExpired) {
-            val restored = backup.copy(name = savedName, agencyCity = targetCity)
-            sessionManager?.saveSession(restored)
-            val latestCfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
-            agencyConfigDao.saveConfig(
-                latestCfg.copy(
-                    agentName = restored.name,
-                    activeUsername = restored.username,
-                    agencyCity = restored.agencyCity,
-                    isOnboardingCompleted = true
-                )
-            )
-            agentProfileDao.insertProfile(restored.toAgentProfile())
-            return@withContext ApiResponse.Success(restored)
-        }
-
-        onlineRes
+        ApiResponse.Error(
+            code = "REAUTH_REQUIRED",
+            message = "Reconnectez-vous en sélectionnant votre compte et votre code PIN."
+        )
     }
 
     suspend fun verifySessionWithServer(): ApiResponse<UserSession> = withContext(Dispatchers.IO) {
@@ -1297,20 +1262,81 @@ class VoucherRepository(
         }
         val res = apiClient.whoAmI(url, session.token)
         if (res is ApiResponse.Success) {
-            val normalized = if (res.data.isAdmin) res.data.copy(agencyCity = "Agadir") else res.data
+            val normalized = res.data
             sessionManager.saveSession(normalized)
-            if (!normalized.isAdmin) {
-                sessionManager.saveUserAccountBackup(normalized)
-            }
             agentProfileDao.insertProfile(normalized.toAgentProfile())
             return@withContext ApiResponse.Success(normalized, res.message, res.duplicatePrevented)
         } else if (res is ApiResponse.Error && res.isUnauthorized) {
             sessionManager.clearSession()
-            if (res.isAccountSuspended) {
-                sessionManager.clearUserAccountBackup()
-            }
+            sessionManager.clearUserAccountBackup()
         }
         res
+    }
+
+    suspend fun uploadPendingPhotosForVoucher(voucher: Voucher): Voucher = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession() ?: return@withContext voucher
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) return@withContext voucher
+
+        var updated = voucher
+        var changed = false
+
+        // 1. Photo du bon réel manuscrit
+        val currentBon = updated.bonReelPhotoUri?.trim()
+        if (!currentBon.isNullOrBlank() && !PhotoStorageHelper.isRemoteUrl(currentBon)) {
+            val encoded = PhotoStorageHelper.encodeFileToCompressedBase64(currentBon)
+            if (!encoded.isNullOrBlank()) {
+                val res = apiClient.uploadPhoto(
+                    webAppUrl = url,
+                    token = session.token,
+                    trackingNumber = updated.trackingNumber,
+                    photoType = "BON_REEL",
+                    fileName = File(currentBon).name,
+                    base64Data = encoded
+                )
+                if (res is ApiResponse.Success && res.data.photoUrl.isNotBlank()) {
+                    updated = updated.copy(bonReelPhotoUri = res.data.photoUrl)
+                    changed = true
+                }
+            }
+        }
+
+        // 2. Photos des colis
+        val currentParcelPaths = PhotoStorageHelper.parseParcelPhotoPaths(updated.casePhotosJson)
+        val newParcelPaths = mutableListOf<String>()
+        var parcelChanged = false
+        for (path in currentParcelPaths) {
+            if (PhotoStorageHelper.isRemoteUrl(path)) {
+                newParcelPaths.add(path)
+                continue
+            }
+            val encoded = PhotoStorageHelper.encodeFileToCompressedBase64(path)
+            if (!encoded.isNullOrBlank()) {
+                val res = apiClient.uploadPhoto(
+                    webAppUrl = url,
+                    token = session.token,
+                    trackingNumber = updated.trackingNumber,
+                    photoType = "COLIS",
+                    fileName = File(path).name,
+                    base64Data = encoded
+                )
+                if (res is ApiResponse.Success && res.data.photoUrl.isNotBlank()) {
+                    newParcelPaths.add(res.data.photoUrl)
+                    parcelChanged = true
+                } else {
+                    newParcelPaths.add(path) // Garder pour réessayer à la prochaine sync
+                }
+            }
+        }
+        if (parcelChanged) {
+            updated = updated.copy(casePhotosJson = JSONArray(newParcelPaths.distinct()).toString())
+            changed = true
+        }
+
+        if (changed) {
+            voucherDao.updateVoucher(updated)
+        }
+        updated
     }
 
     suspend fun createAndSyncVoucher(voucher: Voucher): SyncOutcome = withContext(Dispatchers.IO) {
@@ -1348,22 +1374,24 @@ class VoucherRepository(
 
         when (val apiRes = apiClient.createVoucher(url, session.token, reqId, localVoucher)) {
             is ApiResponse.Success -> {
+                val (mergedBon, mergedCase) = mergePhotoFields(localVoucher, apiRes.data)
                 val confirmed = apiRes.data.copy(
                     id = localVoucher.id,
-                    bonReelPhotoUri = localVoucher.bonReelPhotoUri,
-                    casePhotosJson = localVoucher.casePhotosJson,
+                    bonReelPhotoUri = mergedBon,
+                    casePhotosJson = mergedCase,
                     historyJson = localVoucher.historyJson,
                     syncStatus = Voucher.SYNC_STATUS_SYNCED,
                     pendingRequestId = "",
                     syncError = ""
                 )
                 voucherDao.insertVoucher(confirmed)
+                val withUploadedPhotos = uploadPendingPhotosForVoucher(confirmed)
                 val msg = if (apiRes.duplicatePrevented) {
-                    "Bon ${confirmed.trackingNumber} déjà présent sur Google Sheets (doublon évité)."
+                    "Bon ${withUploadedPhotos.trackingNumber} déjà présent sur Google Sheets (doublon évité)."
                 } else {
-                    "Bon ${confirmed.trackingNumber} enregistré et confirmé sur Google Sheets !"
+                    "Bon ${withUploadedPhotos.trackingNumber} enregistré et confirmé sur Google Sheets !"
                 }
-                SyncOutcome.Confirmed(msg, confirmed)
+                SyncOutcome.Confirmed(msg, withUploadedPhotos)
             }
             is ApiResponse.Error -> {
                 if (apiRes.isNetworkError || apiRes.code == "MISSING_URL") {
@@ -1611,10 +1639,11 @@ class VoucherRepository(
     }
 
     suspend fun resolveConflictKeepServer(localVoucher: Voucher, serverVoucher: Voucher): Voucher = withContext(Dispatchers.IO) {
+        val (mergedBon, mergedCase) = mergePhotoFields(localVoucher, serverVoucher)
         val merged = serverVoucher.copy(
             id = localVoucher.id,
-            bonReelPhotoUri = localVoucher.bonReelPhotoUri,
-            casePhotosJson = localVoucher.casePhotosJson,
+            bonReelPhotoUri = mergedBon,
+            casePhotosJson = mergedCase,
             syncStatus = Voucher.SYNC_STATUS_SYNCED,
             pendingRequestId = "",
             syncError = ""
@@ -1875,13 +1904,9 @@ class VoucherRepository(
                 is ApiResponse.Success -> {
                     val serverVouchers = pullRes.data.vouchers
                     val refreshedUser = pullRes.data.user?.let { srvUser ->
-                        val normalized = if (srvUser.isAdmin) srvUser.copy(agencyCity = "Agadir") else srvUser
-                        sessionManager.saveSession(normalized)
-                        if (!normalized.isAdmin) {
-                            sessionManager.saveUserAccountBackup(normalized)
-                        }
-                        agentProfileDao.insertProfile(normalized.toAgentProfile())
-                        normalized
+                        sessionManager.saveSession(srvUser)
+                        agentProfileDao.insertProfile(srvUser.toAgentProfile())
+                        srvUser
                     }
                     val localAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
                     val localGrouped = localAll.groupBy { normalizeTrackingKey(it.trackingNumber) }
@@ -1929,6 +1954,14 @@ class VoucherRepository(
                         val key = normalizeTrackingKey(local.trackingNumber)
                         if (local.syncStatus == Voucher.SYNC_STATUS_SYNCED && !serverTrackings.contains(key)) {
                             voucherDao.deleteVoucherById(local.id)
+                        } else if (local.syncStatus == Voucher.SYNC_STATUS_SYNCED && serverTrackings.contains(key)) {
+                            val hasLocalPendingBon = !local.bonReelPhotoUri.isNullOrBlank() &&
+                                !PhotoStorageHelper.isRemoteUrl(local.bonReelPhotoUri)
+                            val hasLocalPendingParcel = PhotoStorageHelper.parseParcelPhotoPaths(local.casePhotosJson)
+                                .any { !PhotoStorageHelper.isRemoteUrl(it) && File(it).exists() }
+                            if (hasLocalPendingBon || hasLocalPendingParcel) {
+                                uploadPendingPhotosForVoucher(local)
+                            }
                         }
                     }
 

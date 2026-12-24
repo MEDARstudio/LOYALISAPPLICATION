@@ -5,9 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -129,7 +130,8 @@ fun OfficialReceiptModal(
     onDismiss: () -> Unit,
     onEditVoucher: ((Voucher) -> Unit)? = null,
     onUpdatePhotos: ((bonReelPhotoUri: String?, casePhotosJson: String) -> Unit)? = null,
-    onSavePickupCin: ((pickupCin: String, markDelivered: Boolean) -> Unit)? = null
+    onSavePickupCin: ((pickupCin: String, markDelivered: Boolean) -> Unit)? = null,
+    canSeeAmounts: Boolean = true
 ) {
     val context = LocalContext.current
     val items = voucher.parseItems()
@@ -142,19 +144,19 @@ fun OfficialReceiptModal(
     var fullScreenPhotoPath by remember { mutableStateOf<String?>(null) }
 
     // Bitmaps générés paresseusement selon le besoin
-    val ticketBitmap: Bitmap? = remember(currentTab, voucher) {
+    val ticketBitmap: Bitmap? = remember(currentTab, voucher, canSeeAmounts) {
         if (currentTab == VoucherReceiptTab.TICKET) {
-            VoucherShareHelper.generateReceiptTicketBitmap(context, voucher, config)
+            VoucherShareHelper.generateReceiptTicketBitmap(context, voucher, config, canSeeAmounts)
         } else null
     }
-    val standardBitmap: Bitmap? = remember(currentTab, voucher) {
+    val standardBitmap: Bitmap? = remember(currentTab, voucher, canSeeAmounts) {
         if (currentTab == VoucherReceiptTab.STANDARD) {
-            VoucherShareHelper.generateStandardBonBitmap(context, voucher, config)
+            VoucherShareHelper.generateStandardBonBitmap(context, voucher, config, canSeeAmounts)
         } else null
     }
-    val a4Bitmap: Bitmap? = remember(currentTab, voucher) {
+    val a4Bitmap: Bitmap? = remember(currentTab, voucher, canSeeAmounts) {
         if (currentTab == VoucherReceiptTab.A4) {
-            VoucherShareHelper.generateA4DocumentBitmap(context, voucher, config)
+            VoucherShareHelper.generateA4DocumentBitmap(context, voucher, config, canSeeAmounts)
         } else null
     }
 
@@ -294,7 +296,8 @@ fun OfficialReceiptModal(
                                 },
                                 onUpdatePhotos = onUpdatePhotos,
                                 onPreviewPhoto = { path -> fullScreenPhotoPath = path },
-                                onOpenPickupCin = if (onSavePickupCin != null) ({ showPickupCinDialog = true }) else null
+                                onOpenPickupCin = if (onSavePickupCin != null) ({ showPickupCinDialog = true }) else null,
+                                canSeeAmounts = canSeeAmounts
                             )
                         }
 
@@ -526,8 +529,12 @@ fun OfficialReceiptModal(
         val parcelPhotoCount = remember(voucher.casePhotosJson) {
             val nowMs = System.currentTimeMillis()
             PhotoStorageHelper.parseParcelPhotoPaths(voucher.casePhotosJson).count { path ->
-                val f = File(path)
-                f.exists() && !PhotoStorageHelper.isParcelPhotoExpired(f, nowMs)
+                if (PhotoStorageHelper.isRemoteUrl(path)) {
+                    true
+                } else {
+                    val f = File(path)
+                    f.exists() && !PhotoStorageHelper.isParcelPhotoExpired(f, nowMs)
+                }
             }
         }
         AlertDialog(
@@ -727,7 +734,7 @@ fun OfficialReceiptModal(
     // Aperçu plein écran d'une photo jointe
     if (fullScreenPhotoPath != null) {
         val path = fullScreenPhotoPath!!
-        val fullBitmap = remember(path) { decodeSampledBitmap(path, 1600) }
+        val model: Any = if (PhotoStorageHelper.isRemoteUrl(path)) path else File(path)
         Dialog(
             onDismissRequest = { fullScreenPhotoPath = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -738,22 +745,17 @@ fun OfficialReceiptModal(
                     .background(Color.Black.copy(alpha = 0.94f))
                     .clickable { fullScreenPhotoPath = null }
             ) {
-                if (fullBitmap != null) {
-                    Image(
-                        bitmap = fullBitmap.asImageBitmap(),
-                        contentDescription = "Aperçu photo du bon",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                } else {
-                    Text(
-                        text = "Impossible de charger l'image sur cet appareil.",
-                        color = TextSecondary,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(model)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "Aperçu photo du bon",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentScale = ContentScale.Fit
+                )
                 IconButton(
                     onClick = { fullScreenPhotoPath = null },
                     modifier = Modifier
@@ -795,7 +797,8 @@ private fun NativeAppVoucherView(
     onPhoneClick: (label: String, phone: String) -> Unit,
     onUpdatePhotos: ((bonReelPhotoUri: String?, casePhotosJson: String) -> Unit)?,
     onPreviewPhoto: (String) -> Unit,
-    onOpenPickupCin: (() -> Unit)?
+    onOpenPickupCin: (() -> Unit)?,
+    canSeeAmounts: Boolean = true
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1057,10 +1060,10 @@ private fun NativeAppVoucherView(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = Formatters.formatCurrency(voucher.totalPrice, voucher.currency),
+                            text = if (canSeeAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "—",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
+                            color = if (canSeeAmounts) TextPrimary else TextSecondary,
                             textAlign = TextAlign.End,
                             modifier = Modifier.weight(0.7f)
                         )
@@ -1098,10 +1101,10 @@ private fun NativeAppVoucherView(
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Text(
-                                text = Formatters.formatCurrency(itm.price, voucher.currency),
+                                text = if (canSeeAmounts) Formatters.formatCurrency(itm.price, voucher.currency) else "—",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
+                                color = if (canSeeAmounts) TextPrimary else TextSecondary,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.weight(0.7f)
                             )
@@ -1121,43 +1124,54 @@ private fun NativeAppVoucherView(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Total Facturé TTC :", fontSize = 12.sp, color = TextSecondary)
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(Formatters.formatEuro(voucher.totalPriceEur), fontSize = 14.sp, fontWeight = FontWeight.Black, color = TextPrimary)
+                if (canSeeAmounts) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Total Facturé TTC :", fontSize = 12.sp, color = TextSecondary)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(Formatters.formatEuro(voucher.totalPriceEur), fontSize = 14.sp, fontWeight = FontWeight.Black, color = TextPrimary)
+                        }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Avance versée :", fontSize = 11.sp, color = TextSecondary)
-                    Text(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), fontSize = 12.sp, color = TextPrimary)
-                }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Avance versée :", fontSize = 11.sp, color = TextSecondary)
+                        Text(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), fontSize = 12.sp, color = TextPrimary)
+                    }
 
-                Spacer(modifier = Modifier.height(6.dp))
-                HorizontalDivider(color = ObsidianElevated, thickness = 1.dp)
-                Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider(color = ObsidianElevated, thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("RESTE À PAYER :", fontSize = 12.sp, fontWeight = FontWeight.Black, color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess)
-                    Text(
-                        text = if (voucher.remainingAmountEur > 0) Formatters.formatEuro(voucher.remainingAmountEur) else "Soldé (0 €)",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Black,
-                        color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("RESTE À PAYER :", fontSize = 12.sp, fontWeight = FontWeight.Black, color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess)
+                        Text(
+                            text = if (voucher.remainingAmountEur > 0) Formatters.formatEuro(voucher.remainingAmountEur) else "Soldé (0 €)",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Montant :", fontSize = 12.sp, color = TextSecondary)
+                        Text("Confidentiel", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -1569,7 +1583,10 @@ private fun LocalPhotoThumbnail(
     onPreview: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
-    val bmp = remember(path) { decodeSampledBitmap(path, 320) }
+    val context = LocalContext.current
+    val model: Any = remember(path) {
+        if (PhotoStorageHelper.isRemoteUrl(path)) path else File(path)
+    }
     Box(
         modifier = Modifier
             .size(78.dp)
@@ -1578,23 +1595,15 @@ private fun LocalPhotoThumbnail(
             .border(1.dp, ObsidianElevated, RoundedCornerShape(10.dp))
             .clickable { onPreview() }
     ) {
-        if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                Icons.Default.PhotoLibrary,
-                contentDescription = contentDescription,
-                tint = TextSecondary,
-                modifier = Modifier
-                    .size(24.dp)
-                    .align(Alignment.Center)
-            )
-        }
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(model)
+                .crossfade(true)
+                .build(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
         if (onDelete != null) {
             Box(
                 modifier = Modifier
@@ -1614,23 +1623,6 @@ private fun LocalPhotoThumbnail(
                 )
             }
         }
-    }
-}
-
-private fun decodeSampledBitmap(path: String, maxDimension: Int): Bitmap? {
-    return try {
-        val file = File(path)
-        if (!file.exists()) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxDimension || bounds.outHeight / sampleSize > maxDimension) {
-            sampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        BitmapFactory.decodeFile(path, opts)
-    } catch (_: Exception) {
-        null
     }
 }
 

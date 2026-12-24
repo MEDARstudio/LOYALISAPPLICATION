@@ -113,26 +113,21 @@ fun ObsidianTopBar(
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
     val context = LocalContext.current
 
+    val isAdmin = currentSession?.isAdmin == true
     var showProfileDialog by remember { mutableStateOf(false) }
-    var showAdminSwitchDialog by remember { mutableStateOf(false) }
     var showTrackingDialog by remember { mutableStateOf(false) }
     var inputPrefix by remember(config) { mutableStateOf(config.trackingPrefix) }
     var inputSeq by remember(config) { mutableStateOf(config.lastSequenceNumber.toString()) }
     var editName by remember(currentAgent) { mutableStateOf(currentAgent.name) }
     var editAgencyCity by remember(config, currentSession) {
         mutableStateOf(
-            if (currentSession?.isAdmin == true) "Agadir"
-            else currentSession?.agencyCity?.ifBlank { config.agencyCity } ?: config.agencyCity
+            currentSession?.agencyCity?.ifBlank { config.agencyCity } ?: config.agencyCity
         )
     }
     var editSheetsUrl by remember(config.googleSheetsUrl) { mutableStateOf(config.googleSheetsUrl) }
-    var switchAdminUsername by remember(savedLastUsername) { mutableStateOf(savedLastUsername.ifBlank { "admin" }) }
-    var switchAdminPin by remember { mutableStateOf("") }
-    var switchAdminPinVisible by remember { mutableStateOf(false) }
 
-    val isAdmin = currentSession?.isAdmin == true
-    val roleLabel = if (isAdmin) "ADMIN" else "USER"
-    val roleColor = if (isAdmin) SafetyOrange else EmeraldSuccess
+    val profileAccentColor = if (isAdmin) SafetyOrange else ObsidianSurface
+    val profileIconTint = if (isAdmin) SafetyOrange else TextPrimary
 
     Surface(
         modifier = modifier
@@ -150,11 +145,7 @@ fun ObsidianTopBar(
                 isExtraCompact -> 10.dp
                 else -> 12.dp
             }
-            val topRightLabel = if (isAdmin) {
-                "Administrateur"
-            } else {
-                currentAgent.name.ifBlank { "Profil" }
-            }
+            val topRightLabel = currentAgent.name.ifBlank { if (isAdmin) "Administrateur" else "Profil" }
 
             val syncTextColor = when {
                 isSheetsSyncing -> SafetyOrange
@@ -272,7 +263,7 @@ fun ObsidianTopBar(
                             onClick = { showProfileDialog = true },
                             shape = RoundedCornerShape(12.dp),
                             color = ObsidianSurface,
-                            border = BorderStroke(1.2.dp, roleColor.copy(alpha = 0.6f)),
+                            border = BorderStroke(1.2.dp, if (isAdmin) profileAccentColor.copy(alpha = 0.6f) else TextSecondary.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .widthIn(min = 48.dp, max = if (isWide) 200.dp else if (isExtraCompact) 118.dp else 148.dp)
                                 .heightIn(min = if (isWide) 46.dp else 42.dp)
@@ -290,7 +281,7 @@ fun ObsidianTopBar(
                                     Icon(
                                         imageVector = Icons.Default.AccountCircle,
                                         contentDescription = "Mon Profil",
-                                        tint = roleColor,
+                                        tint = profileIconTint,
                                         modifier = Modifier.size(if (isWide) 24.dp else 20.dp)
                                     )
                                     Box(
@@ -488,15 +479,28 @@ fun ObsidianTopBar(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Shield, contentDescription = null, tint = roleColor, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "Rôle : $roleLabel",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = roleColor
-                                    )
+                                if (isAdmin) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Shield, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Rôle : ADMIN",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = SafetyOrange
+                                        )
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Person, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = currentAgent.name.ifBlank { "Compte" },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimary
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "ID: ${currentSession?.userId ?: "-"}",
@@ -506,16 +510,17 @@ fun ObsidianTopBar(
                                 )
                             }
                             Text(
-                                text = "Identifiant : ${currentSession?.username ?: currentAgent.username}",
+                                text = "Agence : ${currentSession?.agencyCity?.ifBlank { config.agencyCity } ?: config.agencyCity}",
                                 fontSize = 11.5.sp,
                                 color = TextPrimary
                             )
-                            Text(
-                                text = if (isAdmin) "Accès complet : tous les bons et historique." else "Accès agent : uniquement vos propres bons.",
-                                fontSize = 10.5.sp,
-                                color = TextSecondary
-                            )
-                            if (!isAdmin) {
+                            if (isAdmin) {
+                                Text(
+                                    text = "Accès complet : gestion des bons, statistiques et configuration.",
+                                    fontSize = 10.5.sp,
+                                    color = TextSecondary
+                                )
+                            } else {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -523,7 +528,7 @@ fun ObsidianTopBar(
                                 ) {
                                     Icon(Icons.Default.Check, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(13.dp))
                                     Text(
-                                        text = "Compte enregistré sur ce téléphone",
+                                        text = "Session vérifiée sur cet appareil",
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = EmeraldSuccess
@@ -542,10 +547,9 @@ fun ObsidianTopBar(
                     )
 
                     OutlinedTextField(
-                        value = if (isAdmin) "Agadir" else editAgencyCity,
-                        onValueChange = { if (!isAdmin) editAgencyCity = it },
-                        label = { Text(if (isAdmin) "Ville Administrateur (fixe)" else "Ville de votre agence") },
-                        enabled = !isAdmin,
+                        value = editAgencyCity,
+                        onValueChange = { editAgencyCity = it },
+                        label = { Text("Ville de votre agence") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -613,56 +617,6 @@ fun ObsidianTopBar(
 
                     HorizontalDivider(color = ObsidianSurface)
 
-                    if (isAdmin && savedUserName.isNotBlank()) {
-                        Button(
-                            onClick = {
-                                showProfileDialog = false
-                                viewModel.switchBackToSavedUser()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("switch_to_saved_user_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Revenir à : $savedUserName${if (savedAgencyCity.isNotBlank()) " ($savedAgencyCity)" else ""}",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else if (!isAdmin) {
-                        OutlinedButton(
-                            onClick = {
-                                showProfileDialog = false
-                                viewModel.authError.value = null
-                                switchAdminPin = ""
-                                showAdminSwitchDialog = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("switch_to_admin_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, SafetyOrange.copy(alpha = 0.7f))
-                        ) {
-                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Passer en Administrateur",
-                                color = SafetyOrange,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
                     OutlinedButton(
                         onClick = {
                             showProfileDialog = false
@@ -677,7 +631,7 @@ fun ObsidianTopBar(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = RoseDanger, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Se Déconnecter", color = RoseDanger, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("Se Déconnecter / Changer de compte", color = RoseDanger, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             },
@@ -686,7 +640,7 @@ fun ObsidianTopBar(
                     onClick = {
                         viewModel.saveUserProfile(
                             name = editName,
-                            agencyCity = if (isAdmin) "Agadir" else editAgencyCity,
+                            agencyCity = editAgencyCity,
                             cities = allCities.map { it.name }
                         )
                         if (isAdmin && editSheetsUrl.trim() != config.googleSheetsUrl) {
@@ -785,131 +739,6 @@ fun ObsidianTopBar(
             dismissButton = {
                 OutlinedButton(onClick = { showTrackingDialog = false }) {
                     Text("Annuler")
-                }
-            }
-        )
-    }
-
-    // Dialog Basculer vers le Mode Administrateur sans perdre le profil utilisateur enregistré
-    if (showAdminSwitchDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!authLoading) {
-                    showAdminSwitchDialog = false
-                    viewModel.authError.value = null
-                }
-            },
-            containerColor = ObsidianCard,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = SafetyOrange)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Passer en Administrateur",
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                        fontSize = 17.sp
-                    )
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (savedUserName.isNotBlank()) {
-                        Surface(
-                            color = EmeraldSuccess.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Votre compte ($savedUserName) reste enregistré sur ce téléphone : vous pourrez y revenir en un clic.",
-                                fontSize = 11.sp,
-                                color = EmeraldSuccess,
-                                modifier = Modifier.padding(9.dp)
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = switchAdminUsername,
-                        onValueChange = {
-                            switchAdminUsername = it
-                            viewModel.authError.value = null
-                        },
-                        label = { Text("Identifiant Administrateur") },
-                        placeholder = { Text("admin") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("switch_admin_username_input")
-                    )
-
-                    OutlinedTextField(
-                        value = switchAdminPin,
-                        onValueChange = { input ->
-                            switchAdminPin = input.filter { it.isDigit() }.take(6)
-                            viewModel.authError.value = null
-                        },
-                        label = { Text("Code Administrateur (6 chiffres)") },
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = SafetyOrange) },
-                        trailingIcon = {
-                            IconButton(onClick = { switchAdminPinVisible = !switchAdminPinVisible }) {
-                                Icon(
-                                    imageVector = if (switchAdminPinVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (switchAdminPinVisible) "Masquer le code" else "Afficher le code",
-                                    tint = TextSecondary
-                                )
-                            }
-                        },
-                        visualTransformation = if (switchAdminPinVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("switch_admin_pin_input")
-                    )
-
-                    if (!authError.isNullOrBlank()) {
-                        Text(
-                            text = authError ?: "",
-                            color = RoseDanger,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.switchToAdmin(switchAdminUsername, switchAdminPin) {
-                            showAdminSwitchDialog = false
-                            switchAdminPin = ""
-                        }
-                    },
-                    enabled = !authLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("switch_admin_confirm_button")
-                ) {
-                    if (authLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                    } else {
-                        Text("Connexion Admin", fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = {
-                        showAdminSwitchDialog = false
-                        viewModel.authError.value = null
-                    },
-                    enabled = !authLoading,
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Text("Annuler", color = TextSecondary)
                 }
             }
         )

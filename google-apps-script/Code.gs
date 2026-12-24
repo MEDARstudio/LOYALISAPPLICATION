@@ -3,10 +3,10 @@
  * LOYALIS TRANS — API Google Apps Script pour Google Sheets
  * ============================================================================
  * Onglets gérés automatiquement :
- *   1. BONS         (36 colonnes — base maître de synchronisation)
- *   2. BONS_MAROC   (36 colonnes — bons créés au Maroc, 100% EUR)
- *   3. BONS_FRANCE  (36 colonnes — bons créés en France, 100% EUR)
- *   4. UTILISATEURS (11 colonnes — identifiants lisibles ADMIN-01 / USR-001)
+ *   1. BONS         (38 colonnes — base maître de synchronisation + photos Drive)
+ *   2. BONS_MAROC   (38 colonnes — bons créés au Maroc, 100% EUR)
+ *   3. BONS_FRANCE  (38 colonnes — bons créés en France, 100% EUR)
+ *   4. UTILISATEURS (13 colonnes — rôles ADMIN/SUPER_USER/USER + PIN Version)
  *   5. HISTORIQUE   (11 colonnes)
  *   6. PARAMETRES   (Tableau de bord & paramètres généraux, 100% formules en direct)
  *
@@ -14,7 +14,9 @@
  *   - Aucune clé secrète ni ID privé dans l'application mobile.
  *   - Les secrets (SPREADSHEET_ID, PIN_PEPPER, TOKEN_SECRET) vivent uniquement
  *     dans PropertiesService.getScriptProperties().
- *   - Rôles ADMIN et USER/AGENT vérifiés côté serveur à chaque requête.
+ *   - Rôles ADMIN, SUPER_USER et USER vérifiés côté serveur à chaque requête.
+ *   - Modification du code PIN sur Google Sheets -> incrémente PIN Version et
+ *     déconnecte automatiquement la session active sur l'application.
  * ============================================================================
  */
 
@@ -24,8 +26,9 @@ var SHEET_BONS_FRANCE = 'BONS_FRANCE';
 var SHEET_USERS = 'UTILISATEURS';
 var SHEET_HISTORY = 'HISTORIQUE';
 var SHEET_PARAMETRES = 'PARAMETRES';
+var DRIVE_PHOTOS_FOLDER_NAME = 'Loyalis_Photos';
 
-var TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours (garde le profil utilisateur connecté)
+var TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours (révoqué immédiatement si PIN/rôle/statut modifié)
 
 var BONS_HEADERS = [
   'N° Suivi',
@@ -63,7 +66,9 @@ var BONS_HEADERS = [
   'Créé Le',
   'Modifié Le',
   'Modifié Par (User ID)',
-  'Version'
+  'Version',
+  'Photo Bon Réel',
+  'Photos Colis'
 ];
 
 var USERS_HEADERS = [
@@ -77,7 +82,9 @@ var USERS_HEADERS = [
   'Peut Valider',
   'Statut',
   'Créé Le',
-  'Dernière Connexion'
+  'Dernière Connexion',
+  'PIN Version',
+  'Nouveau PIN (optionnel)'
 ];
 
 var HISTORY_HEADERS = [
@@ -257,6 +264,35 @@ function migrateBonsSheetSchema_(ss) {
       fillRange.setValues(existingDevises);
     }
     changed.push('added_devise_col_' + devColPos);
+  }
+
+  // 3b. Ajouter les colonnes Photo Bon Réel et Photos Colis si absentes
+  lastCol = sheet.getLastColumn();
+  headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var hasPhotoBonReel = false;
+  var hasPhotosColis = false;
+  for (var pc = 0; pc < headers.length; pc++) {
+    var pNorm = normalizeForMatch_(headers[pc]);
+    if (pNorm.indexOf('photo bon') !== -1) hasPhotoBonReel = true;
+    if (pNorm.indexOf('photos colis') !== -1 || pNorm === 'photo colis') hasPhotosColis = true;
+  }
+  if (!hasPhotoBonReel) {
+    ensureSheetDimensions_(sheet, 2, lastCol + 1);
+    sheet.getRange(1, lastCol + 1).setValue('Photo Bon Réel');
+    lastCol = lastCol + 1;
+    if (sheet.getMaxRows() > 1) {
+      sheet.getRange(2, lastCol, sheet.getMaxRows() - 1, 1).setNumberFormat('@');
+    }
+    changed.push('added_photo_bon_reel_col_' + lastCol);
+  }
+  if (!hasPhotosColis) {
+    ensureSheetDimensions_(sheet, 2, lastCol + 1);
+    sheet.getRange(1, lastCol + 1).setValue('Photos Colis');
+    lastCol = lastCol + 1;
+    if (sheet.getMaxRows() > 1) {
+      sheet.getRange(2, lastCol, sheet.getMaxRows() - 1, 1).setNumberFormat('@');
+    }
+    changed.push('added_photos_colis_col_' + lastCol);
   }
 
   // 4. Mettre à jour TOUS les anciens titres de colonnes "(DH)" / sans unité vers "(€)"
@@ -448,6 +484,8 @@ function applySheetColorFormatting_(ss) {
   setColWidthSafe_(bonsSheet, layout.retrievalCode, 100);
   setColWidthSafe_(bonsSheet, layout.pickupCin, 122);
   setColWidthSafe_(bonsSheet, layout.detailArticles, 260);
+  setColWidthSafe_(bonsSheet, layout.bonReelPhotoUri, 180);
+  setColWidthSafe_(bonsSheet, layout.casePhotosJson, 220);
 
   // 3. Coloration en lot de toutes les lignes existantes (préserve les lignes rouges supprimées)
   var styledRows = 0;
@@ -528,7 +566,8 @@ function consolidateAndStyleUsersSheet_(ss) {
   var mergedFrom = [];
   var duplicateTabsFound = [];
 
-  // 1. S'assurer que la colonne 9 s'appelle clairement "Statut"
+  // 1. Garantir les 13 colonnes (incluant PIN Version et Nouveau PIN)
+  ensureSheetDimensions_(usersSheet, 101, USERS_HEADERS.length);
   usersSheet.getRange(1, 1, 1, USERS_HEADERS.length).setValues([USERS_HEADERS]);
 
   // Indexer les comptes déjà présents dans UTILISATEURS
@@ -590,26 +629,27 @@ function consolidateAndStyleUsersSheet_(ss) {
         continue;
       }
 
-      var rawRole = (iRole < lRow.length ? String(lRow[iRole] || 'USER') : 'USER').trim().toUpperCase();
-      var cleanRole = rawRole === 'ADMIN' ? 'ADMIN' : 'USER';
-      var isAct = parseUserActive_(iStat < lRow.length ? lRow[iStat] : 'ACTIF');
-      var canDel = cleanRole === 'ADMIN' ? true : toBool_(iDel < lRow.length ? lRow[iDel] : false);
+      var cleanRole = normalizeUserRole_(iRole < lRow.length ? lRow[iRole] : 'USER');
+      var cleanStatus = parseUserStatus_(iStat < lRow.length ? lRow[iStat] : 'EN_ATTENTE');
+      var canDel = cleanRole === 'ADMIN' ? true : false;
       var rawCanVal = iVal < lRow.length ? lRow[iVal] : '';
       var canVal = cleanRole === 'ADMIN' ? true : (rawCanVal === '' || rawCanVal === undefined ? true : toBool_(rawCanVal));
-      var lCity = (iCity < lRow.length ? String(lRow[iCity] || '') : '').trim() || (cleanRole === 'ADMIN' ? 'Agadir' : 'Casablanca');
+      var lCity = (iCity < lRow.length ? String(lRow[iCity] || '') : '').trim() || 'Agence';
 
       usersSheet.appendRow([
         lId || generateNextCleanUserId_(usersSheet, cleanRole),
         lUser || ('user.' + slugify_(lName) + '.' + slugify_(lCity)),
         lName || lUser || 'Utilisateur',
-        iPin < lRow.length ? String(lRow[iPin] || 'USER_PROFILE_NO_PIN') : 'USER_PROFILE_NO_PIN',
+        iPin < lRow.length ? String(lRow[iPin] || '') : '',
         cleanRole,
         lCity,
         canDel ? 'OUI' : 'NON',
         canVal ? 'OUI' : 'NON',
-        isAct ? 'ACTIF' : 'SUSPENDU',
+        cleanStatus,
         (iCreated < lRow.length && lRow[iCreated]) ? lRow[iCreated] : formatIsoNow_(),
-        (iLast < lRow.length && lRow[iLast]) ? lRow[iLast] : ''
+        (iLast < lRow.length && lRow[iLast]) ? lRow[iLast] : '',
+        1,
+        ''
       ]);
       if (lId) existingIds[lId.toLowerCase()] = true;
       if (lUser) existingUsernames[lUser.toLowerCase()] = true;
@@ -628,7 +668,7 @@ function consolidateAndStyleUsersSheet_(ss) {
     }
   }
 
-  // 3. Normaliser proprement les colonnes Rôle, Peut Supprimer, Peut Valider, Statut
+  // 3. Normaliser proprement les colonnes Rôle, Peut Supprimer, Peut Valider, Statut, PIN Version
   var lastRow = usersSheet.getLastRow();
   if (lastRow >= 2) {
     var numRows = lastRow - 1;
@@ -637,18 +677,23 @@ function consolidateAndStyleUsersSheet_(ss) {
     for (var i = 0; i < numRows; i++) {
       var r = rows[i];
       if (!String(r[0] || '').trim() && !String(r[1] || '').trim() && !String(r[2] || '').trim()) continue;
-      var roleVal = String(r[4] || 'USER').trim().toUpperCase();
-      r[4] = roleVal === 'ADMIN' ? 'ADMIN' : 'USER';
-      r[6] = r[4] === 'ADMIN' ? 'OUI' : (toBool_(r[6]) ? 'OUI' : 'NON');
+      r[4] = normalizeUserRole_(r[4]);
+      r[6] = r[4] === 'ADMIN' ? 'OUI' : 'NON';
       r[7] = r[4] === 'ADMIN' ? 'OUI' : ((r[7] === '' || r[7] === undefined || toBool_(r[7])) ? 'OUI' : 'NON');
-      r[8] = parseUserActive_(r[8]) ? 'ACTIF' : 'SUSPENDU';
+      r[8] = parseUserStatus_(r[8]);
+      var pv = Number(r[11]);
+      r[11] = (!isFinite(pv) || pv < 1) ? 1 : Math.floor(pv);
+      if (r[12] === undefined || r[12] === null) r[12] = '';
     }
     range.setValues(rows).setVerticalAlignment('middle');
+    // Assurer le format texte sur Nouveau PIN (pour préserver les zéros initiaux)
+    usersSheet.getRange(2, 13, Math.max(usersSheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+    usersSheet.getRange(2, 4, Math.max(usersSheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
   }
 
   // 4. En-tête stylisé et largeurs propres
   styleSimpleHeaderSheet_(ss, SHEET_USERS, USERS_HEADERS, '#1E3A8A');
-  var widths = [130, 175, 150, 140, 88, 128, 118, 112, 112, 148, 148];
+  var widths = [120, 175, 150, 145, 118, 128, 118, 112, 122, 148, 148, 96, 158];
   for (var w = 0; w < widths.length; w++) {
     try {
       usersSheet.setColumnWidth(w + 1, widths[w]);
@@ -656,21 +701,27 @@ function consolidateAndStyleUsersSheet_(ss) {
   }
 
   // 5. Menus déroulants clairs pour tout gérer en un clic dans UTILISATEURS
-  ensureSheetDimensions_(usersSheet, 101, USERS_HEADERS.length);
   var maxRows = Math.max(usersSheet.getMaxRows() - 1, 1);
-  var roleRule = SpreadsheetApp.newDataValidation().requireValueInList(['ADMIN', 'USER'], true).setAllowInvalid(false).build();
+  var roleRule = SpreadsheetApp.newDataValidation().requireValueInList(['ADMIN', 'SUPER_USER', 'USER'], true).setAllowInvalid(false).build();
   var yesNoRule = SpreadsheetApp.newDataValidation().requireValueInList(['OUI', 'NON'], true).setAllowInvalid(false).build();
-  var statusRule = SpreadsheetApp.newDataValidation().requireValueInList(['ACTIF', 'SUSPENDU'], true).setAllowInvalid(false).build();
+  var statusRule = SpreadsheetApp.newDataValidation().requireValueInList(['EN_ATTENTE', 'ACTIF', 'SUSPENDU'], true).setAllowInvalid(false).build();
   usersSheet.getRange(2, 5, maxRows, 1).setDataValidation(roleRule);
   usersSheet.getRange(2, 7, maxRows, 2).setDataValidation(yesNoRule);
   usersSheet.getRange(2, 9, maxRows, 1).setDataValidation(statusRule);
 
-  // 6. Coloration conditionnelle : SUSPENDU = ligne rouge, ACTIF = vert, ADMIN = violet
+  // 6. Coloration conditionnelle : SUSPENDU = ligne rouge, EN_ATTENTE = ambre, ACTIF = vert, rôles colorés
   var uRules = [
     SpreadsheetApp.newConditionalFormatRule()
       .whenFormulaSatisfied('=OR(UPPER(TRIM($I2))="SUSPENDU",UPPER(TRIM($I2))="BLOQUE",UPPER(TRIM($I2))="BLOQUÉ",UPPER(TRIM($I2))="INACTIF",UPPER(TRIM($I2))="FALSE",UPPER(TRIM($I2))="NON")')
       .setBackground('#FEE2E2')
       .setFontColor('#991B1B')
+      .setBold(true)
+      .setRanges([usersSheet.getRange(2, 1, maxRows, USERS_HEADERS.length)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=OR(UPPER(TRIM($I2))="EN_ATTENTE",UPPER(TRIM($I2))="PENDING")')
+      .setBackground('#FEF3C7')
+      .setFontColor('#92400E')
       .setBold(true)
       .setRanges([usersSheet.getRange(2, 1, maxRows, USERS_HEADERS.length)])
       .build(),
@@ -685,6 +736,13 @@ function consolidateAndStyleUsersSheet_(ss) {
       .whenTextEqualTo('ADMIN')
       .setBackground('#EDE9FE')
       .setFontColor('#5B21B6')
+      .setBold(true)
+      .setRanges([usersSheet.getRange(2, 5, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('SUPER_USER')
+      .setBackground('#DBEAFE')
+      .setFontColor('#1E40AF')
       .setBold(true)
       .setRanges([usersSheet.getRange(2, 5, maxRows, 1)])
       .build(),
@@ -742,6 +800,9 @@ function getBonsHeaderColor_(colIdx, layout) {
   if (colIdx === layout.retrievalCode || colIdx === layout.pickupCin) return '#047857'; // Retrait & CIN
   if (colIdx === layout.isExternalTransport || colIdx === layout.externalCarrierName || colIdx === layout.externalCarrierVoucherRef || colIdx === layout.externalCost || colIdx === layout.detailArticles) {
     return '#334155'; // Sous-traitance & Articles
+  }
+  if (colIdx === layout.bonReelPhotoUri || colIdx === layout.casePhotosJson) {
+    return '#0E7490'; // Photos Google Drive
   }
   return '#475569'; // Colonnes techniques
 }
@@ -1087,14 +1148,11 @@ function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity
   if (!/^\d{6}$/.test(cleanPin)) {
     throw new Error('Le code PIN doit contenir exactement 6 chiffres.');
   }
-  var cleanRole = String(role || 'USER').trim().toUpperCase();
-  if (cleanRole !== 'ADMIN' && cleanRole !== 'USER' && cleanRole !== 'AGENT') {
-    throw new Error('Rôle invalide (attendu ADMIN ou USER).');
-  }
-  var normalizedRole = cleanRole === 'AGENT' ? 'USER' : cleanRole;
+  var normalizedRole = normalizeUserRole_(role);
 
   var ss = getSpreadsheet_();
   var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  ensureSheetDimensions_(sheet, 2, USERS_HEADERS.length);
   var pinHash = hashPin_(cleanPin);
   var nowIso = formatIsoNow_();
 
@@ -1115,18 +1173,24 @@ function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity
       : generateNextCleanUserId_(sheet, normalizedRole);
   }
 
+  var prevPinVersion = (targetRow > 0 && data[targetRow - 1].length > 11)
+    ? Math.max(1, Number(data[targetRow - 1][11] || 1))
+    : 0;
+
   var rowValues = [
     finalUserId,
     String(username).trim(),
     String(name).trim(),
     pinHash,
     normalizedRole,
-    String(agencyCity || 'Casablanca').trim(),
-    Boolean(canDelete) ? 'OUI' : 'NON',
-    Boolean(canValidate) ? 'OUI' : 'NON',
+    String(agencyCity || '').trim() || 'Agence',
+    normalizedRole === 'ADMIN' ? 'OUI' : (Boolean(canDelete) ? 'OUI' : 'NON'),
+    normalizedRole === 'ADMIN' ? 'OUI' : (Boolean(canValidate) ? 'OUI' : 'NON'),
     'ACTIF',
     targetRow > 0 ? (data[targetRow - 1][9] || nowIso) : nowIso,
-    targetRow > 0 ? (data[targetRow - 1][10] || '') : ''
+    targetRow > 0 ? (data[targetRow - 1][10] || '') : '',
+    prevPinVersion + 1,
+    ''
   ];
 
   if (targetRow > 0) {
@@ -1135,6 +1199,83 @@ function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity
     sheet.appendRow(rowValues);
   }
   safeRefreshDerivedSheets_(ss);
+}
+
+/**
+ * Déclencheur optionnel Google Sheets : détecte instantanément la saisie d'un
+ * nouveau code PIN à 6 chiffres dans la colonne D (PIN Hash) ou M (Nouveau PIN),
+ * le hache en SHA-256 salé et incrémente PIN Version pour déconnecter la session active.
+ */
+function onEdit(e) {
+  try {
+    if (!e || !e.range) return;
+    var sheet = e.range.getSheet();
+    if (!sheet || sheet.getName() !== SHEET_USERS) return;
+    var col = e.range.getColumn();
+    var row = e.range.getRow();
+    if (row < 2) return;
+    if (col === 4 || col === 13) {
+      syncSheetPinEdits_(e.source || getSpreadsheet_());
+    }
+  } catch (err) {
+    Logger.log('onEdit warning: ' + err);
+  }
+}
+
+/**
+ * Détecte tout code PIN saisi en clair (6 chiffres) dans UTILISATEURS (col D ou col M),
+ * le hache automatiquement, efface la colonne M et incrémente la colonne L (PIN Version).
+ * Appelé aussi à chaque vérification de session/connexion (fonctionne même sans trigger).
+ */
+function syncSheetPinEdits_(ss) {
+  try {
+    var sheet = ss.getSheetByName(SHEET_USERS);
+    if (!sheet || sheet.getLastRow() < 2) return 0;
+    ensureSheetDimensions_(sheet, 2, USERS_HEADERS.length);
+    var numRows = sheet.getLastRow() - 1;
+    var range = sheet.getRange(2, 1, numRows, USERS_HEADERS.length);
+    var rows = range.getValues();
+    var modified = 0;
+
+    for (var i = 0; i < numRows; i++) {
+      var r = rows[i];
+      if (!String(r[0] || '').trim() && !String(r[1] || '').trim() && !String(r[2] || '').trim()) continue;
+      var changed = false;
+      var currentVersion = Math.max(1, Math.floor(Number(r[11]) || 1));
+      var rawNewPin = String(r[12] === null || r[12] === undefined ? '' : r[12]).trim();
+      var rawHashCol = String(r[3] === null || r[3] === undefined ? '' : r[3]).trim();
+
+      if (/^\d{6}$/.test(rawNewPin)) {
+        r[3] = hashPin_(rawNewPin);
+        r[12] = '';
+        r[11] = currentVersion + 1;
+        changed = true;
+      } else if (/^\d{6}$/.test(rawHashCol)) {
+        r[3] = hashPin_(rawHashCol);
+        r[11] = currentVersion + 1;
+        changed = true;
+      } else if (!isFinite(Number(r[11])) || Number(r[11]) < 1) {
+        r[11] = 1;
+        changed = true;
+      }
+
+      if (changed) {
+        rows[i] = r;
+        modified++;
+      }
+    }
+
+    if (modified > 0) {
+      sheet.getRange(2, 4, numRows, 1).setNumberFormat('@');
+      sheet.getRange(2, 13, numRows, 1).setNumberFormat('@');
+      range.setValues(rows);
+      SpreadsheetApp.flush();
+    }
+    return modified;
+  } catch (err) {
+    Logger.log('syncSheetPinEdits_ warning: ' + err);
+    return 0;
+  }
 }
 
 function doGet(e) {
@@ -1165,20 +1306,29 @@ function doPost(e) {
       });
     }
 
+    if (action === 'listAccounts') {
+      return handleListAccounts_();
+    }
+
+    if (action === 'registerAccount') {
+      return withScriptLock_(function () {
+        return handleRegisterAccount_(body);
+      });
+    }
+
     if (action === 'login') {
-      if (String(body.loginType || '').toUpperCase() === 'USER') {
-        return handleLoginUser_(body);
-      }
       return handleLogin_(body);
     }
 
     if (action === 'loginUser') {
-      return withScriptLock_(function () {
-        return handleLoginUser_(body);
+      return jsonResponse_({
+        success: false,
+        code: 'REGISTRATION_REQUIRED',
+        message: 'La connexion sans code PIN est désactivée. Sélectionnez votre compte et saisissez votre code PIN, ou créez un nouveau compte.'
       });
     }
 
-    // Toutes les autres actions exigent un jeton HMAC valide et un compte actif
+    // Toutes les autres actions exigent un jeton HMAC valide, un compte ACTIF et une version de PIN intacte
     var session = authenticateToken_(body.token);
     if (!session.ok) {
       return jsonResponse_({ success: false, code: session.code, message: session.message });
@@ -1189,7 +1339,7 @@ function doPost(e) {
         return jsonResponse_({
           success: true,
           expiresAt: session.expiresAt,
-          user: session.user
+          user: serializeSessionUser_(session.user)
         });
       case 'listVouchers':
         return handleListVouchers_(session.user);
@@ -1204,6 +1354,10 @@ function doPost(e) {
       case 'deleteVoucher':
         return withScriptLock_(function () {
           return handleDeleteVoucher_(session.user, body);
+        });
+      case 'uploadPhoto':
+        return withScriptLock_(function () {
+          return handleUploadPhoto_(session.user, body);
         });
       case 'getHistory':
         return handleGetHistory_(session.user, body);
@@ -1252,18 +1406,171 @@ function doPost(e) {
   }
 }
 
-function handleLogin_(body) {
-  var username = String(body.username || '').trim();
+function serializeSessionUser_(user) {
+  return {
+    userId: user.userId,
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    agencyCity: user.agencyCity,
+    canDelete: user.role === 'ADMIN',
+    canValidate: user.canValidate,
+    status: user.status,
+    pinVersion: Number(user.pinVersion || 1)
+  };
+}
+
+/**
+ * Liste publique des comptes créés (pour l'écran de sélection de compte).
+ * Ne divulgue JAMAIS le rôle, le hash du PIN ni la version du PIN.
+ */
+function handleListAccounts_() {
+  var ss = getSpreadsheet_();
+  syncSheetPinEdits_(ss);
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var accounts = [];
+
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    var userId = String(r[0] || '').trim();
+    var fullName = String(r[2] || r[1] || '').trim();
+    if (!userId && !fullName) continue;
+    var status = parseUserStatus_(r[8]);
+    if (status === 'SUSPENDU') continue; // Les comptes suspendus n'apparaissent plus dans le sélecteur
+    accounts.push({
+      userId: userId,
+      fullName: fullName,
+      agencyCity: String(r[5] || '').trim(),
+      status: status
+    });
+  }
+
+  return jsonResponse_({
+    success: true,
+    accounts: accounts
+  });
+}
+
+/**
+ * Inscription manuelle depuis l'application :
+ * Nom + Lieu de l'agence + Code PIN (6 chiffres).
+ * Enregistré dans UTILISATEURS avec le statut EN_ATTENTE jusqu'à validation
+ * et attribution du rôle (ADMIN / SUPER_USER / USER) par l'administrateur sur Google Sheets.
+ */
+function handleRegisterAccount_(body) {
+  var fullName = String(body.fullName || body.name || '').trim();
+  var agencyCity = String(body.agencyCity || body.city || '').trim();
   var pin = String(body.pin || '').trim();
-  if (!username || !/^\d{6}$/.test(pin)) {
+
+  if (fullName.length < 2) {
     return jsonResponse_({
       success: false,
-      code: 'INVALID_CREDENTIALS',
-      message: 'Identifiant ou code PIN (6 chiffres) invalide.'
+      code: 'VALIDATION_ERROR',
+      message: 'Veuillez saisir votre nom complet (au moins 2 caractères).'
+    });
+  }
+  if (agencyCity.length < 2) {
+    return jsonResponse_({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Veuillez saisir le lieu de votre agence.'
+    });
+  }
+  if (!/^\d{6}$/.test(pin)) {
+    return jsonResponse_({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Le code PIN doit contenir exactement 6 chiffres.'
     });
   }
 
   var ss = getSpreadsheet_();
+  syncSheetPinEdits_(ss);
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  ensureSheetDimensions_(sheet, 2, USERS_HEADERS.length);
+  var values = sheet.getDataRange().getValues();
+
+  var slugName = slugify_(fullName);
+  var slugCity = slugify_(agencyCity);
+  var username = 'user.' + slugName + '.' + slugCity;
+
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i];
+    var rName = String(row[2] || '').trim().toLowerCase();
+    var rCity = String(row[5] || '').trim().toLowerCase();
+    var rUser = String(row[1] || '').trim().toLowerCase();
+    if (rUser === username.toLowerCase() || (rName === fullName.toLowerCase() && rCity === agencyCity.toLowerCase())) {
+      return jsonResponse_({
+        success: false,
+        code: 'ACCOUNT_EXISTS',
+        message: 'Un compte existe déjà pour ' + fullName + ' (' + agencyCity + '). Sélectionnez-le dans la liste.'
+      });
+    }
+  }
+
+  var userId = generateNextCleanUserId_(sheet, 'USER');
+  var pinHash = hashPin_(pin);
+  var nowIso = formatIsoNow_();
+
+  sheet.appendRow([
+    userId,
+    username,
+    fullName,
+    pinHash,
+    'USER',
+    agencyCity,
+    'NON',
+    'OUI',
+    'EN_ATTENTE',
+    nowIso,
+    '',
+    1,
+    ''
+  ]);
+  var newRowIdx = sheet.getLastRow();
+  sheet.getRange(newRowIdx, 4).setNumberFormat('@');
+  sheet.getRange(newRowIdx, 13).setNumberFormat('@');
+
+  appendHistory_(ss, {
+    action: 'DEMANDE_COMPTE',
+    trackingNumber: '',
+    user: { userId: userId, name: fullName, role: 'USER' },
+    oldVersion: 0,
+    newVersion: 1,
+    changedFields: 'Création compte en attente de validation',
+    details: 'Nom: ' + fullName + ' | Agence: ' + agencyCity + ' | Statut: EN_ATTENTE',
+    requestId: String(body.requestId || '').trim()
+  });
+
+  safeRefreshDerivedSheets_(ss);
+
+  return jsonResponse_({
+    success: true,
+    message: 'Compte créé ! En attente de validation et d\'attribution du profil sur Google Sheets.',
+    account: {
+      userId: userId,
+      fullName: fullName,
+      agencyCity: agencyCity,
+      status: 'EN_ATTENTE'
+    }
+  });
+}
+
+function handleLogin_(body) {
+  var userIdInput = String(body.userId || '').trim();
+  var username = String(body.username || '').trim();
+  var pin = String(body.pin || '').trim();
+  if ((!userIdInput && !username) || !/^\d{6}$/.test(pin)) {
+    return jsonResponse_({
+      success: false,
+      code: 'INVALID_CREDENTIALS',
+      message: 'Sélectionnez un compte et saisissez un code PIN à 6 chiffres.'
+    });
+  }
+
+  var ss = getSpreadsheet_();
+  syncSheetPinEdits_(ss);
   var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
   var values = sheet.getDataRange().getValues();
 
@@ -1271,7 +1578,10 @@ function handleLogin_(body) {
   var matchedUser = null;
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
-    if (String(row[1]).trim().toLowerCase() === username.toLowerCase()) {
+    var rowId = String(row[0] || '').trim().toLowerCase();
+    var rowUn = String(row[1] || '').trim().toLowerCase();
+    if ((userIdInput && rowId === userIdInput.toLowerCase()) ||
+        (username && rowUn === username.toLowerCase())) {
       matchedRowIndex = i + 1;
       matchedUser = rowToUser_(row);
       break;
@@ -1286,7 +1596,15 @@ function handleLogin_(body) {
     });
   }
 
-  if (!matchedUser.active) {
+  if (matchedUser.status === 'EN_ATTENTE') {
+    return jsonResponse_({
+      success: false,
+      code: 'ACCOUNT_PENDING',
+      message: 'Ce compte est en attente de validation par l\'administrateur sur Google Sheets.'
+    });
+  }
+
+  if (matchedUser.status !== 'ACTIF') {
     return jsonResponse_({
       success: false,
       code: 'ACCOUNT_SUSPENDED',
@@ -1298,7 +1616,7 @@ function handleLogin_(body) {
     return jsonResponse_({
       success: false,
       code: 'INVALID_CREDENTIALS',
-      message: 'Identifiant ou code PIN incorrect.'
+      message: 'Code PIN incorrect.'
     });
   }
 
@@ -1312,110 +1630,7 @@ function handleLogin_(body) {
     success: true,
     token: token,
     expiresAt: expiresAt,
-    user: {
-      userId: matchedUser.userId,
-      username: matchedUser.username,
-      name: matchedUser.name,
-      role: matchedUser.role,
-      agencyCity: matchedUser.agencyCity,
-      canDelete: matchedUser.canDelete,
-      canValidate: matchedUser.canValidate
-    }
-  });
-}
-
-function handleLoginUser_(body) {
-  var name = String(body.name || '').trim();
-  var agencyCity = String(body.agencyCity || '').trim();
-  if (!name || !agencyCity) {
-    return jsonResponse_({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Veuillez saisir votre nom et la ville de votre agence.'
-    });
-  }
-
-  var slugName = slugify_(name);
-  var slugCity = slugify_(agencyCity);
-  var normalizedUsername = 'user.' + slugName + '.' + slugCity;
-
-  var ss = getSpreadsheet_();
-  var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
-  var values = sheet.getDataRange().getValues();
-  var nowIso = formatIsoNow_();
-
-  var matchedRowIndex = -1;
-  var matchedUser = null;
-  for (var i = 1; i < values.length; i++) {
-    var row = values[i];
-    var rowUsername = String(row[1] || '').trim().toLowerCase();
-    var rowName = String(row[2] || '').trim().toLowerCase();
-    var rowRole = String(row[4] || '').trim().toUpperCase();
-    var rowCity = String(row[5] || '').trim().toLowerCase();
-
-    if (rowUsername === normalizedUsername ||
-        (rowRole !== 'ADMIN' && rowName === name.toLowerCase() && rowCity === agencyCity.toLowerCase())) {
-      matchedRowIndex = i + 1;
-      matchedUser = rowToUser_(row);
-      break;
-    }
-  }
-
-  if (matchedUser && !matchedUser.active) {
-    return jsonResponse_({
-      success: false,
-      code: 'ACCOUNT_SUSPENDED',
-      message: 'Votre compte a été suspendu par l\'administrateur.'
-    });
-  }
-
-  if (matchedUser) {
-    // Met à jour la dernière connexion tout en respectant le nom et la ville définis par l'admin dans UTILISATEURS
-    sheet.getRange(matchedRowIndex, 11).setValue(nowIso);
-  } else {
-    var userId = generateNextCleanUserId_(sheet, 'USER');
-    matchedUser = {
-      userId: userId,
-      username: normalizedUsername,
-      name: name,
-      role: 'USER',
-      agencyCity: agencyCity,
-      canDelete: false,
-      canValidate: true,
-      active: true
-    };
-    sheet.appendRow([
-      userId,
-      normalizedUsername,
-      name,
-      'USER_PROFILE_NO_PIN',
-      'USER',
-      agencyCity,
-      'NON',
-      'OUI',
-      'ACTIF',
-      nowIso,
-      nowIso
-    ]);
-    safeRefreshDerivedSheets_(ss);
-  }
-
-  var expiresAt = Date.now() + TOKEN_TTL_MS;
-  var token = signToken_(matchedUser, expiresAt);
-
-  return jsonResponse_({
-    success: true,
-    token: token,
-    expiresAt: expiresAt,
-    user: {
-      userId: matchedUser.userId,
-      username: matchedUser.username,
-      name: matchedUser.name,
-      role: 'USER',
-      agencyCity: matchedUser.agencyCity,
-      canDelete: matchedUser.canDelete,
-      canValidate: matchedUser.canValidate
-    }
+    user: serializeSessionUser_(matchedUser)
   });
 }
 
@@ -1430,6 +1645,40 @@ function slugify_(val) {
     .replace(/[ç]/g, 'c')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'agent';
+}
+
+function shouldMaskVoucherAmountsForUser_(user, voucher) {
+  if (!user || !voucher) return false;
+  if (user.role !== 'USER') return false;
+  var isOwner = voucher.userId && user.userId && voucher.userId === user.userId;
+  if (isOwner) return false;
+  var paySt = normalizeForMatch_(voucher.paymentStatus || '');
+  return paySt === 'paye';
+}
+
+function stripPricesFromDetailArticles_(detail) {
+  var str = String(detail || '');
+  if (!str) return '';
+  return str.replace(/\b\d+(?:[.,]\d+)?\s*(?:EUR|DH|DHS|MAD|€)\b/gi, '—');
+}
+
+function applyVoucherMaskingIfNeeded_(user, voucher) {
+  if (!voucher) return voucher;
+  if (shouldMaskVoucherAmountsForUser_(user, voucher)) {
+    var copy = {};
+    for (var k in voucher) {
+      if (Object.prototype.hasOwnProperty.call(voucher, k)) copy[k] = voucher[k];
+    }
+    copy.totalPrice = 0;
+    copy.advanceAmount = 0;
+    copy.remainingAmount = 0;
+    copy.externalCost = 0;
+    copy.detailArticles = stripPricesFromDetailArticles_(copy.detailArticles);
+    copy.amountsHidden = true;
+    return copy;
+  }
+  voucher.amountsHidden = false;
+  return voucher;
 }
 
 function handleListVouchers_(user) {
@@ -1448,21 +1697,14 @@ function handleListVouchers_(user) {
 
     var voucher = rowToVoucher_(row, layout);
     voucher.createdByName = userNameMap[voucher.userId] || voucher.validatedBy || voucher.userId || '';
+    voucher = applyVoucherMaskingIfNeeded_(user, voucher);
     result.push(voucher);
   }
 
   return jsonResponse_({
     success: true,
     vouchers: result,
-    user: user ? {
-      userId: user.userId,
-      username: user.username,
-      name: user.name,
-      role: user.role,
-      agencyCity: user.agencyCity,
-      canDelete: user.canDelete,
-      canValidate: user.canValidate
-    } : null
+    user: user ? serializeSessionUser_(user) : null
   });
 }
 
@@ -1614,7 +1856,7 @@ function handleUpdateVoucher_(user, body) {
       success: false,
       code: 'VERSION_CONFLICT',
       message: 'Conflit de version : le bon #' + originalTracking + ' a déjà été modifié (serveur v' + existing.version + ', local v' + expectedVersion + ').',
-      serverVoucher: existing
+      serverVoucher: applyVoucherMaskingIfNeeded_(user, existing)
     });
   }
 
@@ -1626,6 +1868,22 @@ function handleUpdateVoucher_(user, body) {
   updated.updatedAt = nowIso;
   updated.updatedByUserId = user.userId;
   updated.version = Number(existing.version || 1) + 1;
+
+  // Préserver les URLs Google Drive existantes si le client n'envoie pas d'URLs distantes
+  updated.bonReelPhotoUri = mergePhotoUrlValue_(updated.bonReelPhotoUri, existing.bonReelPhotoUri);
+  updated.casePhotosJson = mergeCasePhotosJson_(updated.casePhotosJson, existing.casePhotosJson);
+
+  // Protection serveur : un USER ne peut ni voir ni écraser les prix d'un bon PAYÉ d'un autre utilisateur
+  var wasMaskedForUser = shouldMaskVoucherAmountsForUser_(user, existing);
+  if (wasMaskedForUser) {
+    updated.totalPrice = existing.totalPrice;
+    updated.advanceAmount = existing.advanceAmount;
+    updated.remainingAmount = existing.remainingAmount;
+    updated.externalCost = existing.externalCost;
+    updated.paymentStatus = existing.paymentStatus;
+    updated.paymentMethod = existing.paymentMethod;
+    updated.detailArticles = existing.detailArticles;
+  }
 
   // Seul ADMIN ou agent ayant canValidate peut marquer Validé Direction
   if (!user.canValidate && user.role !== 'ADMIN') {
@@ -1646,7 +1904,7 @@ function handleUpdateVoucher_(user, body) {
     oldVersion: Number(existing.version || 1),
     newVersion: updated.version,
     changedFields: changedFields,
-    details: 'Statut: ' + updated.status + ' | Paiement: ' + updated.paymentStatus + ' | Prix: ' + updated.totalPrice + ' €' + (updated.pickupCin ? ' | CIN Retrait: ' + updated.pickupCin : ''),
+    details: 'Statut: ' + updated.status + ' | Paiement: ' + updated.paymentStatus + (wasMaskedForUser ? '' : (' | Prix: ' + updated.totalPrice + ' €')) + (updated.pickupCin ? ' | CIN Retrait: ' + updated.pickupCin : ''),
     requestId: requestId
   });
   markRequestProcessed_(requestId);
@@ -1657,7 +1915,7 @@ function handleUpdateVoucher_(user, body) {
   return jsonResponse_({
     success: true,
     message: 'Bon mis à jour (v' + updated.version + ').',
-    voucher: updated
+    voucher: applyVoucherMaskingIfNeeded_(user, updated)
   });
 }
 
@@ -1715,8 +1973,8 @@ function handleDeleteVoucher_(user, body) {
     });
   }
 
-  // Utilisateur standard : ne peut supprimer que ses propres bons
-  if (found.voucher.userId !== user.userId) {
+  // SUPER_USER et USER : ne peuvent supprimer que leurs propres bons
+  if (!found.voucher.userId || found.voucher.userId !== user.userId) {
     return jsonResponse_({
       success: false,
       code: 'FORBIDDEN',
@@ -1760,6 +2018,134 @@ function handleDeleteVoucher_(user, body) {
     success: true,
     softDeleted: true,
     message: 'Bon #' + tracking + ' supprimé de l\'application (conservé dans Google Sheets pour vérification Admin).'
+  });
+}
+
+// ============================================================================
+// UPLOAD PHOTOS VERS GOOGLE DRIVE (Partage par lien — lecture directe Coil)
+// ============================================================================
+
+function isRemoteHttpUrl_(val) {
+  var s = String(val || '').trim();
+  return s.indexOf('https://') === 0 || s.indexOf('http://') === 0;
+}
+
+function mergePhotoUrlValue_(incoming, existing) {
+  var inc = String(incoming || '').trim();
+  if (isRemoteHttpUrl_(inc)) return inc;
+  var ex = String(existing || '').trim();
+  return isRemoteHttpUrl_(ex) ? ex : '';
+}
+
+function parseUrlArrayJson_(raw) {
+  try {
+    var parsed = JSON.parse(String(raw || '[]'));
+    if (Array.isArray(parsed)) {
+      var out = [];
+      for (var i = 0; i < parsed.length; i++) {
+        var u = String(parsed[i] || '').trim();
+        if (isRemoteHttpUrl_(u) && out.indexOf(u) === -1) out.push(u);
+      }
+      return out;
+    }
+  } catch (ignored) {}
+  return [];
+}
+
+function mergeCasePhotosJson_(incoming, existing) {
+  var merged = parseUrlArrayJson_(existing);
+  var incList = parseUrlArrayJson_(incoming);
+  for (var i = 0; i < incList.length; i++) {
+    if (merged.indexOf(incList[i]) === -1) merged.push(incList[i]);
+  }
+  return JSON.stringify(merged);
+}
+
+function getOrCreateChildFolder_(parentFolder, name) {
+  var iter = parentFolder.getFoldersByName(name);
+  if (iter && iter.hasNext()) {
+    return iter.next();
+  }
+  return parentFolder.createFolder(name);
+}
+
+function handleUploadPhoto_(user, body) {
+  var tracking = String(body.trackingNumber || '').trim();
+  var photoType = String(body.photoType || 'COLIS').trim().toUpperCase();
+  var fileNameRaw = String(body.fileName || (photoType.toLowerCase() + '_' + Date.now() + '.jpg')).trim();
+  var base64Data = String(body.base64Data || '').trim();
+
+  if (!tracking) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'N° Suivi requis pour enregistrer la photo.' });
+  }
+  if (!base64Data) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Données image manquantes.' });
+  }
+
+  // Nettoyer un éventuel préfixe data:image/jpeg;base64,
+  var commaIdx = base64Data.indexOf(',');
+  if (commaIdx !== -1 && base64Data.indexOf('base64') !== -1) {
+    base64Data = base64Data.substring(commaIdx + 1);
+  }
+
+  var ss = getSpreadsheet_();
+  var bonsSheet = ensureSheetWithHeaders_(ss, SHEET_BONS, BONS_HEADERS);
+  var layout = getBonsLayout_(bonsSheet);
+  if (layout.bonReelPhotoUri < 0 || layout.casePhotosJson < 0) {
+    migrateBonsSheetSchema_(ss);
+    layout = getBonsLayout_(bonsSheet);
+  }
+
+  var found = findVoucherRowByTracking_(bonsSheet, tracking, layout);
+  if (!found) {
+    return jsonResponse_({
+      success: false,
+      code: 'NOT_FOUND',
+      message: 'Bon #' + tracking + ' introuvable sur Google Sheets. Synchronisez le bon d\'abord.'
+    });
+  }
+
+  var safeFolderName = tracking.replace(/[^a-zA-Z0-9_-]/g, '_') || 'bon';
+  var safeFileName = fileNameRaw.replace(/[^a-zA-Z0-9._-]/g, '_') || ('photo_' + Date.now() + '.jpg');
+  if (!/\.jpe?g$|\.png$/i.test(safeFileName)) safeFileName += '.jpg';
+
+  var rootFolder = getOrCreateChildFolder_(DriveApp.getRootFolder(), DRIVE_PHOTOS_FOLDER_NAME);
+  var voucherFolder = getOrCreateChildFolder_(rootFolder, safeFolderName);
+  var mimeType = /\.png$/i.test(safeFileName) ? 'image/png' : 'image/jpeg';
+  var blob = Utilities.newBlob(Utilities.base64Decode(base64Data), mimeType, safeFileName);
+  var file = voucherFolder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  var photoUrl = 'https://lh3.googleusercontent.com/d/' + file.getId();
+  var existing = found.voucher;
+  var newBonReel = existing.bonReelPhotoUri || '';
+  var newCaseList = parseUrlArrayJson_(existing.casePhotosJson);
+
+  if (photoType === 'BON_REEL') {
+    newBonReel = photoUrl;
+    if (layout.bonReelPhotoUri >= 0) {
+      bonsSheet.getRange(found.rowIndex, layout.bonReelPhotoUri + 1).setNumberFormat('@').setValue(newBonReel);
+    }
+  } else {
+    if (newCaseList.indexOf(photoUrl) === -1) newCaseList.push(photoUrl);
+    if (layout.casePhotosJson >= 0) {
+      bonsSheet.getRange(found.rowIndex, layout.casePhotosJson + 1).setNumberFormat('@').setValue(JSON.stringify(newCaseList));
+    }
+  }
+
+  var nowIso = formatIsoNow_();
+  if (layout.updatedAt >= 0) bonsSheet.getRange(found.rowIndex, layout.updatedAt + 1).setValue(nowIso);
+  if (layout.updatedByUserId >= 0) bonsSheet.getRange(found.rowIndex, layout.updatedByUserId + 1).setValue(user.userId);
+  SpreadsheetApp.flush();
+  safeRefreshDerivedSheets_(ss);
+
+  return jsonResponse_({
+    success: true,
+    photoUrl: photoUrl,
+    photoType: photoType,
+    trackingNumber: tracking,
+    bonReelPhotoUri: newBonReel,
+    casePhotosJson: JSON.stringify(newCaseList)
   });
 }
 
@@ -1905,17 +2291,19 @@ function getBonsLayout_(sheet) {
     createdAt: findIdx(['Créé Le'], 31),
     updatedAt: findIdx(['Modifié Le'], 32),
     updatedByUserId: findIdx(['Modifié Par (User ID)', 'Modifié Par'], 33),
-    version: findIdx(['Version'], 34)
+    version: findIdx(['Version'], 34),
+    bonReelPhotoUri: findIdx(['Photo Bon Réel', 'Photo Bon'], -1),
+    casePhotosJson: findIdx(['Photos Colis', 'Photo Colis'], -1)
   };
 }
 
 function formatTextColumns_(sheet, rowIndex, layout) {
-  // Préserve les zéros initiaux et lettres sur N° Suivi, Date, Heure, Téléphones, CIN Retrait, Code Retrait
+  // Préserve les zéros initiaux et lettres sur N° Suivi, Date, Heure, Téléphones, CIN Retrait, Code Retrait, Photos
   var indices = [
     layout.tracking, layout.date, layout.heureCreation, layout.senderCin,
     layout.senderPhone, layout.recipientPhone, layout.retrievalCode, layout.pickupCin,
     layout.externalCarrierVoucherRef, layout.userId, layout.createdAt, layout.updatedAt,
-    layout.updatedByUserId
+    layout.updatedByUserId, layout.bonReelPhotoUri, layout.casePhotosJson
   ];
   for (var i = 0; i < indices.length; i++) {
     if (indices[i] >= 0) {
@@ -2117,7 +2505,9 @@ function normalizeVoucherInput_(v) {
     createdAt: String(v.createdAt || '').trim(),
     updatedAt: String(v.updatedAt || '').trim(),
     updatedByUserId: String(v.updatedByUserId || '').trim(),
-    version: Math.max(1, Number(v.version || 1))
+    version: Math.max(1, Number(v.version || 1)),
+    bonReelPhotoUri: isRemoteHttpUrl_(v.bonReelPhotoUri) ? String(v.bonReelPhotoUri).trim() : '',
+    casePhotosJson: JSON.stringify(parseUrlArrayJson_(v.casePhotosJson))
   };
 }
 
@@ -2167,6 +2557,8 @@ function voucherToRow_(v, layout) {
   put(layout.updatedAt, v.updatedAt);
   put(layout.updatedByUserId, v.updatedByUserId);
   put(layout.version, v.version);
+  if (layout.bonReelPhotoUri >= 0) put(layout.bonReelPhotoUri, v.bonReelPhotoUri || '');
+  if (layout.casePhotosJson >= 0) put(layout.casePhotosJson, v.casePhotosJson || '[]');
 
   return row;
 }
@@ -2217,7 +2609,9 @@ function rowToVoucher_(r, layout) {
     createdAt: formatCellString_(get(layout.createdAt)),
     updatedAt: formatCellString_(get(layout.updatedAt)),
     updatedByUserId: String(get(layout.updatedByUserId) || ''),
-    version: Math.max(1, Number(get(layout.version) || 1))
+    version: Math.max(1, Number(get(layout.version) || 1)),
+    bonReelPhotoUri: isRemoteHttpUrl_(get(layout.bonReelPhotoUri)) ? String(get(layout.bonReelPhotoUri)).trim() : '',
+    casePhotosJson: String(get(layout.casePhotosJson) || '[]').trim() || '[]'
   };
 }
 
@@ -2341,33 +2735,50 @@ function buildUserNameMap_(ss) {
   return map;
 }
 
+function normalizeUserRole_(raw) {
+  var s = String(raw || 'USER').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (s === 'ADMIN') return 'ADMIN';
+  if (s === 'SUPER_USER' || s === 'SUPERUSER') return 'SUPER_USER';
+  return 'USER';
+}
+
+function parseUserStatus_(val) {
+  if (val === true) return 'ACTIF';
+  if (val === false) return 'SUSPENDU';
+  if (val === null || val === undefined || String(val).trim() === '') return 'EN_ATTENTE';
+  var s = normalizeForMatch_(val);
+  if (s === 'en attente' || s === 'attente' || s === 'pending' || s === 'a valider') {
+    return 'EN_ATTENTE';
+  }
+  if (
+    s === 'suspendu' || s === 'bloque' || s === 'desactive' ||
+    s === 'inactif' || s === 'false' || s === 'non' || s === '0' || s === 'no' || s === 'ban'
+  ) {
+    return 'SUSPENDU';
+  }
+  return 'ACTIF';
+}
+
 function rowToUser_(r) {
-  var rawRole = String(r[4] || 'USER').trim().toUpperCase();
-  var role = rawRole === 'ADMIN' ? 'ADMIN' : 'USER';
+  var role = normalizeUserRole_(r[4]);
+  var status = parseUserStatus_(r[8]);
+  var pv = r.length > 11 ? Number(r[11]) : 1;
   return {
     userId: String(r[0] || '').trim(),
     username: String(r[1] || '').trim(),
     name: String(r[2] || '').trim(),
     role: role,
-    agencyCity: role === 'ADMIN' ? 'Agadir' : (String(r[5] || 'Casablanca').trim() || 'Casablanca'),
-    canDelete: role === 'ADMIN' ? true : toBool_(r[6]),
+    agencyCity: String(r[5] || '').trim(),
+    canDelete: role === 'ADMIN',
     canValidate: role === 'ADMIN' ? true : (r[7] === '' || r[7] === undefined ? true : toBool_(r[7])),
-    active: parseUserActive_(r[8])
+    status: status,
+    active: status === 'ACTIF',
+    pinVersion: (!isFinite(pv) || pv < 1) ? 1 : Math.floor(pv)
   };
 }
 
 function parseUserActive_(val) {
-  if (val === true) return true;
-  if (val === false) return false;
-  if (val === null || val === undefined || String(val).trim() === '') return true;
-  var s = normalizeForMatch_(val);
-  if (
-    s === 'suspendu' || s === 'bloque' || s === 'desactive' ||
-    s === 'inactif' || s === 'false' || s === 'non' || s === '0' || s === 'no' || s === 'ban'
-  ) {
-    return false;
-  }
-  return true;
+  return parseUserStatus_(val) === 'ACTIF';
 }
 
 function appendHistory_(ss, entry) {
@@ -2432,6 +2843,7 @@ function signToken_(user, expiresAt) {
     userId: user.userId,
     username: user.username,
     role: user.role,
+    pinVersion: Number(user.pinVersion || 1),
     expiresAt: expiresAt
   };
   var payloadB64 = Utilities.base64EncodeWebSafe(JSON.stringify(payloadObj));
@@ -2471,15 +2883,28 @@ function authenticateToken_(token) {
     }
   } catch (ignoredMapErr) {}
 
-  // Recharger l'utilisateur réel et son rôle/statut depuis UTILISATEURS
+  // Synchroniser d'éventuelles modifications de PIN faites directement sur Google Sheets
   var ss = getSpreadsheet_();
+  syncSheetPinEdits_(ss);
+
+  // Recharger l'utilisateur réel, son rôle, son statut et sa version de PIN depuis UTILISATEURS
   var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
   var values = sheet.getDataRange().getValues();
   for (var i = 1; i < values.length; i++) {
     var u = rowToUser_(values[i]);
     if (u.userId === targetUserId || u.userId === payload.userId) {
-      if (!u.active) {
+      if (u.status === 'EN_ATTENTE') {
+        return { ok: false, code: 'ACCOUNT_PENDING', message: 'Votre compte est en attente de validation par l\'administrateur.' };
+      }
+      if (u.status !== 'ACTIF') {
         return { ok: false, code: 'ACCOUNT_SUSPENDED', message: 'Votre compte a été suspendu par l\'administrateur.' };
+      }
+      var tokenPinVersion = Number(payload.pinVersion || 1);
+      if (tokenPinVersion !== Number(u.pinVersion || 1)) {
+        return { ok: false, code: 'SESSION_REVOKED', message: 'Votre code PIN a été modifié sur Google Sheets. Veuillez vous reconnecter.' };
+      }
+      if (payload.role && String(payload.role) !== String(u.role)) {
+        return { ok: false, code: 'SESSION_REVOKED', message: 'Vos accès ont été mis à jour. Veuillez vous reconnecter.' };
       }
       return { ok: true, user: u, expiresAt: Number(payload.expiresAt) };
     }
@@ -2722,7 +3147,7 @@ function migrateUserIds_(ss) {
   var seenClean = {};
   for (var a = 0; a < numRows; a++) {
     var curId = String(userRows[a][0] || '').trim().toUpperCase();
-    var curRole = String(userRows[a][4] || 'USER').trim().toUpperCase() === 'ADMIN' ? 'ADMIN' : 'USER';
+    var curRole = normalizeUserRole_(userRows[a][4]);
     var matchesRole = curRole === 'ADMIN' ? /^ADMIN-\d{2,3}$/.test(curId) : /^USR-\d{3,4}$/.test(curId);
     if (matchesRole && !seenClean[curId]) {
       reserved[curId] = true;
@@ -2738,7 +3163,7 @@ function migrateUserIds_(ss) {
     if (!String(row[0] || '').trim() && !String(row[1] || '').trim() && !String(row[2] || '').trim()) continue;
     var oldId = String(row[0] || '').trim();
     var oldUpper = oldId.toUpperCase();
-    var role = String(row[4] || 'USER').trim().toUpperCase() === 'ADMIN' ? 'ADMIN' : 'USER';
+    var role = normalizeUserRole_(row[4]);
     var matchesRoleNow = role === 'ADMIN' ? /^ADMIN-\d{2,3}$/.test(oldUpper) : /^USR-\d{3,4}$/.test(oldUpper);
 
     if (matchesRoleNow && !assignedInPass[oldUpper]) {
@@ -3001,7 +3426,8 @@ function syncCountrySheets_(ss) {
       retrievalCode: 24, pickupCin: 25,
       isExternalTransport: 26, externalCarrierName: 27, externalCarrierVoucherRef: 28,
       externalCost: 29, detailArticles: 30,
-      userId: 31, createdAt: 32, updatedAt: 33, updatedByUserId: 34, version: 35
+      userId: 31, createdAt: 32, updatedAt: 33, updatedByUserId: 34, version: 35,
+      bonReelPhotoUri: 36, casePhotosJson: 37
     });
 
     var country = resolveOriginCountry_(v.departureCity, v.senderPhone, v.senderAddress, v.destinationCity);
@@ -3034,7 +3460,7 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
 
   var width = BONS_HEADERS.length;
   // Google Sheets crée les nouveaux onglets avec 26 colonnes (A-Z) par défaut :
-  // on garantit 36 colonnes (A-AJ) et assez de lignes avant toute écriture/fusion.
+  // on garantit 38 colonnes (A-AL) et assez de lignes avant toute écriture/fusion.
   ensureSheetDimensions_(sheet, Math.max(rows.length + 10, 50), width);
   var canonicalLayout = {
     width: width,
@@ -3048,7 +3474,8 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
     retrievalCode: 24, pickupCin: 25,
     isExternalTransport: 26, externalCarrierName: 27, externalCarrierVoucherRef: 28,
     externalCost: 29, detailArticles: 30,
-    userId: 31, createdAt: 32, updatedAt: 33, updatedByUserId: 34, version: 35
+    userId: 31, createdAt: 32, updatedAt: 33, updatedByUserId: 34, version: 35,
+    bonReelPhotoUri: 36, casePhotosJson: 37
   };
 
   // Ligne 1 : Barre de résumé en direct (les données pures commencent à la ligne 3)
@@ -3061,7 +3488,7 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
   sheet.getRange(1, 18).setValue('EUR');
   sheet.getRange(1, 19, 1, 11).merge().setFormula('="Bons actifs : "&COUNTA(A3:A)&"  |  Livrés : "&COUNTIF(U3:U,"LIVRE")&"  |  Reste à encaisser : "&TEXT(SUM(Q3:Q),"#,##0.00")&" €"');
   sheet.getRange(1, 30).setFormula('=SUM(AD3:AD)');
-  sheet.getRange(1, 31, 1, 6).merge().setValue('Synchronisé automatiquement depuis BONS');
+  sheet.getRange(1, 31, 1, width - 30).merge().setValue('Synchronisé automatiquement depuis BONS (avec photos Google Drive)');
 
   sheet.getRange(1, 1, 1, width)
     .setBackground(summaryBgColor)
@@ -3079,7 +3506,7 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
   sheet.getRange(1, 30).setNumberFormat('#,##0.00" €"');
   sheet.setRowHeight(1, 32);
 
-  // Ligne 2 : En-têtes des 36 colonnes
+  // Ligne 2 : En-têtes des 38 colonnes
   sheet.getRange(2, 1, 1, width).setValues([BONS_HEADERS])
     .setBackground(headerBgColor)
     .setFontColor('#FFFFFF')
@@ -3113,11 +3540,13 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
   setColWidthSafe_(sheet, 29, 120);
   setColWidthSafe_(sheet, 30, 260);
   setColWidthSafe_(sheet, 31, 100);
+  setColWidthSafe_(sheet, 36, 180);
+  setColWidthSafe_(sheet, 37, 220);
 
   // Lignes 3..N : Données pures triées (aucune ligne TOTAL parasite en bas)
   if (rows.length > 0) {
     // Assurer que les colonnes texte préservent les zéros initiaux
-    var textCols = [0, 1, 2, 6, 7, 10, 24, 25, 28, 31, 32, 33, 34];
+    var textCols = [0, 1, 2, 6, 7, 10, 24, 25, 28, 31, 32, 33, 34, 36, 37];
     for (var tc = 0; tc < textCols.length; tc++) {
       sheet.getRange(3, textCols[tc] + 1, rows.length, 1).setNumberFormat('@');
     }
@@ -3284,7 +3713,7 @@ function rebuildParametersDashboard_(ss) {
     ['Ancienne devise DH', 'Désactivée (convertie ÷ 10)', 'Onglet France (actifs)', SHEET_BONS_FRANCE],
     ['Format ID utilisateurs', 'ADMIN-01 / USR-001, USR-002…', 'Onglet Comptes', SHEET_USERS],
     ['Total comptes enregistrés', '=COUNTA(' + USR + '!A2:A)', 'Onglet Journal d\'audit', SHEET_HISTORY],
-    ['Comptes actifs / suspendus', '=COUNTIF(' + USR + '!I2:I,"ACTIF")&" actifs / "&COUNTIF(' + USR + '!I2:I,"SUSPENDU")&" suspendus"', 'Opérations journalisées', '=COUNTA(' + HST + '!A2:A)']
+    ['Comptes actifs / attente / suspendus', '=COUNTIF(' + USR + '!I2:I,"ACTIF")&" actifs / "&COUNTIF(' + USR + '!I2:I,"EN_ATTENTE")&" en attente / "&COUNTIF(' + USR + '!I2:I,"SUSPENDU")&" suspendus"', 'Opérations journalisées', '=COUNTA(' + HST + '!A2:A)']
   ];
   for (var ir = 0; ir < infoRows.length; ir++) {
     var rowBg = (ir % 2 === 0) ? '#FFFFFF' : '#F8FAFC';
@@ -3626,9 +4055,11 @@ function rebuildParametersDashboard_(ss) {
     dash.getRange(rowU, 1, 1, colCount).setBackground((userCount % 2 === 0) ? '#FFFFFF' : '#F8FAFC');
     dash.getRange(rowU, 1).setValue(uName || uId).setFontWeight('bold');
     dash.getRange(rowU, 2).setValue(uId).setHorizontalAlignment('center');
-    dash.getRange(rowU, 3).setValue(String(ur[4] || 'USER')).setHorizontalAlignment('center');
+    dash.getRange(rowU, 3).setValue(normalizeUserRole_(ur[4])).setHorizontalAlignment('center');
     dash.getRange(rowU, 4).setValue(String(ur[5] || '')).setHorizontalAlignment('center');
-    dash.getRange(rowU, 5).setValue(parseUserActive_(ur[8]) ? 'ACTIF' : 'SUSPENDU').setHorizontalAlignment('center').setFontColor(parseUserActive_(ur[8]) ? '#166534' : '#991B1B').setFontWeight('bold');
+    var uStatus = parseUserStatus_(ur[8]);
+    var uStatusColor = uStatus === 'ACTIF' ? '#166534' : (uStatus === 'EN_ATTENTE' ? '#92400E' : '#991B1B');
+    dash.getRange(rowU, 5).setValue(uStatus).setHorizontalAlignment('center').setFontColor(uStatusColor).setFontWeight('bold');
     dash.getRange(rowU, 6).setFormula('=COUNTIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
     dash.getRange(rowU, 7).setFormula('=COUNTIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
     dash.getRange(rowU, 8).setFormula('=SUMIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');

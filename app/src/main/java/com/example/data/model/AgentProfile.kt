@@ -8,14 +8,15 @@ import java.util.UUID
 data class AgentProfile(
     @PrimaryKey
     val id: String = UUID.randomUUID().toString(),
-    val name: String = "Amine",
-    val username: String = "010904",
-    val password: String = "010904",
-    val role: String = "ADMIN", // 'ADMIN' | 'AGENT'
-    val agencyCity: String = "Agadir",
-    val canDelete: Boolean = true,
-    val canValidate: Boolean = true,
+    val name: String = "",
+    val username: String = "",
+    val password: String = "",
+    val role: String = "USER", // 'ADMIN' | 'SUPER_USER' | 'USER'
+    val agencyCity: String = "",
+    val canDelete: Boolean = false,
+    val canValidate: Boolean = false,
     val isActive: Boolean = true
 ) {
-    val isAdmin: Boolean get() = role == "ADMIN"
+    val isAdmin: Boolean get() = role.equals("ADMIN", ignoreCase = true)
+    val isSuperUser: Boolean get() = role.equals("SUPER_USER", ignoreCase = true)
 }

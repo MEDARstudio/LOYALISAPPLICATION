@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -161,6 +162,7 @@ fun VoucherFormScreen(
     val context = LocalContext.current
 
     val isEditMode = editingVoucher != null
+    val canEditAmounts = editingVoucher?.let { viewModel.canViewVoucherAmounts(it) } ?: true
 
     // 1. Numéro de bon & Paramètres
     var isManualTracking by remember(editingVoucher) { mutableStateOf(isEditMode) }
@@ -522,11 +524,11 @@ fun VoucherFormScreen(
                 recipientPhone = safeRecipientPhone,
                 recipientAddress = recipientAddress,
                 isStudent = false,
-                items = finalItems,
-                totalPrice = totalPrice,
-                paymentStatus = paymentStatus,
-                advanceAmount = advanceAmount,
-                paymentMethod = paymentMethod,
+                items = if (canEditAmounts) finalItems else editingVoucher!!.parseItems(),
+                totalPrice = if (canEditAmounts) totalPrice else editingVoucher!!.totalPrice,
+                paymentStatus = if (canEditAmounts) paymentStatus else editingVoucher!!.paymentStatus,
+                advanceAmount = if (canEditAmounts) advanceAmount else editingVoucher!!.advanceAmount,
+                paymentMethod = if (canEditAmounts) paymentMethod else editingVoucher!!.paymentMethod,
                 bonReelPhotoUri = bonReelPhotoPath,
                 casePhotosJson = JSONArray(parcelPhotoPaths).toString(),
                 isExternalTransport = isExternalTransport,
@@ -1669,10 +1671,10 @@ fun VoucherFormScreen(
                                 color = SafetyOrange
                             )
                             Text(
-                                text = Formatters.formatCurrency(totalPrice, selectedCurrency),
-                                fontSize = 17.sp,
+                                text = if (canEditAmounts) Formatters.formatCurrency(totalPrice, selectedCurrency) else "Confidentiel",
+                                fontSize = if (canEditAmounts) 17.sp else 13.sp,
                                 fontWeight = FontWeight.Black,
-                                color = EmeraldSuccess
+                                color = if (canEditAmounts) EmeraldSuccess else TextSecondary
                             )
                         }
                     }
@@ -1681,6 +1683,29 @@ fun VoucherFormScreen(
 
             // 5. Facturation & Statut du Règlement
             ObsidianSectionCard(title = "5. Facturation & Règlement", icon = Icons.Default.Payments) {
+                if (!canEditAmounts) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianDarkest)
+                            .padding(14.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Tarification confidentielle",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Ce bon est déjà payé (${editingVoucher?.paymentStatus ?: "PAYE"}). Vous pouvez modifier les colis, photos et informations de suivi sans altérer le montant.",
+                                fontSize = 11.5.sp,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                } else {
                 // Big Final Total Banner
                 Box(
                     modifier = Modifier
@@ -1768,6 +1793,7 @@ fun VoucherFormScreen(
                             color = if (remainingAmount > 0) RoseDanger else EmeraldSuccess
                         )
                     }
+                }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -2246,22 +2272,9 @@ private fun FormPhotoThumbnail(
     contentDescription: String,
     onRemove: () -> Unit
 ) {
-    val bmp = remember(path) {
-        try {
-            val file = File(path)
-            if (!file.exists()) null
-            else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, bounds)
-                var sampleSize = 1
-                while (bounds.outWidth / sampleSize > 320 || bounds.outHeight / sampleSize > 320) {
-                    sampleSize *= 2
-                }
-                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sampleSize })
-            }
-        } catch (_: Exception) {
-            null
-        }
+    val context = LocalContext.current
+    val model: Any = remember(path) {
+        if (PhotoStorageHelper.isRemoteUrl(path)) path else File(path)
     }
     Box(
         modifier = Modifier
@@ -2270,23 +2283,15 @@ private fun FormPhotoThumbnail(
             .background(ObsidianDarkest)
             .border(1.dp, ObsidianElevated, RoundedCornerShape(10.dp))
     ) {
-        if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                Icons.Default.PhotoLibrary,
-                contentDescription = contentDescription,
-                tint = TextSecondary,
-                modifier = Modifier
-                    .size(22.dp)
-                    .align(Alignment.Center)
-            )
-        }
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(model)
+                .crossfade(true)
+                .build(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)

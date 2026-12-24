@@ -43,7 +43,13 @@ object VoucherShareHelper {
      * Format vertical compact et épuré, parfait pour les imprimantes de caisse à chaud
      * et l'envoi rapide par WhatsApp.
      */
-    fun generateReceiptTicketBitmap(context: Context, voucher: Voucher, config: AgencyConfig): Bitmap {
+    fun generateReceiptTicketBitmap(
+        context: Context,
+        voucher: Voucher,
+        config: AgencyConfig,
+        canSeeAmounts: Boolean = !voucher.amountsHidden
+    ): Bitmap {
+        val showAmounts = canSeeAmounts && !voucher.amountsHidden
         val scale = 2f
         val width = 640
         val height = 1200
@@ -203,7 +209,7 @@ object VoucherShareHelper {
             paint.textAlign = Paint.Align.RIGHT
             paint.color = Color.rgb(15, 23, 42)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText(Formatters.formatCurrency(itm.price, voucher.currency), width - 36f, curY, paint)
+            canvas.drawText(if (showAmounts) Formatters.formatCurrency(itm.price, voucher.currency) else "—", width - 36f, curY, paint)
             paint.textAlign = Paint.Align.LEFT
             curY += 18f
         }
@@ -229,8 +235,8 @@ object VoucherShareHelper {
 
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = 22f
-        canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), width - 46f, fY, paint)
+        paint.textSize = if (showAmounts) 22f else 16f
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", width - 46f, fY, paint)
 
         paint.textAlign = Paint.Align.LEFT
         fY += 26f
@@ -241,7 +247,7 @@ object VoucherShareHelper {
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.rgb(16, 185, 129)
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), width - 46f, fY, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", width - 46f, fY, paint)
 
         paint.textAlign = Paint.Align.LEFT
         fY += 26f
@@ -249,9 +255,9 @@ object VoucherShareHelper {
         paint.typeface = Typeface.DEFAULT
         canvas.drawText("Reste à la livraison :", 46f, fY, paint)
         paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 46f, fY, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", width - 46f, fY, paint)
 
         fY += 24f
         paint.textAlign = Paint.Align.CENTER
@@ -322,7 +328,13 @@ object VoucherShareHelper {
      * Carte commerciale avec logo officiel, détail complet des colis, encadrés
      * expéditeur/destinataire et cachet officiel haute fidélité.
      */
-    fun generateStandardBonBitmap(context: Context, voucher: Voucher, config: AgencyConfig): Bitmap {
+    fun generateStandardBonBitmap(
+        context: Context,
+        voucher: Voucher,
+        config: AgencyConfig,
+        canSeeAmounts: Boolean = !voucher.amountsHidden
+    ): Bitmap {
+        val showAmounts = canSeeAmounts && !voucher.amountsHidden
         val scale = 1.5f
         val width = 1200
         val height = 1650
@@ -521,7 +533,7 @@ object VoucherShareHelper {
             canvas.drawText("${item.quantity}", 780f, rowY, paint)
             paint.textAlign = Paint.Align.RIGHT
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText(Formatters.formatCurrency(item.price, voucher.currency), width - 80f, rowY, paint)
+            canvas.drawText(if (showAmounts) Formatters.formatCurrency(item.price, voucher.currency) else "—", width - 80f, rowY, paint)
             paint.textAlign = Paint.Align.LEFT
             paint.typeface = Typeface.DEFAULT
 
@@ -553,8 +565,8 @@ object VoucherShareHelper {
 
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = 30f
-        canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), width - 90f, fY, paint)
+        paint.textSize = if (showAmounts) 30f else 22f
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", width - 90f, fY, paint)
 
         paint.textAlign = Paint.Align.LEFT
         fY += 36f
@@ -566,7 +578,7 @@ object VoucherShareHelper {
         paint.color = Color.rgb(16, 185, 129)
         paint.textSize = 20f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), width - 90f, fY, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", width - 90f, fY, paint)
 
         paint.textAlign = Paint.Align.LEFT
         fY += 36f
@@ -574,10 +586,10 @@ object VoucherShareHelper {
         paint.typeface = Typeface.DEFAULT
         canvas.drawText("Reste à recouvrer à la livraison :", 90f, fY, paint)
         paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
         paint.textSize = 22f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 90f, fY, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", width - 90f, fY, paint)
 
         // Zone Cachet & Signature Société Unique
         val stampTop = finTop + 175f
@@ -648,7 +660,13 @@ object VoucherShareHelper {
      * Format 3 : Format A4 Officiel Image (1240 x 1754 px à 150 DPI).
      * Exacte proportion A4 légale pour archivage, partage PDF/Image officiel.
      */
-    fun generateA4DocumentBitmap(context: Context, voucher: Voucher, config: AgencyConfig): Bitmap {
+    fun generateA4DocumentBitmap(
+        context: Context,
+        voucher: Voucher,
+        config: AgencyConfig,
+        canSeeAmounts: Boolean = !voucher.amountsHidden
+    ): Bitmap {
+        val showAmounts = canSeeAmounts && !voucher.amountsHidden
         val scale = 1.5f
         val width = 1240
         val height = 1754
@@ -841,7 +859,7 @@ object VoucherShareHelper {
             canvas.drawText("${itm.quantity}", 820f, rY, paint)
             paint.textAlign = Paint.Align.RIGHT
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText(Formatters.formatCurrency(itm.price, voucher.currency), width - 75f, rY, paint)
+            canvas.drawText(if (showAmounts) Formatters.formatCurrency(itm.price, voucher.currency) else "—", width - 75f, rY, paint)
 
             paint.color = Color.rgb(226, 232, 240)
             paint.strokeWidth = 1f
@@ -869,8 +887,8 @@ object VoucherShareHelper {
         canvas.drawText("PRIX TOTAL DU FRET :", finBox.left + 20f, finTop + 36f, paint)
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = 24f
-        canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), finBox.right - 20f, finTop + 36f, paint)
+        paint.textSize = if (showAmounts) 24f else 18f
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", finBox.right - 20f, finTop + 36f, paint)
 
         paint.textAlign = Paint.Align.LEFT
         paint.color = Color.rgb(71, 85, 105)
@@ -880,16 +898,16 @@ object VoucherShareHelper {
         paint.textAlign = Paint.Align.RIGHT
         paint.color = Color.rgb(16, 185, 129)
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), finBox.right - 20f, finTop + 72f, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", finBox.right - 20f, finTop + 72f, paint)
 
         paint.textAlign = Paint.Align.LEFT
         paint.color = Color.rgb(71, 85, 105)
         paint.typeface = Typeface.DEFAULT
         canvas.drawText("Reste dû à la réception :", finBox.left + 20f, finTop + 108f, paint)
         paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), finBox.right - 20f, finTop + 108f, paint)
+        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", finBox.right - 20f, finTop + 108f, paint)
 
         // Zone Cachet Officiel Société Unique
         val stampTop = finTop + 160f

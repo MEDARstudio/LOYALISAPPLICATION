@@ -77,6 +77,8 @@ fun StatsDashboardScreen(
     val selectedPeriod by viewModel.statsPeriod.collectAsState()
     val customStart by viewModel.statsCustomStartDate.collectAsState()
     val customEnd by viewModel.statsCustomEndDate.collectAsState()
+    val currentSession by viewModel.currentSession.collectAsState()
+    val isPersonalStatsOnly = currentSession?.isRegularUser == true
 
     // Financial KPIs (tout converti en EUR : 10 DH = 1 €)
     val totalRevenue = vouchers.sumOf { it.totalPriceEur }
@@ -118,14 +120,25 @@ fun StatsDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.BarChart, contentDescription = null, tint = SafetyOrange)
-                        Text(
-                            text = "Statistiques & Rentabilité",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = "Statistiques & Rentabilité",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isPersonalStatsOnly) {
+                                Text(
+                                    text = "Vos statistiques personnelles",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = ObsidianCard)

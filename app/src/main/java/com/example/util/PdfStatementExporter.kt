@@ -58,9 +58,10 @@ object PdfStatementExporter {
         val totalExpeditions = vouchers.size
         val totalColis = vouchers.sumOf { it.totalColis }
         val totalWeight = vouchers.sumOf { it.totalWeightKg }
-        val totalCA = vouchers.sumOf { it.totalPriceEur }
-        val totalAvances = vouchers.sumOf { it.advanceAmountEur }
-        val totalReste = vouchers.sumOf { it.remainingAmountEur }
+        val visibleVouchers = vouchers.filter { !it.amountsHidden }
+        val totalCA = visibleVouchers.sumOf { it.totalPriceEur }
+        val totalAvances = visibleVouchers.sumOf { it.advanceAmountEur }
+        val totalReste = visibleVouchers.sumOf { it.remainingAmountEur }
         val reportCurrency = "EUR"
 
         val rowsPerPageFirst = 26
@@ -410,10 +411,18 @@ object PdfStatementExporter {
 
         // Total (€ - converti 10 DH = 1 €)
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(Formatters.formatEuro(v.totalPriceEur), MARGIN_LEFT + 379f, y + 12f, paintText)
+        canvas.drawText(
+            if (v.amountsHidden) "Confidentiel" else Formatters.formatEuro(v.totalPriceEur),
+            MARGIN_LEFT + 379f,
+            y + 12f,
+            paintText
+        )
 
         // Reste (€)
-        if (v.remainingAmountEur > 0) {
+        if (v.amountsHidden) {
+            paintText.color = Color.rgb(100, 116, 139)
+            canvas.drawText(v.paymentStatus, MARGIN_LEFT + 437f, y + 12f, paintText)
+        } else if (v.remainingAmountEur > 0) {
             paintText.color = Color.rgb(220, 38, 38)
             canvas.drawText(Formatters.formatEuro(v.remainingAmountEur), MARGIN_LEFT + 437f, y + 12f, paintText)
         } else {

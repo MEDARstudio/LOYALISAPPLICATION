@@ -15,6 +15,7 @@ import com.example.data.remote.GoogleSheetsApiClient
 import com.example.data.remote.SessionManager
 import com.example.data.repository.SyncOutcome
 import com.example.data.repository.VoucherRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -842,66 +843,22 @@ class GoogleSheetsSyncTest {
             assertNotNull(cfg)
             assertEquals(AgencyConfig.DEFAULT_GOOGLE_SHEETS_URL, cfg?.googleSheetsUrl)
 
-            val loginRes = repo.loginSimpleUserWithGoogleSheets("Omar", "agadir")
-            assertTrue(loginRes is ApiResponse.Success)
-            val session = (loginRes as ApiResponse.Success).data
-            assertEquals("USER", session.role)
-            assertEquals("Omar", session.name)
-            assertEquals("Agadir", session.agencyCity)
-            assertTrue(session.userId.startsWith("USR-"))
+            // Vérifie qu'aucun compte par défaut n'est créé au premier lancement
+            assertTrue(db.agentProfileDao().getAllProfiles().first().isEmpty())
 
-            // Le nom et la ville sont mémorisés et la session reste active
-            assertEquals("Omar", repo.getLastUserName())
-            assertEquals("Agadir", repo.getLastAgencyCity())
-            assertNotNull(repo.getActiveSession())
+            // L'ancien login sans code PIN et le retour sans PIN sont désactivés pour sécurité
+            val disabledSimpleLogin = repo.loginSimpleUserWithGoogleSheets("Omar", "agadir")
+            assertTrue(disabledSimpleLogin is ApiResponse.Error)
+            assertTrue(repo.switchBackToSavedUserAccount() is ApiResponse.Error)
 
-            // Création d'un bon par ce profil utilisateur
-            val v = Voucher(
-                trackingNumber = "LT-003001",
-                sequenceNumber = 3001L,
-                date = "2026-12-18",
-                senderName = "Khadija",
-                senderPhone = "0644444444",
-                recipientName = "Brahim",
-                recipientDestination = "Casablanca",
-                recipientPhone = "0655555555",
-                totalPrice = 180.0,
-                userId = session.userId
-            )
-            val outcome = repo.createAndSyncVoucher(v)
-            assertTrue(outcome is SyncOutcome.Confirmed)
-            assertEquals(session.userId, backend.voucherRows.first { it.optString("trackingNumber") == "LT-003001" }.optString("userId"))
-
-            // Basculer en mode ADMIN tout en conservant le compte utilisateur enregistré sur le téléphone
-            val adminSwitch = repo.loginWithGoogleSheets("admin.casa", "123456")
-            assertTrue(adminSwitch is ApiResponse.Success)
+            // La connexion avec identifiant + PIN reste fonctionnelle
+            val adminLogin = repo.loginWithGoogleSheets("admin.casa", "123456")
+            assertTrue(adminLogin is ApiResponse.Success)
             assertTrue(repo.getActiveSession()?.isAdmin == true)
-            assertEquals("Omar", repo.getLastUserName())
-            assertEquals("Agadir", repo.getLastAgencyCity())
-            assertNotNull(repo.getSavedUserAccountBackup())
 
-            // Revenir au compte utilisateur enregistré (en ligne)
-            val backOnline = repo.switchBackToSavedUserAccount()
-            assertTrue(backOnline is ApiResponse.Success)
-            assertFalse(repo.getActiveSession()?.isAdmin == true)
-            assertEquals("Omar", repo.getActiveSession()?.name)
-            assertEquals("Agadir", repo.getActiveSession()?.agencyCity)
-            assertEquals(session.userId, repo.getActiveSession()?.userId)
-
-            // Basculer de nouveau en ADMIN puis revenir au compte utilisateur en mode hors-ligne
-            assertTrue(repo.loginWithGoogleSheets("admin.casa", "123456") is ApiResponse.Success)
-            backend.isOnline = false
-            val backOffline = repo.switchBackToSavedUserAccount()
-            assertTrue(backOffline is ApiResponse.Success)
-            assertEquals("Omar", repo.getActiveSession()?.name)
-            assertEquals(session.userId, repo.getActiveSession()?.userId)
-            backend.isOnline = true
-
-            // Même après déconnexion explicite, le nom et la ville restent gardés pour la prochaine ouverture
+            // Après déconnexion, la session active est effacée
             repo.logout()
             assertNull(repo.getActiveSession())
-            assertEquals("Omar", repo.getLastUserName())
-            assertEquals("Agadir", repo.getLastAgencyCity())
         } finally {
             sessionManager.clearSession()
             db.close()

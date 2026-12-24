@@ -86,6 +86,7 @@ fun VoucherCard(
     canDelete: Boolean,
     canValidate: Boolean,
     canEdit: Boolean = true,
+    canSeeAmounts: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onStatusClick: () -> Unit,
@@ -556,12 +557,21 @@ fun VoucherCard(
 
                 // Price & Payment Status
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = Formatters.formatEuro(voucher.totalPriceEur),
-                        fontWeight = FontWeight.Black,
-                        fontSize = 14.sp,
-                        color = TextPrimary
-                    )
+                    if (canSeeAmounts) {
+                        Text(
+                            text = Formatters.formatEuro(voucher.totalPriceEur),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp,
+                            color = TextPrimary
+                        )
+                    } else {
+                        Text(
+                            text = "Confidentiel",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -570,7 +580,7 @@ fun VoucherCard(
                             fontWeight = FontWeight.Bold,
                             color = paymentColor
                         )
-                        if (voucher.remainingAmount > 0) {
+                        if (canSeeAmounts && voucher.remainingAmount > 0) {
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "(-${Formatters.formatCurrency(voucher.remainingAmount, voucher.currency)})",

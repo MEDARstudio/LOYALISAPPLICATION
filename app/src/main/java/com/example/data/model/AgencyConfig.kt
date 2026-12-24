@@ -9,7 +9,7 @@ data class AgencyConfig(
     val id: Int = 1,
     val agencyName: String = "LOYALIS Trans CASABLANCA",
     val agentName: String = "",
-    val activeUsername: String = "010904",
+    val activeUsername: String = "",
     val agencyCity: String = "Casablanca",
     val currency: String = "EUR",
     val serverSyncUrl: String = "https://loyalis-postgres.example.com/api/vouchers/sync",

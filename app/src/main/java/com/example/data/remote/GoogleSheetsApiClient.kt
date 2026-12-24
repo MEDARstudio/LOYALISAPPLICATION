@@ -28,6 +28,24 @@ data class ServerHistoryEntry(
     val requestId: String
 )
 
+data class PublicAccount(
+    val userId: String,
+    val fullName: String,
+    val agencyCity: String,
+    val status: String
+) {
+    val isPending: Boolean get() = status.equals("EN_ATTENTE", ignoreCase = true)
+    val isActive: Boolean get() = status.equals("ACTIF", ignoreCase = true)
+}
+
+data class UploadedPhotoResult(
+    val photoUrl: String,
+    val photoType: String,
+    val trackingNumber: String,
+    val bonReelPhotoUri: String,
+    val casePhotosJson: String
+)
+
 sealed class ApiResponse<out T> {
     data class Success<T>(
         val data: T,
@@ -43,8 +61,16 @@ sealed class ApiResponse<out T> {
     ) : ApiResponse<Nothing>() {
         val isVersionConflict: Boolean get() = code == "VERSION_CONFLICT"
         val isDuplicateTracking: Boolean get() = code == "DUPLICATE_TRACKING"
-        val isUnauthorized: Boolean get() = code == "UNAUTHORIZED" || code == "SESSION_EXPIRED" || code == "ACCOUNT_SUSPENDED"
+        val isUnauthorized: Boolean
+            get() = code == "UNAUTHORIZED" ||
+                code == "SESSION_EXPIRED" ||
+                code == "ACCOUNT_SUSPENDED" ||
+                code == "ACCOUNT_PENDING" ||
+                code == "SESSION_REVOKED" ||
+                code == "PIN_CHANGED"
         val isAccountSuspended: Boolean get() = code == "ACCOUNT_SUSPENDED"
+        val isAccountPending: Boolean get() = code == "ACCOUNT_PENDING"
+        val isSessionRevoked: Boolean get() = code == "SESSION_REVOKED" || code == "PIN_CHANGED"
         val isForbidden: Boolean get() = code == "FORBIDDEN"
     }
 }
@@ -64,6 +90,71 @@ class GoogleSheetsApiClient(
         val payload = JSONObject().put("action", "ping")
         return executeJson(webAppUrl, payload) { json ->
             json.optString("service", "Loyalis Trans Sheets API")
+        }
+    }
+
+    suspend fun listAccounts(webAppUrl: String): ApiResponse<List<PublicAccount>> {
+        val payload = JSONObject().put("action", "listAccounts")
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("accounts") ?: JSONArray()
+            val list = mutableListOf<PublicAccount>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("userId", "").trim()
+                val name = obj.optString("fullName", "").trim()
+                if (id.isBlank() && name.isBlank()) continue
+                list.add(
+                    PublicAccount(
+                        userId = id,
+                        fullName = name.ifBlank { id },
+                        agencyCity = obj.optString("agencyCity", "").trim(),
+                        status = obj.optString("status", "EN_ATTENTE").trim().uppercase()
+                    )
+                )
+            }
+            list
+        }
+    }
+
+    suspend fun registerAccount(
+        webAppUrl: String,
+        fullName: String,
+        agencyCity: String,
+        pin: String,
+        requestId: String = UUID.randomUUID().toString()
+    ): ApiResponse<PublicAccount> {
+        val payload = JSONObject()
+            .put("action", "registerAccount")
+            .put("fullName", fullName.trim())
+            .put("agencyCity", agencyCity.trim())
+            .put("pin", pin.trim())
+            .put("requestId", requestId)
+
+        return executeJson(webAppUrl, payload) { json ->
+            val obj = json.getJSONObject("account")
+            PublicAccount(
+                userId = obj.optString("userId", ""),
+                fullName = obj.optString("fullName", fullName.trim()),
+                agencyCity = obj.optString("agencyCity", agencyCity.trim()),
+                status = obj.optString("status", "EN_ATTENTE").trim().uppercase()
+            )
+        }
+    }
+
+    suspend fun loginByAccount(webAppUrl: String, userId: String, pin: String): ApiResponse<UserSession> {
+        val payload = JSONObject()
+            .put("action", "login")
+            .put("userId", userId.trim())
+            .put("pin", pin.trim())
+
+        return executeJson(webAppUrl, payload) { json ->
+            val token = json.optString("token", "")
+            val expiresAt = json.optLong("expiresAt", System.currentTimeMillis() + 30L * 24 * 3600 * 1000)
+            val userObj = json.getJSONObject("user")
+            if (token.isBlank()) {
+                throw IllegalStateException("Jeton serveur absent de la réponse.")
+            }
+            parseUserSession(token, expiresAt, userObj)
         }
     }
 
@@ -98,6 +189,33 @@ class GoogleSheetsApiClient(
                 throw IllegalStateException("Jeton serveur absent de la réponse.")
             }
             parseUserSession(token, expiresAt, userObj)
+        }
+    }
+
+    suspend fun uploadPhoto(
+        webAppUrl: String,
+        token: String,
+        trackingNumber: String,
+        photoType: String,
+        fileName: String,
+        base64Data: String
+    ): ApiResponse<UploadedPhotoResult> {
+        val payload = JSONObject()
+            .put("action", "uploadPhoto")
+            .put("token", token)
+            .put("trackingNumber", trackingNumber.trim())
+            .put("photoType", photoType.trim().uppercase())
+            .put("fileName", fileName.trim())
+            .put("base64Data", base64Data)
+
+        return executeJson(webAppUrl, payload) { json ->
+            UploadedPhotoResult(
+                photoUrl = json.optString("photoUrl", ""),
+                photoType = json.optString("photoType", photoType),
+                trackingNumber = json.optString("trackingNumber", trackingNumber),
+                bonReelPhotoUri = json.optString("bonReelPhotoUri", ""),
+                casePhotosJson = json.optString("casePhotosJson", "[]")
+            )
         }
     }
 
@@ -324,18 +442,19 @@ class GoogleSheetsApiClient(
     }
 
     private fun parseUserSession(token: String, expiresAt: Long, userObj: JSONObject): UserSession {
-        val role = userObj.optString("role", "USER").uppercase()
-        val isAdmin = role == "ADMIN"
+        val normalizedRole = UserSession.normalizeRole(userObj.optString("role", UserSession.ROLE_USER))
+        val isAdmin = normalizedRole == UserSession.ROLE_ADMIN
         return UserSession(
             token = token,
             expiresAt = expiresAt,
             userId = userObj.optString("userId", ""),
             username = userObj.optString("username", ""),
             name = userObj.optString("name", userObj.optString("username", "")),
-            role = if (isAdmin) "ADMIN" else "USER",
-            agencyCity = if (isAdmin) "Agadir" else userObj.optString("agencyCity", "Casablanca").ifBlank { "Casablanca" },
-            canDelete = userObj.optBoolean("canDelete", isAdmin),
-            canValidate = userObj.optBoolean("canValidate", true)
+            role = normalizedRole,
+            agencyCity = userObj.optString("agencyCity", "").trim(),
+            canDelete = isAdmin,
+            canValidate = userObj.optBoolean("canValidate", true),
+            pinVersion = userObj.optInt("pinVersion", 1).coerceAtLeast(1)
         )
     }
 
@@ -384,6 +503,18 @@ class GoogleSheetsApiClient(
             )
             .put("userId", v.userId)
             .put("version", v.version)
+            .put(
+                "bonReelPhotoUri",
+                v.bonReelPhotoUri?.takeIf { com.example.util.PhotoStorageHelper.isRemoteUrl(it) } ?: ""
+            )
+            .put(
+                "casePhotosJson",
+                JSONArray().apply {
+                    com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(v.casePhotosJson)
+                        .filter { com.example.util.PhotoStorageHelper.isRemoteUrl(it) }
+                        .forEach { put(it) }
+                }.toString()
+            )
     }
 
     fun parseVoucherFromJson(obj: JSONObject, existingLocal: Voucher? = null): Voucher {
@@ -500,8 +631,24 @@ class GoogleSheetsApiClient(
             validatedBy = obj.optString("validatedBy", existingLocal?.validatedBy ?: ""),
             validatedAt = existingLocal?.validatedAt,
             validationNotes = existingLocal?.validationNotes ?: "",
-            bonReelPhotoUri = existingLocal?.bonReelPhotoUri,
-            casePhotosJson = existingLocal?.casePhotosJson ?: "[]",
+            bonReelPhotoUri = run {
+                val remoteBon = obj.optString("bonReelPhotoUri", "").trim()
+                val localBon = existingLocal?.bonReelPhotoUri?.trim()
+                when {
+                    com.example.util.PhotoStorageHelper.isRemoteUrl(remoteBon) -> remoteBon
+                    !localBon.isNullOrBlank() -> localBon
+                    else -> null
+                }
+            },
+            casePhotosJson = run {
+                val remoteList = com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
+                    obj.optString("casePhotosJson", "[]")
+                ).filter { com.example.util.PhotoStorageHelper.isRemoteUrl(it) }
+                val localPending = com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
+                    existingLocal?.casePhotosJson ?: "[]"
+                ).filter { !com.example.util.PhotoStorageHelper.isRemoteUrl(it) && java.io.File(it).exists() }
+                com.example.util.PhotoStorageHelper.mergePhotoPaths(remoteList, localPending)
+            },
             isExternalTransport = obj.optBoolean("isExternalTransport", existingLocal?.isExternalTransport ?: false),
             externalCarrierName = obj.optString("externalCarrierName", existingLocal?.externalCarrierName ?: ""),
             externalCarrierPhone = existingLocal?.externalCarrierPhone ?: "",
@@ -523,7 +670,8 @@ class GoogleSheetsApiClient(
             version = obj.optLong("version", existingLocal?.version ?: 1L).coerceAtLeast(1L),
             syncStatus = Voucher.SYNC_STATUS_SYNCED,
             pendingRequestId = "",
-            syncError = ""
+            syncError = "",
+            amountsHidden = obj.optBoolean("amountsHidden", false)
         )
     }
 

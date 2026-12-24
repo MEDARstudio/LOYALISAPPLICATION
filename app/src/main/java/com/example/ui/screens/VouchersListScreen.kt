@@ -986,6 +986,7 @@ fun VouchersListScreen(
                         val isSelected = selectedIds.contains(voucher.id)
                         val canEditThis = viewModel.canEditVoucher(voucher)
                         val canDeleteThis = viewModel.canDeleteVoucher(voucher)
+                        val canSeeAmountsThis = viewModel.canViewVoucherAmounts(voucher)
                         Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                             VoucherCard(
                                 voucher = voucher,
@@ -995,6 +996,7 @@ fun VouchersListScreen(
                             canDelete = canDeleteThis,
                             canValidate = currentAgent.canValidate,
                             canEdit = canEditThis,
+                            canSeeAmounts = canSeeAmountsThis,
                             onClick = {
                                 if (isMultiSelect || selectedIds.isNotEmpty()) {
                                     viewModel.toggleSelectVoucher(voucher.id)
@@ -1060,7 +1062,8 @@ fun VouchersListScreen(
                 { pickupCin, markDelivered ->
                     viewModel.confirmPickupWithCin(currentActive, pickupCin, markDelivered)
                 }
-            } else null
+            } else null,
+            canSeeAmounts = viewModel.canViewVoucherAmounts(currentActive)
         )
     }
 
@@ -1239,8 +1242,13 @@ fun VouchersListScreen(
                                             color = if (v.syncStatus == Voucher.SYNC_STATUS_CONFLICT) AmberWarning else RoseDanger
                                         )
                                         if (v.senderName.isNotBlank() || v.recipientName.isNotBlank()) {
+                                            val amountLabel = if (viewModel.canViewVoucherAmounts(v)) {
+                                                com.example.util.Formatters.formatCurrency(v.totalPrice, v.displayCurrency)
+                                            } else {
+                                                "Confidentiel"
+                                            }
                                             Text(
-                                                text = "${v.senderName.ifBlank { "?" }} → ${v.recipientName.ifBlank { "?" }} • ${com.example.util.Formatters.formatCurrency(v.totalPrice, v.displayCurrency)}",
+                                                text = "${v.senderName.ifBlank { "?" }} → ${v.recipientName.ifBlank { "?" }} • $amountLabel",
                                                 fontSize = 11.sp,
                                                 color = TextPrimary,
                                                 maxLines = 1,

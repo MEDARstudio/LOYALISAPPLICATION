@@ -80,13 +80,16 @@ object ExcelExporter {
         for (v in vouchers) {
             sumColis += v.totalColis
             sumWeight += v.totalWeightKg
-            sumTotal += v.totalPriceEur
-            sumAdvance += v.advanceAmountEur
-            sumRemaining += v.remainingAmountEur
-            sumExternalCost += v.externalCostEur
+            if (!v.amountsHidden) {
+                sumTotal += v.totalPriceEur
+                sumAdvance += v.advanceAmountEur
+                sumRemaining += v.remainingAmountEur
+                sumExternalCost += v.externalCostEur
+            }
 
             val itemsSummary = v.parseItems().joinToString(" | ") { item ->
-                "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}€)"
+                if (v.amountsHidden) "${item.quantity}x ${item.nature} (${item.weightKg}kg)"
+                else "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}€)"
             }.ifBlank { "Colis standard" }
 
             val row = listOf(
@@ -104,11 +107,11 @@ object ExcelExporter {
                 escape(v.recipientAddress.ifBlank { "N/A" }),
                 v.totalColis.toString(),
                 String.format(Locale.US, "%.2f", v.totalWeightKg),
-                String.format(Locale.US, "%.2f", v.totalPrice),
-                String.format(Locale.US, "%.2f", v.advanceAmount),
-                String.format(Locale.US, "%.2f", v.remainingAmount),
+                if (v.amountsHidden) "Confidentiel" else String.format(Locale.US, "%.2f", v.totalPrice),
+                if (v.amountsHidden) "Confidentiel" else String.format(Locale.US, "%.2f", v.advanceAmount),
+                if (v.amountsHidden) "Confidentiel" else String.format(Locale.US, "%.2f", v.remainingAmount),
                 escape(v.normalizedCurrency),
-                String.format(Locale.US, "%.2f", v.totalPriceEur),
+                if (v.amountsHidden) "Confidentiel" else String.format(Locale.US, "%.2f", v.totalPriceEur),
                 escape(v.paymentStatus),
                 escape(v.paymentMethod),
                 escape(v.status),

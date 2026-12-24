@@ -216,11 +216,17 @@ fun HistoryStatementsScreen(
         startDate,
         endDate,
         selectedDest,
-        rawVouchers
+        rawVouchers,
+        currentSession
     ) {
+        val scopedVouchers = if (currentSession?.isRegularUser == true) {
+            rawVouchers.filter { it.isOwnedBy(currentSession) }
+        } else {
+            rawVouchers
+        }
         if (filterModeTab == 0) {
             val title = "Mois de ${monthNames[selectedMonthZeroIndexed]} $selectedYear"
-            val list = rawVouchers.filter { v ->
+            val list = scopedVouchers.filter { v ->
                 val matchMonth = v.date.startsWith(monthFilterPrefix)
                 val matchDest = selectedDest == "TOUTES" || v.destinationCity.equals(selectedDest, ignoreCase = true)
                 matchMonth && matchDest
@@ -228,7 +234,7 @@ fun HistoryStatementsScreen(
             Pair(title, list)
         } else {
             val title = if (startDate == endDate) "Journée du $startDate" else "Du $startDate au $endDate"
-            val list = rawVouchers.filter { v ->
+            val list = scopedVouchers.filter { v ->
                 val matchDate = (startDate.isBlank() || v.date >= startDate) && (endDate.isBlank() || v.date <= endDate)
                 val matchDest = selectedDest == "TOUTES" || v.destinationCity.equals(selectedDest, ignoreCase = true)
                 matchDate && matchDest
@@ -939,8 +945,9 @@ fun HistoryStatementsScreen(
                             } else {
                                 "Jamais synchronisé"
                             }
+                            val adminCity = currentSession?.agencyCity?.ifBlank { config.agencyCity } ?: config.agencyCity
                             Text(
-                                text = "Rôle : ADMIN (Agadir) • Dernière synchro : $lastSheetsFormatted • En attente : $unsyncedCount",
+                                text = "ADMIN ($adminCity) • Dernière synchro : $lastSheetsFormatted • En attente : $unsyncedCount",
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )
@@ -1469,9 +1476,10 @@ fun HistoryStatementsScreen(
 }
 
 private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start: String, end: String): String {
-    val totalCA = vouchers.sumOf { it.totalPriceEur }
-    val totalCollected = vouchers.sumOf { it.advanceAmountEur }
-    val totalRemaining = vouchers.sumOf { it.remainingAmountEur }
+    val visibleVouchers = vouchers.filter { !it.amountsHidden }
+    val totalCA = visibleVouchers.sumOf { it.totalPriceEur }
+    val totalCollected = visibleVouchers.sumOf { it.advanceAmountEur }
+    val totalRemaining = visibleVouchers.sumOf { it.remainingAmountEur }
     val totalColis = vouchers.sumOf { it.totalColis }
     val totalWeight = vouchers.sumOf { it.totalWeightKg }
 
@@ -1495,7 +1503,8 @@ private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start
     vouchers.forEachIndexed { i, v ->
         sb.append("${i + 1}. [#${v.trackingNumber}] ${v.date} : ${v.departureCity} -> ${v.destinationCity}\n")
         sb.append("   ${v.senderName} -> ${v.recipientName} (${v.totalColis} colis, ${v.totalWeightKg} kg)\n")
-        sb.append("   Prix: ${Formatters.formatEuro(v.totalPriceEur)} [${v.paymentStatus}]\n")
+        val priceText = if (v.amountsHidden) "Confidentiel" else Formatters.formatEuro(v.totalPriceEur)
+        sb.append("   Prix: $priceText [${v.paymentStatus}]\n")
     }
     sb.append("====================================================\n")
     sb.append("Cachet & Signature Direction Loyalis Trans Casablanca\n")

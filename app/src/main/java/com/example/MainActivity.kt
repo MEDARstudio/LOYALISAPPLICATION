@@ -146,6 +146,7 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
     val availableUpdate by viewModel.availableUpdate.collectAsState()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
     val updateDownloadState by viewModel.updateDownloadState.collectAsState()
+    val currentSession by viewModel.currentSession.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -238,14 +239,24 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
                         color = TextPrimary,
                         fontSize = 12.5.sp
                     )
+                    val localPriceLabel = if (conflict.localVoucher.canUserViewAmounts(currentSession)) {
+                        "${conflict.localVoucher.totalPrice} ${conflict.localVoucher.displayCurrency}"
+                    } else {
+                        "Confidentiel"
+                    }
                     Text(
-                        text = "Local : Bon #${conflict.localVoucher.trackingNumber} • v${conflict.localVoucher.version} (${conflict.localVoucher.status}, ${conflict.localVoucher.totalPrice} ${conflict.localVoucher.displayCurrency})",
+                        text = "Local : Bon #${conflict.localVoucher.trackingNumber} • v${conflict.localVoucher.version} (${conflict.localVoucher.status}, $localPriceLabel)",
                         color = TextSecondary,
                         fontSize = 11.5.sp
                     )
                     if (srv != null) {
+                        val srvPriceLabel = if (!srv.amountsHidden && srv.canUserViewAmounts(currentSession)) {
+                            "${srv.totalPrice} ${srv.displayCurrency}"
+                        } else {
+                            "Confidentiel"
+                        }
                         Text(
-                            text = "Serveur : Bon #${srv.trackingNumber} • v${srv.version} (${srv.status}, ${srv.totalPrice} ${srv.displayCurrency})",
+                            text = "Serveur : Bon #${srv.trackingNumber} • v${srv.version} (${srv.status}, $srvPriceLabel)",
                             color = EmeraldSuccess,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold

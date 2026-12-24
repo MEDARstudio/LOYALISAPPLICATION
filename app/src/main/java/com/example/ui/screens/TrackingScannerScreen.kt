@@ -793,6 +793,7 @@ fun TrackingScannerScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
+                        val canSeeScannedAmounts = viewModel.canViewVoucherAmounts(voucher)
                         // Articles & Financial Info
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -804,7 +805,12 @@ fun TrackingScannerScreen(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("Montant Total", fontSize = 10.sp, color = TextSecondary)
-                                Text(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), fontSize = 14.sp, fontWeight = FontWeight.Black, color = TextPrimary)
+                                Text(
+                                    text = if (canSeeScannedAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel",
+                                    fontSize = if (canSeeScannedAmounts) 14.sp else 12.sp,
+                                    fontWeight = if (canSeeScannedAmounts) FontWeight.Black else FontWeight.SemiBold,
+                                    color = if (canSeeScannedAmounts) TextPrimary else TextSecondary
+                                )
                             }
                         }
 
@@ -815,10 +821,12 @@ fun TrackingScannerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("Statut Paiement: ${voucher.paymentStatus}", fontSize = 11.sp, color = TextSecondary)
-                            if (voucher.remainingAmount > 0) {
-                                Text("Reste: ${Formatters.formatCurrency(voucher.remainingAmount, voucher.currency)}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoseDanger)
-                            } else {
-                                Text("Soldé (0 ${voucher.displayCurrency})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = EmeraldSuccess)
+                            if (canSeeScannedAmounts) {
+                                if (voucher.remainingAmount > 0) {
+                                    Text("Reste: ${Formatters.formatCurrency(voucher.remainingAmount, voucher.currency)}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoseDanger)
+                                } else {
+                                    Text("Soldé (0 ${voucher.displayCurrency})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = EmeraldSuccess)
+                                }
                             }
                         }
 
@@ -857,7 +865,7 @@ fun TrackingScannerScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${itm.weightKg} kg • ${Formatters.formatCurrency(itm.price, voucher.currency)}",
+                                                text = if (canSeeScannedAmounts) "${itm.weightKg} kg • ${Formatters.formatCurrency(itm.price, voucher.currency)}" else "${itm.weightKg} kg",
                                                 fontSize = 10.sp,
                                                 color = TextSecondary
                                             )
@@ -1075,7 +1083,8 @@ fun TrackingScannerScreen(
                 { pickupCin, markDelivered ->
                     viewModel.confirmPickupWithCin(currentScanned, pickupCin, markDelivered)
                 }
-            } else null
+            } else null,
+            canSeeAmounts = viewModel.canViewVoucherAmounts(currentScanned)
         )
     }
 }

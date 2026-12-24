@@ -13,6 +13,7 @@ import com.example.data.model.SavedCity
 import com.example.data.remote.ApiResponse
 import com.example.data.remote.AppUpdateManager
 import com.example.data.remote.GoogleSheetsApiClient
+import com.example.data.remote.PublicAccount
 import com.example.data.remote.RemoteUpdateManifest
 import com.example.data.remote.ServerHistoryEntry
 import com.example.data.remote.SessionManager
@@ -88,6 +89,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     val lastUserName = MutableStateFlow(sessionManager.getLastUserName())
     val lastAgencyCity = MutableStateFlow(sessionManager.getLastAgencyCity())
 
+    // Comptes créés (sélecteur à la connexion) & inscription manuelle
+    val publicAccounts = MutableStateFlow<List<PublicAccount>>(emptyList())
+    val isLoadingAccounts = MutableStateFlow(false)
+    val accountsError = MutableStateFlow<String?>(null)
+    val registrationMessage = MutableStateFlow<String?>(null)
+    val isRegisteringAccount = MutableStateFlow(false)
+
     // Sync Google Sheets state
     val isSheetsSyncing = MutableStateFlow(false)
     val lastSheetsSyncMessage = MutableStateFlow<String?>(null)
@@ -147,7 +155,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     val statsCustomEndDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
 
     val statsFilteredVouchers: StateFlow<List<Voucher>> = combine(
-        rawVouchers,
+        combine(rawVouchers, _currentSession) { vouchers, session ->
+            // Le profil USER voit uniquement ses propres statistiques ; ADMIN et SUPER_USER voient tout.
+            if (session?.isRegularUser == true) {
+                vouchers.filter { it.isOwnedBy(session) }
+            } else {
+                vouchers
+            }
+        },
         statsPeriod,
         statsCustomStartDate,
         statsCustomEndDate
@@ -289,8 +304,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     verifyAndSyncOnStartup()
                     checkForAppUpdate(manual = false)
                 }
-            } else if (savedSession != null && savedSession.isExpired) {
-                repository.logout()
+            } else {
+                if (savedSession != null && savedSession.isExpired) {
+                    repository.logout()
+                }
+                if (networkObserver.isCurrentlyConnected()) {
+                    refreshPublicAccounts(silent = true)
+                    checkForAppUpdate(manual = false)
+                }
             }
         }
 
@@ -302,6 +323,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     if (_currentSession.value != null) {
                         syncGoogleSheetsNow(silent = true)
                         checkForAppUpdate(manual = false)
+                    } else {
+                        refreshPublicAccounts(silent = true)
                     }
                 }
                 previousStatus = status
@@ -332,25 +355,23 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             }
             is ApiResponse.Error -> {
                 if (verify.isUnauthorized) {
-                    clearSessionState("Session expirée. Veuillez vous reconnecter.")
+                    clearSessionState(
+                        verify.message.ifBlank { "Votre accès ou code PIN a été modifié. Veuillez vous reconnecter." }
+                    )
                 }
             }
         }
     }
 
     private fun applySession(session: UserSession) {
-        val normalized = if (session.isAdmin) session.copy(agencyCity = "Agadir") else session
-        _currentSession.value = normalized
-        currentAgent.value = normalized.toAgentProfile()
-        if (normalized.agencyCity.isNotBlank()) {
-            lastDepartureCity.value = normalized.agencyCity
+        _currentSession.value = session
+        currentAgent.value = session.toAgentProfile()
+        if (session.agencyCity.isNotBlank()) {
+            lastDepartureCity.value = session.agencyCity
         }
-        if (normalized.isAdmin) {
-            lastUsername.value = normalized.username
-        } else {
-            lastUserName.value = normalized.name
-            lastAgencyCity.value = normalized.agencyCity
-        }
+        lastUsername.value = session.username
+        lastUserName.value = session.name
+        lastAgencyCity.value = session.agencyCity
     }
 
     private fun clearSessionState(message: String? = null) {
@@ -362,7 +383,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             username = "",
             password = "",
             role = "USER",
-            agencyCity = "Casablanca",
+            agencyCity = "",
             canDelete = false,
             canValidate = false
         )
@@ -374,15 +395,119 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         if (!message.isNullOrBlank()) {
             showToast(message)
         }
+        refreshPublicAccounts(silent = true)
     }
 
     fun canEditVoucher(voucher: Voucher): Boolean {
         return _currentSession.value != null
     }
 
+    fun canViewVoucherAmounts(voucher: Voucher): Boolean {
+        return voucher.canUserViewAmounts(_currentSession.value)
+    }
+
     fun canDeleteVoucher(voucher: Voucher): Boolean {
-        val session = _currentSession.value ?: return false
-        return session.isAdmin || voucher.userId == session.userId || voucher.userId.isBlank()
+        return voucher.canUserDelete(_currentSession.value)
+    }
+
+    fun refreshPublicAccounts(silent: Boolean = false) {
+        viewModelScope.launch {
+            isLoadingAccounts.value = true
+            if (!silent) accountsError.value = null
+            when (val res = repository.fetchPublicAccounts()) {
+                is ApiResponse.Success -> {
+                    publicAccounts.value = res.data
+                    accountsError.value = null
+                }
+                is ApiResponse.Error -> {
+                    if (!silent || publicAccounts.value.isEmpty()) {
+                        accountsError.value = res.message
+                    }
+                }
+            }
+            isLoadingAccounts.value = false
+        }
+    }
+
+    fun registerAccount(fullName: String, agencyCity: String, pin: String, confirmPin: String, onSuccess: () -> Unit = {}) {
+        val cleanName = fullName.trim()
+        val cleanCity = agencyCity.trim()
+        val cleanPin = pin.trim()
+        val cleanConfirm = confirmPin.trim()
+
+        if (cleanName.length < 2) {
+            authError.value = "Veuillez saisir votre nom complet."
+            return
+        }
+        if (cleanCity.length < 2) {
+            authError.value = "Veuillez saisir le lieu de votre agence."
+            return
+        }
+        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+            return
+        }
+        if (cleanPin != cleanConfirm) {
+            authError.value = "Les deux codes PIN ne correspondent pas."
+            return
+        }
+
+        viewModelScope.launch {
+            isRegisteringAccount.value = true
+            authError.value = null
+            registrationMessage.value = null
+            when (val res = repository.registerAccountWithGoogleSheets(cleanName, cleanCity, cleanPin)) {
+                is ApiResponse.Success -> {
+                    registrationMessage.value = res.message.ifBlank {
+                        "Compte créé ! En attente de validation et d'attribution de vos droits sur Google Sheets."
+                    }
+                    refreshPublicAccounts(silent = true)
+                    onSuccess()
+                }
+                is ApiResponse.Error -> {
+                    authError.value = res.message
+                }
+            }
+            isRegisteringAccount.value = false
+        }
+    }
+
+    fun loginSelectedAccount(userId: String, pin: String) {
+        val cleanPin = pin.trim()
+        if (userId.isBlank()) {
+            authError.value = "Veuillez sélectionner votre compte."
+            return
+        }
+        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+            return
+        }
+
+        viewModelScope.launch {
+            authLoading.value = true
+            authError.value = null
+            when (val res = repository.loginAccountWithPin(userId, cleanPin)) {
+                is ApiResponse.Success -> {
+                    applySession(res.data)
+                    authLoading.value = false
+                    val welcomeCity = res.data.agencyCity.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
+                    showToast("Bienvenue ${res.data.name}$welcomeCity")
+                    syncGoogleSheetsNow(silent = false)
+                    if (res.data.isAdmin) {
+                        refreshServerHistory(silent = true)
+                    } else {
+                        serverHistory.value = emptyList()
+                    }
+                }
+                is ApiResponse.Error -> {
+                    authLoading.value = false
+                    authError.value = res.message
+                    if (res.isAccountPending || res.isAccountSuspended) {
+                        refreshPublicAccounts(silent = true)
+                    }
+                }
+            }
+        }
     }
 
     fun loginSimpleUser(name: String, agencyCity: String, webAppUrl: String) {
@@ -445,7 +570,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 is ApiResponse.Success -> {
                     applySession(res.data)
                     authLoading.value = false
-                    showToast("Bienvenue ${res.data.name} (${res.data.role})")
+                    showToast("Bienvenue ${res.data.name}")
                     syncGoogleSheetsNow(silent = false)
                     if (res.data.isAdmin) {
                         refreshServerHistory(silent = true)
@@ -483,7 +608,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     applySession(res.data)
                     authLoading.value = false
                     onSuccess()
-                    showToast("Mode Administrateur activé • Agadir")
+                    showToast("Connecté : ${res.data.name}${if (res.data.agencyCity.isNotBlank()) " • ${res.data.agencyCity}" else ""}")
                     syncGoogleSheetsNow(silent = false)
                     if (res.data.isAdmin) {
                         refreshServerHistory(silent = true)
@@ -1464,7 +1589,17 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             if (scannedVoucher.value?.id == voucher.id) {
                 scannedVoucher.value = updated
             }
-            showToast("Photos du bon #${voucher.trackingNumber} enregistrées.")
+            showToast("Photos du bon #${voucher.trackingNumber} enregistrées. Envoi vers Google Drive...")
+            val synced = repository.uploadPendingPhotosForVoucher(updated)
+            if (synced != updated) {
+                if (activeVoucher.value?.id == voucher.id) {
+                    activeVoucher.value = synced
+                }
+                if (scannedVoucher.value?.id == voucher.id) {
+                    scannedVoucher.value = synced
+                }
+                showToast("Photos partagées pour tous les utilisateurs !")
+            }
         }
     }
 
@@ -1568,24 +1703,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveUserProfile(name: String, agencyCity: String, cities: List<String>, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
-            val isAdmin = _currentSession.value?.isAdmin == true
-            val cleanName = name.trim().ifBlank { currentAgent.value.name.ifBlank { if (isAdmin) "Administrateur" else "Agent" } }
-            val cleanCity = if (isAdmin) {
-                "Agadir"
-            } else {
-                SavedCity.toTitleCase(agencyCity.trim().ifBlank { "Casablanca" })
-            }
+            val cleanName = name.trim().ifBlank { currentAgent.value.name.ifBlank { "Utilisateur" } }
+            val cleanCity = SavedCity.toTitleCase(agencyCity.trim().ifBlank { currentAgent.value.agencyCity.ifBlank { "Casablanca" } })
 
-            if (isAdmin) {
-                repository.saveProfileSetup(cleanName, "Agadir", cities)
-                lastDepartureCity.value = "Agadir"
-            } else {
-                repository.saveProfileSetup(cleanName, cleanCity, cities)
-                repository.updateSavedUserProfile(cleanName, cleanCity)
-                lastUserName.value = cleanName
-                lastAgencyCity.value = cleanCity
-                lastDepartureCity.value = cleanCity
-            }
+            repository.saveProfileSetup(cleanName, cleanCity, cities)
+            repository.updateSavedUserProfile(cleanName, cleanCity)
+            lastUserName.value = cleanName
+            lastAgencyCity.value = cleanCity
+            lastDepartureCity.value = cleanCity
 
             currentAgent.value = currentAgent.value.copy(
                 name = cleanName,

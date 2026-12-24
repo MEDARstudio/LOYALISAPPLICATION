@@ -3,9 +3,12 @@ package com.example.util
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -19,6 +22,70 @@ object PhotoStorageHelper {
         val dir = File(context.filesDir, "voucher_photos")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    fun isRemoteUrl(path: String?): Boolean {
+        val clean = path?.trim().orEmpty()
+        return clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("http://", ignoreCase = true)
+    }
+
+    fun photoExistsOrRemote(path: String?): Boolean {
+        val clean = path?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        return isRemoteUrl(clean) || File(clean).exists()
+    }
+
+    fun mergePhotoPaths(first: List<String>, second: List<String>): String {
+        val seen = LinkedHashSet<String>()
+        first.map { it.trim() }.filter { it.isNotBlank() }.forEach { seen.add(it) }
+        second.map { it.trim() }.filter { it.isNotBlank() }.forEach { seen.add(it) }
+        val arr = JSONArray()
+        seen.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    fun encodeFileToCompressedBase64(
+        path: String,
+        maxDimensionPx: Int = 1280,
+        jpegQuality: Int = 75
+    ): String? {
+        return try {
+            if (isRemoteUrl(path)) return null
+            val file = File(path)
+            if (!file.exists() || !file.isFile) return null
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            while ((srcW / sampleSize) > maxDimensionPx * 2 || (srcH / sampleSize) > maxDimensionPx * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            val maxSide = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxSide > maxDimensionPx) {
+                val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+                val newW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val newH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, newW, newH, true)
+            } else {
+                decoded
+            }
+
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+            if (scaled !== decoded) decoded.recycle()
+            scaled.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun parseParcelPhotoPaths(casePhotosJson: String): List<String> {

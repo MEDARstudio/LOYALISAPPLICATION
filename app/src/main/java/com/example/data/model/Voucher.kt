@@ -101,7 +101,8 @@ data class Voucher(
     val version: Long = 1L,
     val syncStatus: String = SYNC_STATUS_SYNCED, // SYNCED, PENDING_CREATE, PENDING_UPDATE, PENDING_DELETE, CONFLICT, ERROR
     val pendingRequestId: String = "",
-    val syncError: String = ""
+    val syncError: String = "",
+    val amountsHidden: Boolean = false
 ) {
     val items: List<VoucherItem>
         get() = parseItems()
@@ -171,6 +172,29 @@ data class Voucher(
             if (userId.isNotBlank()) return userId.trim()
             return "Non précisé"
         }
+
+    fun isOwnedBy(session: com.example.data.remote.UserSession?): Boolean {
+        if (session == null || session.userId.isBlank() || userId.isBlank()) return false
+        return userId == session.userId
+    }
+
+    fun canUserViewAmounts(session: com.example.data.remote.UserSession?): Boolean {
+        if (amountsHidden) return false
+        if (session == null) return false
+        if (session.isAdmin || session.isSuperUser) return true
+        if (isOwnedBy(session)) return true
+        return !paymentStatus.equals("PAYE", ignoreCase = true)
+    }
+
+    fun canUserDelete(session: com.example.data.remote.UserSession?): Boolean {
+        if (session == null) return false
+        if (session.isAdmin) return true
+        return isOwnedBy(session)
+    }
+
+    fun canUserEditPrices(session: com.example.data.remote.UserSession?): Boolean {
+        return canUserViewAmounts(session)
+    }
 
     fun parseItems(): List<VoucherItem> {
         if (itemsJson.isBlank() || itemsJson == "[]") return emptyList()
