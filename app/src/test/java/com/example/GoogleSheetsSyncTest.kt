@@ -166,17 +166,17 @@ class GoogleSheetsSyncTest {
             val u = req.optString("username")
             val pin = req.optString("pin")
             return when {
-                u == "admin.casa" && pin == "123456" -> JSONObject()
+                u == "admin.casa" && pin == "1234" -> JSONObject()
                     .put("success", true)
                     .put("token", "tok-admin")
                     .put("expiresAt", System.currentTimeMillis() + 3600_000L)
                     .put("user", userForToken("tok-admin"))
-                u == "omar.casa" && pin == "654321" -> JSONObject()
+                u == "omar.casa" && pin == "4321" -> JSONObject()
                     .put("success", true)
                     .put("token", "tok-agent")
                     .put("expiresAt", System.currentTimeMillis() + 3600_000L)
                     .put("user", userForToken("tok-agent"))
-                u == "sara.rabat" && pin == "111222" -> JSONObject()
+                u == "sara.rabat" && pin == "1122" -> JSONObject()
                     .put("success", true)
                     .put("token", "tok-agent-2")
                     .put("expiresAt", System.currentTimeMillis() + 3600_000L)
@@ -676,8 +676,8 @@ class GoogleSheetsSyncTest {
         val testUrl = "https://script.google.com/macros/s/test-deployment/exec"
 
         try {
-            // 1. Login Agent (USER) avec PIN 6 chiffres
-            val loginRes = repo.loginWithGoogleSheets("omar.casa", "654321", testUrl)
+            // 1. Login Agent (USER) avec PIN 4 chiffres
+            val loginRes = repo.loginWithGoogleSheets("omar.casa", "4321", testUrl)
             assertTrue(loginRes is ApiResponse.Success)
             val agentSession = (loginRes as ApiResponse.Success).data
             assertEquals("USER", agentSession.role)
@@ -777,7 +777,7 @@ class GoogleSheetsSyncTest {
 
             // 7c. v1.5: USER 2 (Sara) peut VOIR et MODIFIER le bon LT-002002 de USER 1 (Omar),
             // mais ne peut PAS le SUPPRIMER (FORBIDDEN). Le créateur reste Omar (USR-AGENT-01).
-            val user2Login = repo.loginWithGoogleSheets("sara.rabat", "111222", testUrl)
+            val user2Login = repo.loginWithGoogleSheets("sara.rabat", "1122", testUrl)
             assertTrue(user2Login is ApiResponse.Success)
             repo.syncAllWithGoogleSheets()
             val v2002SeenBySara = repo.getVouchersSnapshot().firstOrNull { it.trackingNumber == "LT-002002" }
@@ -799,7 +799,7 @@ class GoogleSheetsSyncTest {
             assertEquals("FORBIDDEN", (deleteBySara as SyncOutcome.Rejected).code)
 
             // 8. Connexion ADMIN (ville fixée à Agadir) -> peut voir l'historique (y compris SUPPRESSION_UTILISATEUR) et supprimer définitivement la ligne active
-            val adminLogin = repo.loginWithGoogleSheets("admin.casa", "123456", testUrl)
+            val adminLogin = repo.loginWithGoogleSheets("admin.casa", "1234", testUrl)
             assertTrue(adminLogin is ApiResponse.Success)
             assertEquals("Agadir", (adminLogin as ApiResponse.Success).data.agencyCity)
             val histAdmin = repo.fetchServerHistory(50)
@@ -852,7 +852,7 @@ class GoogleSheetsSyncTest {
             assertTrue(repo.switchBackToSavedUserAccount() is ApiResponse.Error)
 
             // La connexion avec identifiant + PIN reste fonctionnelle
-            val adminLogin = repo.loginWithGoogleSheets("admin.casa", "123456")
+            val adminLogin = repo.loginWithGoogleSheets("admin.casa", "1234")
             assertTrue(adminLogin is ApiResponse.Success)
             assertTrue(repo.getActiveSession()?.isAdmin == true)
 
@@ -888,7 +888,7 @@ class GoogleSheetsSyncTest {
         val testUrl = "https://script.google.com/macros/s/test-deployment/exec"
 
         try {
-            val loginRes = repo.loginWithGoogleSheets("omar.casa", "654321", testUrl)
+            val loginRes = repo.loginWithGoogleSheets("omar.casa", "4321", testUrl)
             assertTrue(loginRes is ApiResponse.Success)
 
             // 1. Auto-reconcile identical DUPLICATE_TRACKING during sync
@@ -1010,7 +1010,7 @@ class GoogleSheetsSyncTest {
         val testUrl = "https://script.google.com/macros/s/test-deployment/exec"
 
         try {
-            val loginRes = repo.loginWithGoogleSheets("omar.casa", "654321", testUrl)
+            val loginRes = repo.loginWithGoogleSheets("omar.casa", "4321", testUrl)
             assertTrue(loginRes is ApiResponse.Success)
 
             // Serveur possède déjà LT-005001 (Amina -> Rachid, 120€)

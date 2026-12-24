@@ -488,7 +488,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     onSuccess()
                 }
                 is ApiResponse.Error -> {
-                    authError.value = res.message
+                    authError.value = formatAuthServerError(res.message)
                 }
             }
             isRegisteringAccount.value = false
@@ -524,12 +524,23 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is ApiResponse.Error -> {
                     authLoading.value = false
-                    authError.value = res.message
+                    authError.value = formatAuthServerError(res.message)
                     if (res.isAccountPending || res.isAccountSuspended) {
                         refreshPublicAccounts(silent = true)
                     }
                 }
             }
+        }
+    }
+
+    private fun formatAuthServerError(rawMessage: String): String {
+        val lower = rawMessage.lowercase(Locale.ROOT)
+        return if (lower.contains("6 chiffre") || lower.contains("six chiffre") || lower.contains("6 digit")) {
+            "Votre script Google Sheets en ligne utilise encore l'ancienne règle (PIN à 6 chiffres). " +
+                "Remplacez le code dans Apps Script par le nouveau Code.gs (PIN 4 chiffres), " +
+                "puis cliquez : Déployer → Gérer les déploiements → Modifier (crayon) → Nouvelle version → Déployer."
+        } else {
+            rawMessage
         }
     }
 
@@ -603,7 +614,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is ApiResponse.Error -> {
                     authLoading.value = false
-                    authError.value = res.message
+                    authError.value = formatAuthServerError(res.message)
                 }
             }
         }
@@ -639,7 +650,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is ApiResponse.Error -> {
                     authLoading.value = false
-                    authError.value = res.message
+                    authError.value = formatAuthServerError(res.message)
                 }
             }
         }

@@ -758,6 +758,26 @@ fun LoginScreen(
                             visualTransformation = if (regPinVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             singleLine = true,
+                            isError = regConfirmPin.length == 4 && regPin.length == 4 && regConfirmPin != regPin,
+                            supportingText = {
+                                val text: String
+                                val color: Color
+                                when {
+                                    regConfirmPin.length == 4 && regPin.length == 4 && regConfirmPin == regPin -> {
+                                        text = "✓ Code PIN de 4 chiffres confirmé"
+                                        color = EmeraldSuccess
+                                    }
+                                    regConfirmPin.length == 4 && regPin.length == 4 && regConfirmPin != regPin -> {
+                                        text = "Les deux codes PIN ne correspondent pas"
+                                        color = RoseDanger
+                                    }
+                                    else -> {
+                                        text = "${regConfirmPin.length}/4 chiffres"
+                                        color = TextSecondary
+                                    }
+                                }
+                                Text(text = text, fontSize = 10.5.sp, color = color)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("register_confirm_pin_input"),
