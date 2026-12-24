@@ -6,17 +6,19 @@
  *   1. BONS         (38 colonnes — base maître de synchronisation + photos Drive)
  *   2. BONS_MAROC   (38 colonnes — bons créés au Maroc, 100% EUR)
  *   3. BONS_FRANCE  (38 colonnes — bons créés en France, 100% EUR)
- *   4. UTILISATEURS (13 colonnes — rôles ADMIN/SUPER_USER/USER + PIN Version)
+ *   4. UTILISATEURS (13 colonnes — rôles ADMIN/SUPER_USER/USER + Code PIN 4 chiffres visible + PIN Version)
  *   5. HISTORIQUE   (11 colonnes)
- *   6. PARAMETRES   (Tableau de bord & paramètres généraux, 100% formules en direct)
+ *   6. PARAMETRES   (Tableau de bord & paramètres généraux, 100% formules compatibles FR/EN)
  *
  * Sécurité :
  *   - Aucune clé secrète ni ID privé dans l'application mobile.
  *   - Les secrets (SPREADSHEET_ID, PIN_PEPPER, TOKEN_SECRET) vivent uniquement
  *     dans PropertiesService.getScriptProperties().
  *   - Rôles ADMIN, SUPER_USER et USER vérifiés côté serveur à chaque requête.
- *   - Modification du code PIN sur Google Sheets -> incrémente PIN Version et
- *     déconnecte automatiquement la session active sur l'application.
+ *   - Modification du Code PIN (4 chiffres, colonne M) sur Google Sheets ->
+ *     met à jour le hash, incrémente PIN Version et déconnecte automatiquement
+ *     la session active sur l'application.
+ *   - La colonne M (Code PIN) n'est jamais renvoyée par l'API mobile.
  * ============================================================================
  */
 
@@ -84,7 +86,7 @@ var USERS_HEADERS = [
   'Créé Le',
   'Dernière Connexion',
   'PIN Version',
-  'Nouveau PIN (optionnel)'
+  'Code PIN'
 ];
 
 var HISTORY_HEADERS = [
@@ -391,6 +393,7 @@ function upgradeLoyalisSheetV2() {
   var euroEnforceRes = enforceEuroOnlyOnBons_(ss);
   var userIdRes = migrateUserIds_(ss);
   var styleRes = applySheetColorFormatting_(ss);
+  var pinSyncRes = syncSheetPinEdits_(ss);
   var splitRes = syncCountrySheets_(ss);
   var dashRes = rebuildParametersDashboard_(ss);
   SpreadsheetApp.flush();
@@ -400,6 +403,7 @@ function upgradeLoyalisSheetV2() {
     euroEnforced: euroEnforceRes,
     userIds: userIdRes,
     formatting: styleRes,
+    pinSyncUpdated: pinSyncRes,
     countrySheets: splitRes,
     dashboard: dashRes
   };
@@ -566,7 +570,7 @@ function consolidateAndStyleUsersSheet_(ss) {
   var mergedFrom = [];
   var duplicateTabsFound = [];
 
-  // 1. Garantir les 13 colonnes (incluant PIN Version et Nouveau PIN)
+  // 1. Garantir les 13 colonnes (incluant PIN Version et Code PIN)
   ensureSheetDimensions_(usersSheet, 101, USERS_HEADERS.length);
   usersSheet.getRange(1, 1, 1, USERS_HEADERS.length).setValues([USERS_HEADERS]);
 
@@ -636,9 +640,10 @@ function consolidateAndStyleUsersSheet_(ss) {
       var canVal = cleanRole === 'ADMIN' ? true : (rawCanVal === '' || rawCanVal === undefined ? true : toBool_(rawCanVal));
       var lCity = (iCity < lRow.length ? String(lRow[iCity] || '') : '').trim() || 'Agence';
 
+      var cleanUsername = buildCleanUsername_(lName || lUser, lCity, existingUsernames);
       usersSheet.appendRow([
         lId || generateNextCleanUserId_(usersSheet, cleanRole),
-        lUser || ('user.' + slugify_(lName) + '.' + slugify_(lCity)),
+        cleanUsername,
         lName || lUser || 'Utilisateur',
         iPin < lRow.length ? String(lRow[iPin] || '') : '',
         cleanRole,
@@ -652,6 +657,7 @@ function consolidateAndStyleUsersSheet_(ss) {
         ''
       ]);
       if (lId) existingIds[lId.toLowerCase()] = true;
+      existingUsernames[cleanUsername.toLowerCase()] = true;
       if (lUser) existingUsernames[lUser.toLowerCase()] = true;
       mergedCount++;
       if (mergedFrom.indexOf(cName) === -1) mergedFrom.push(cName);
@@ -668,15 +674,31 @@ function consolidateAndStyleUsersSheet_(ss) {
     }
   }
 
-  // 3. Normaliser proprement les colonnes Rôle, Peut Supprimer, Peut Valider, Statut, PIN Version
+  // 3. Normaliser proprement les colonnes Identifiant, Rôle, Peut Supprimer, Peut Valider, Statut, PIN Version, Code PIN
   var lastRow = usersSheet.getLastRow();
   if (lastRow >= 2) {
     var numRows = lastRow - 1;
     var range = usersSheet.getRange(2, 1, numRows, USERS_HEADERS.length);
     var rows = range.getValues();
+    var usedUsernames = {};
+    // D'abord réserver les identifiants déjà propres
+    for (var p = 0; p < numRows; p++) {
+      var pr = rows[p];
+      if (!String(pr[0] || '').trim() && !String(pr[1] || '').trim() && !String(pr[2] || '').trim()) continue;
+      var curUn = String(pr[1] || '').trim().toLowerCase();
+      if (isCleanUsername_(curUn) && !usedUsernames[curUn]) {
+        usedUsernames[curUn] = true;
+      }
+    }
     for (var i = 0; i < numRows; i++) {
       var r = rows[i];
       if (!String(r[0] || '').trim() && !String(r[1] || '').trim() && !String(r[2] || '').trim()) continue;
+      var oldUn = String(r[1] || '').trim();
+      if (!isCleanUsername_(oldUn.toLowerCase())) {
+        var newUn = buildCleanUsername_(String(r[2] || oldUn), String(r[5] || ''), usedUsernames);
+        r[1] = newUn;
+        usedUsernames[newUn.toLowerCase()] = true;
+      }
       r[4] = normalizeUserRole_(r[4]);
       r[6] = r[4] === 'ADMIN' ? 'OUI' : 'NON';
       r[7] = r[4] === 'ADMIN' ? 'OUI' : ((r[7] === '' || r[7] === undefined || toBool_(r[7])) ? 'OUI' : 'NON');
@@ -686,14 +708,14 @@ function consolidateAndStyleUsersSheet_(ss) {
       if (r[12] === undefined || r[12] === null) r[12] = '';
     }
     range.setValues(rows).setVerticalAlignment('middle');
-    // Assurer le format texte sur Nouveau PIN (pour préserver les zéros initiaux)
-    usersSheet.getRange(2, 13, Math.max(usersSheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+    // Assurer le format texte sur Code PIN et PIN Hash (pour préserver les zéros initiaux ex: 0428)
+    usersSheet.getRange(2, 13, Math.max(usersSheet.getMaxRows() - 1, 1), 1).setNumberFormat('@').setHorizontalAlignment('center');
     usersSheet.getRange(2, 4, Math.max(usersSheet.getMaxRows() - 1, 1), 1).setNumberFormat('@');
   }
 
   // 4. En-tête stylisé et largeurs propres
   styleSimpleHeaderSheet_(ss, SHEET_USERS, USERS_HEADERS, '#1E3A8A');
-  var widths = [120, 175, 150, 145, 118, 128, 118, 112, 122, 148, 148, 96, 158];
+  var widths = [110, 160, 155, 135, 118, 128, 114, 108, 122, 148, 148, 96, 118];
   for (var w = 0; w < widths.length; w++) {
     try {
       usersSheet.setColumnWidth(w + 1, widths[w]);
@@ -708,18 +730,21 @@ function consolidateAndStyleUsersSheet_(ss) {
   usersSheet.getRange(2, 5, maxRows, 1).setDataValidation(roleRule);
   usersSheet.getRange(2, 7, maxRows, 2).setDataValidation(yesNoRule);
   usersSheet.getRange(2, 9, maxRows, 1).setDataValidation(statusRule);
+  // Toujours formater Code PIN (M) en texte brut même sur les nouvelles lignes vides
+  usersSheet.getRange(2, 13, maxRows, 1).setNumberFormat('@').setHorizontalAlignment('center');
 
   // 6. Coloration conditionnelle : SUSPENDU = ligne rouge, EN_ATTENTE = ambre, ACTIF = vert, rôles colorés
+  var sep = getFormulaSeparator_(ss);
   var uRules = [
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=OR(UPPER(TRIM($I2))="SUSPENDU",UPPER(TRIM($I2))="BLOQUE",UPPER(TRIM($I2))="BLOQUÉ",UPPER(TRIM($I2))="INACTIF",UPPER(TRIM($I2))="FALSE",UPPER(TRIM($I2))="NON")')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($I2))="SUSPENDU",UPPER(TRIM($I2))="BLOQUE",UPPER(TRIM($I2))="BLOQUÉ",UPPER(TRIM($I2))="INACTIF",UPPER(TRIM($I2))="FALSE",UPPER(TRIM($I2))="NON")', sep))
       .setBackground('#FEE2E2')
       .setFontColor('#991B1B')
       .setBold(true)
       .setRanges([usersSheet.getRange(2, 1, maxRows, USERS_HEADERS.length)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=OR(UPPER(TRIM($I2))="EN_ATTENTE",UPPER(TRIM($I2))="PENDING")')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($I2))="EN_ATTENTE",UPPER(TRIM($I2))="PENDING")', sep))
       .setBackground('#FEF3C7')
       .setFontColor('#92400E')
       .setBold(true)
@@ -999,7 +1024,8 @@ function applyBonsConditionalFormatting_(sheet, lastCol, layout) {
   // Priorité 1 : lignes supprimées en rouge (toujours au-dessus des autres règles)
   if (layout.remarks >= 0) {
     var remLetter = colIndexToLetter_(layout.remarks);
-    var deletedFormula = '=OR(LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIMÉ",LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIME")';
+    var sep = getFormulaSeparator_(sheet.getParent());
+    var deletedFormula = localizeFormula_('=OR(LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIMÉ",LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIME")', sep);
     rules.push(
       SpreadsheetApp.newConditionalFormatRule()
         .whenFormulaSatisfied(deletedFormula)
@@ -1137,16 +1163,61 @@ function colIndexToLetter_(indexZeroBased) {
   return letter;
 }
 
+function getFormulaSeparator_(ss) {
+  try {
+    var locale = String((ss && ss.getSpreadsheetLocale && ss.getSpreadsheetLocale()) || '').toLowerCase();
+    var semicolonPrefixes = [
+      'fr', 'es', 'de', 'it', 'pt', 'nl', 'pl', 'ru', 'tr', 'cs', 'sk', 'hu',
+      'ro', 'bg', 'el', 'sv', 'da', 'nb', 'nn', 'no', 'fi', 'ca', 'hr', 'sl', 'uk', 'vi', 'id'
+    ];
+    for (var i = 0; i < semicolonPrefixes.length; i++) {
+      var p = semicolonPrefixes[i];
+      if (locale === p || locale.indexOf(p + '_') === 0 || locale.indexOf(p + '-') === 0) {
+        return ';';
+      }
+    }
+    return ',';
+  } catch (e) {
+    return ',';
+  }
+}
+
+function localizeFormula_(formula, sep) {
+  if (!formula || sep === ',') return formula;
+  var out = '';
+  var inQuote = false;
+  for (var i = 0; i < formula.length; i++) {
+    var ch = formula.charAt(i);
+    if (ch === '"') {
+      if (inQuote && i + 1 < formula.length && formula.charAt(i + 1) === '"') {
+        out += '""';
+        i++;
+      } else {
+        inQuote = !inQuote;
+        out += ch;
+      }
+    } else if (ch === ',' && !inQuote) {
+      out += sep;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function setFormulaLocale_(range, formula, ss) {
+  var sep = getFormulaSeparator_(ss);
+  return range.setFormula(localizeFormula_(formula, sep));
+}
+
 /**
- * Crée ou met à jour un compte utilisateur avec PIN à 6 chiffres haché (SHA-256 salé).
- * Exécutez-la depuis une fonction temporaire ou la console Apps Script en passant votre propre PIN :
- *   createOrUpdateUser('USR-ADMIN-01', 'admin', 'Administrateur', '<VOTRE_PIN_6_CHIFFRES>', 'ADMIN', 'Agadir', true, true);
- *   createOrUpdateUser('USR-AGENT-01', 'omar.casa', 'Omar', '<VOTRE_PIN_6_CHIFFRES>', 'USER', 'Casablanca', false, true);
+ * Crée ou met à jour un compte utilisateur avec PIN à 4 chiffres
+ * (stocké haché en colonne D pour l'authentification et visible en colonne M "Code PIN" pour l'admin).
  */
-function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity, canDelete, canValidate) {
-  var cleanPin = String(pin6Digits || '').trim();
-  if (!/^\d{6}$/.test(cleanPin)) {
-    throw new Error('Le code PIN doit contenir exactement 6 chiffres.');
+function createOrUpdateUser(userId, username, name, pin4Digits, role, agencyCity, canDelete, canValidate) {
+  var cleanPin = String(pin4Digits || '').trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new Error('Le code PIN doit contenir exactement 4 chiffres.');
   }
   var normalizedRole = normalizeUserRole_(role);
 
@@ -1158,11 +1229,14 @@ function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity
 
   var data = sheet.getDataRange().getValues();
   var targetRow = -1;
+  var existingUsernames = {};
   for (var i = 1; i < data.length; i++) {
+    var rowUn = String(data[i][1] || '').trim().toLowerCase();
     if ((userId && String(data[i][0]).trim() === String(userId).trim()) ||
-        String(data[i][1]).trim().toLowerCase() === String(username).trim().toLowerCase()) {
+        (username && rowUn === String(username).trim().toLowerCase())) {
       targetRow = i + 1;
-      break;
+    } else if (rowUn) {
+      existingUsernames[rowUn] = true;
     }
   }
 
@@ -1173,38 +1247,48 @@ function createOrUpdateUser(userId, username, name, pin6Digits, role, agencyCity
       : generateNextCleanUserId_(sheet, normalizedRole);
   }
 
+  var cleanCity = String(agencyCity || '').trim() || 'Agence';
+  var cleanName = String(name || '').trim() || String(username || '').trim();
+  var finalUsername = String(username || '').trim();
+  if (!finalUsername || !isCleanUsername_(finalUsername.toLowerCase())) {
+    finalUsername = buildCleanUsername_(cleanName, cleanCity, existingUsernames);
+  }
+
   var prevPinVersion = (targetRow > 0 && data[targetRow - 1].length > 11)
     ? Math.max(1, Number(data[targetRow - 1][11] || 1))
     : 0;
 
   var rowValues = [
     finalUserId,
-    String(username).trim(),
-    String(name).trim(),
+    finalUsername,
+    cleanName,
     pinHash,
     normalizedRole,
-    String(agencyCity || '').trim() || 'Agence',
+    cleanCity,
     normalizedRole === 'ADMIN' ? 'OUI' : (Boolean(canDelete) ? 'OUI' : 'NON'),
     normalizedRole === 'ADMIN' ? 'OUI' : (Boolean(canValidate) ? 'OUI' : 'NON'),
     'ACTIF',
     targetRow > 0 ? (data[targetRow - 1][9] || nowIso) : nowIso,
     targetRow > 0 ? (data[targetRow - 1][10] || '') : '',
     prevPinVersion + 1,
-    ''
+    cleanPin
   ];
 
+  var writeRow = targetRow > 0 ? targetRow : sheet.getLastRow() + 1;
   if (targetRow > 0) {
     sheet.getRange(targetRow, 1, 1, USERS_HEADERS.length).setValues([rowValues]);
   } else {
     sheet.appendRow(rowValues);
+    writeRow = sheet.getLastRow();
   }
+  sheet.getRange(writeRow, 4).setNumberFormat('@');
+  sheet.getRange(writeRow, 13).setNumberFormat('@').setHorizontalAlignment('center');
   safeRefreshDerivedSheets_(ss);
 }
 
 /**
- * Déclencheur optionnel Google Sheets : détecte instantanément la saisie d'un
- * nouveau code PIN à 6 chiffres dans la colonne D (PIN Hash) ou M (Nouveau PIN),
- * le hache en SHA-256 salé et incrémente PIN Version pour déconnecter la session active.
+ * Déclencheur Google Sheets : détecte la modification du Code PIN (col M) ou de PIN Hash (col D),
+ * met à jour le hash SHA-256 salé et incrémente PIN Version pour déconnecter la session active.
  */
 function onEdit(e) {
   try {
@@ -1223,9 +1307,9 @@ function onEdit(e) {
 }
 
 /**
- * Détecte tout code PIN saisi en clair (6 chiffres) dans UTILISATEURS (col D ou col M),
- * le hache automatiquement, efface la colonne M et incrémente la colonne L (PIN Version).
- * Appelé aussi à chaque vérification de session/connexion (fonctionne même sans trigger).
+ * Détecte tout code PIN à 4 chiffres modifié dans UTILISATEURS (col M "Code PIN" ou col D),
+ * le hache automatiquement en col D, conserve le PIN lisible en col M pour l'admin,
+ * et incrémente la colonne L (PIN Version) pour révoquer immédiatement l'ancienne session.
  */
 function syncSheetPinEdits_(ss) {
   try {
@@ -1242,16 +1326,19 @@ function syncSheetPinEdits_(ss) {
       if (!String(r[0] || '').trim() && !String(r[1] || '').trim() && !String(r[2] || '').trim()) continue;
       var changed = false;
       var currentVersion = Math.max(1, Math.floor(Number(r[11]) || 1));
-      var rawNewPin = String(r[12] === null || r[12] === undefined ? '' : r[12]).trim();
+      var rawVisiblePin = String(r[12] === null || r[12] === undefined ? '' : r[12]).trim();
       var rawHashCol = String(r[3] === null || r[3] === undefined ? '' : r[3]).trim();
 
-      if (/^\d{6}$/.test(rawNewPin)) {
-        r[3] = hashPin_(rawNewPin);
-        r[12] = '';
-        r[11] = currentVersion + 1;
-        changed = true;
-      } else if (/^\d{6}$/.test(rawHashCol)) {
+      if (/^\d{4}$/.test(rawVisiblePin)) {
+        if (!rawHashCol || !verifyPinHash_(rawVisiblePin, rawHashCol)) {
+          r[3] = hashPin_(rawVisiblePin);
+          r[12] = rawVisiblePin;
+          r[11] = currentVersion + 1;
+          changed = true;
+        }
+      } else if (/^\d{4}$/.test(rawHashCol)) {
         r[3] = hashPin_(rawHashCol);
+        r[12] = rawHashCol;
         r[11] = currentVersion + 1;
         changed = true;
       } else if (!isFinite(Number(r[11])) || Number(r[11]) < 1) {
@@ -1267,7 +1354,7 @@ function syncSheetPinEdits_(ss) {
 
     if (modified > 0) {
       sheet.getRange(2, 4, numRows, 1).setNumberFormat('@');
-      sheet.getRange(2, 13, numRows, 1).setNumberFormat('@');
+      sheet.getRange(2, 13, numRows, 1).setNumberFormat('@').setHorizontalAlignment('center');
       range.setValues(rows);
       SpreadsheetApp.flush();
     }
@@ -1454,9 +1541,11 @@ function handleListAccounts_() {
 
 /**
  * Inscription manuelle depuis l'application :
- * Nom + Lieu de l'agence + Code PIN (6 chiffres).
+ * Nom + Lieu de l'agence + Code PIN (4 chiffres).
  * Enregistré dans UTILISATEURS avec le statut EN_ATTENTE jusqu'à validation
  * et attribution du rôle (ADMIN / SUPER_USER / USER) par l'administrateur sur Google Sheets.
+ * Le code PIN (4 chiffres) est enregistré en colonne M ("Code PIN") pour consultation/modification
+ * par l'administrateur sur le Sheet, et haché en colonne D pour l'authentification.
  */
 function handleRegisterAccount_(body) {
   var fullName = String(body.fullName || body.name || '').trim();
@@ -1477,11 +1566,11 @@ function handleRegisterAccount_(body) {
       message: 'Veuillez saisir le lieu de votre agence.'
     });
   }
-  if (!/^\d{6}$/.test(pin)) {
+  if (!/^\d{4}$/.test(pin)) {
     return jsonResponse_({
       success: false,
       code: 'VALIDATION_ERROR',
-      message: 'Le code PIN doit contenir exactement 6 chiffres.'
+      message: 'Le code PIN doit contenir exactement 4 chiffres.'
     });
   }
 
@@ -1491,16 +1580,14 @@ function handleRegisterAccount_(body) {
   ensureSheetDimensions_(sheet, 2, USERS_HEADERS.length);
   var values = sheet.getDataRange().getValues();
 
-  var slugName = slugify_(fullName);
-  var slugCity = slugify_(agencyCity);
-  var username = 'user.' + slugName + '.' + slugCity;
-
+  var existingUsernames = {};
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
     var rName = String(row[2] || '').trim().toLowerCase();
     var rCity = String(row[5] || '').trim().toLowerCase();
     var rUser = String(row[1] || '').trim().toLowerCase();
-    if (rUser === username.toLowerCase() || (rName === fullName.toLowerCase() && rCity === agencyCity.toLowerCase())) {
+    if (rUser) existingUsernames[rUser] = true;
+    if (rName === fullName.toLowerCase() && rCity === agencyCity.toLowerCase()) {
       return jsonResponse_({
         success: false,
         code: 'ACCOUNT_EXISTS',
@@ -1509,6 +1596,7 @@ function handleRegisterAccount_(body) {
     }
   }
 
+  var username = buildCleanUsername_(fullName, agencyCity, existingUsernames);
   var userId = generateNextCleanUserId_(sheet, 'USER');
   var pinHash = hashPin_(pin);
   var nowIso = formatIsoNow_();
@@ -1526,11 +1614,11 @@ function handleRegisterAccount_(body) {
     nowIso,
     '',
     1,
-    ''
+    pin
   ]);
   var newRowIdx = sheet.getLastRow();
   sheet.getRange(newRowIdx, 4).setNumberFormat('@');
-  sheet.getRange(newRowIdx, 13).setNumberFormat('@');
+  sheet.getRange(newRowIdx, 13).setNumberFormat('@').setHorizontalAlignment('center');
 
   appendHistory_(ss, {
     action: 'DEMANDE_COMPTE',
@@ -1539,7 +1627,7 @@ function handleRegisterAccount_(body) {
     oldVersion: 0,
     newVersion: 1,
     changedFields: 'Création compte en attente de validation',
-    details: 'Nom: ' + fullName + ' | Agence: ' + agencyCity + ' | Statut: EN_ATTENTE',
+    details: 'Nom: ' + fullName + ' | Identifiant: ' + username + ' | Agence: ' + agencyCity + ' | Statut: EN_ATTENTE',
     requestId: String(body.requestId || '').trim()
   });
 
@@ -1561,11 +1649,11 @@ function handleLogin_(body) {
   var userIdInput = String(body.userId || '').trim();
   var username = String(body.username || '').trim();
   var pin = String(body.pin || '').trim();
-  if ((!userIdInput && !username) || !/^\d{6}$/.test(pin)) {
+  if ((!userIdInput && !username) || !/^\d{4}$/.test(pin)) {
     return jsonResponse_({
       success: false,
       code: 'INVALID_CREDENTIALS',
-      message: 'Sélectionnez un compte et saisissez un code PIN à 6 chiffres.'
+      message: 'Sélectionnez un compte et saisissez un code PIN à 4 chiffres.'
     });
   }
 
@@ -1643,8 +1731,32 @@ function slugify_(val) {
     .replace(/[òóôõö]/g, 'o')
     .replace(/[ùúûü]/g, 'u')
     .replace(/[ç]/g, 'c')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'agent';
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '') || 'agent';
+}
+
+function isCleanUsername_(un) {
+  if (!un) return false;
+  if (un.indexOf('user.') === 0) return false;
+  if (un.indexOf('_') !== -1) return false;
+  return /^[a-z0-9]+(?:\.[a-z0-9]+)*$/.test(un);
+}
+
+function buildCleanUsername_(fullName, agencyCity, existingUsernames) {
+  var existing = existingUsernames || {};
+  var base = slugify_(fullName);
+  if (!existing[base]) return base;
+  var citySlug = slugify_(agencyCity);
+  if (citySlug && citySlug !== 'agent') {
+    var withCity = base + '.' + citySlug;
+    if (!existing[withCity]) return withCity;
+  }
+  var n = 2;
+  while (existing[base + n]) {
+    n++;
+  }
+  return base + n;
 }
 
 function shouldMaskVoucherAmountsForUser_(user, voucher) {
@@ -3478,16 +3590,16 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
     bonReelPhotoUri: 36, casePhotosJson: 37
   };
 
-  // Ligne 1 : Barre de résumé en direct (les données pures commencent à la ligne 3)
+  // Ligne 1 : Barre de résumé en direct (compatible FR/EN via setFormulaLocale_)
   sheet.getRange(1, 1, 1, 12).merge().setValue(bannerTitle);
-  sheet.getRange(1, 13).setFormula('=SUM(M3:M)');
-  sheet.getRange(1, 14).setFormula('=SUM(N3:N)');
-  sheet.getRange(1, 15).setFormula('=SUM(O3:O)');
-  sheet.getRange(1, 16).setFormula('=SUM(P3:P)');
-  sheet.getRange(1, 17).setFormula('=SUM(Q3:Q)');
+  setFormulaLocale_(sheet.getRange(1, 13), '=SUM(M3:M)', ss);
+  setFormulaLocale_(sheet.getRange(1, 14), '=SUM(N3:N)', ss);
+  setFormulaLocale_(sheet.getRange(1, 15), '=SUM(O3:O)', ss);
+  setFormulaLocale_(sheet.getRange(1, 16), '=SUM(P3:P)', ss);
+  setFormulaLocale_(sheet.getRange(1, 17), '=SUM(Q3:Q)', ss);
   sheet.getRange(1, 18).setValue('EUR');
-  sheet.getRange(1, 19, 1, 11).merge().setFormula('="Bons actifs : "&COUNTA(A3:A)&"  |  Livrés : "&COUNTIF(U3:U,"LIVRE")&"  |  Reste à encaisser : "&TEXT(SUM(Q3:Q),"#,##0.00")&" €"');
-  sheet.getRange(1, 30).setFormula('=SUM(AD3:AD)');
+  setFormulaLocale_(sheet.getRange(1, 19, 1, 11).merge(), '="Bons actifs : "&COUNTA(A3:A)&"  |  Livrés : "&COUNTIF(U3:U,"LIVRE")&"  |  Reste : "&ROUND(SUM(Q3:Q),2)&" €"', ss);
+  setFormulaLocale_(sheet.getRange(1, 30), '=SUM(AD3:AD)', ss);
   sheet.getRange(1, 31, 1, width - 30).merge().setValue('Synchronisé automatiquement depuis BONS (avec photos Google Drive)');
 
   sheet.getRange(1, 1, 1, width)
@@ -3681,6 +3793,10 @@ function rebuildParametersDashboard_(ss) {
     dash.getRange(rowIdx, startCol, 1, count).setNumberFormat('#,##0.0').setHorizontalAlignment('right');
   }
 
+  function setF(r, c, formula) {
+    return setFormulaLocale_(dash.getRange(r, c), formula, ss);
+  }
+
   // En-tête principal
   dash.getRange(curRow, 1, 1, colCount).merge()
     .setValue('LOYALIS TRANS — TABLEAU DE BORD & PARAMÈTRES GÉNÉRAUX (100% EURO €)')
@@ -3694,7 +3810,7 @@ function rebuildParametersDashboard_(ss) {
   curRow++;
 
   dash.getRange(curRow, 1, 1, colCount).merge()
-    .setValue('Calculs automatiques en direct • Devise unique : EUR (€) — Aucun Dirham • Dernière mise à jour : ' + formatIsoNow_())
+    .setValue('Calculs automatiques en direct (FR/EN) • Devise unique : EUR (€) • PIN 4 chiffres visible dans UTILISATEURS (col. M) • Maj : ' + formatIsoNow_())
     .setBackground('#EA580C')
     .setFontColor('#FFFFFF')
     .setFontWeight('bold')
@@ -3710,8 +3826,8 @@ function rebuildParametersDashboard_(ss) {
   var infoRows = [
     ['Nom de l\'agence', 'Loyalis Trans', 'Onglet maître (Sync App)', SHEET_BONS],
     ['Devise officielle', 'EUR (€) — 100% Euro', 'Onglet Maroc (actifs)', SHEET_BONS_MAROC],
-    ['Ancienne devise DH', 'Désactivée (convertie ÷ 10)', 'Onglet France (actifs)', SHEET_BONS_FRANCE],
-    ['Format ID utilisateurs', 'ADMIN-01 / USR-001, USR-002…', 'Onglet Comptes', SHEET_USERS],
+    ['Sécurité connexion', 'Code PIN à 4 chiffres (col. M UTILISATEURS)', 'Onglet France (actifs)', SHEET_BONS_FRANCE],
+    ['Identifiants comptes', 'prenom.nom (propre, ex: karim.benali)', 'Onglet Comptes', SHEET_USERS],
     ['Total comptes enregistrés', '=COUNTA(' + USR + '!A2:A)', 'Onglet Journal d\'audit', SHEET_HISTORY],
     ['Comptes actifs / attente / suspendus', '=COUNTIF(' + USR + '!I2:I,"ACTIF")&" actifs / "&COUNTIF(' + USR + '!I2:I,"EN_ATTENTE")&" en attente / "&COUNTIF(' + USR + '!I2:I,"SUSPENDU")&" suspendus"', 'Opérations journalisées', '=COUNTA(' + HST + '!A2:A)']
   ];
@@ -3720,13 +3836,13 @@ function rebuildParametersDashboard_(ss) {
     dash.getRange(curRow, 1).setValue(infoRows[ir][0]).setFontWeight('bold').setBackground('#F1F5F9');
     var v1 = infoRows[ir][1];
     dash.getRange(curRow, 2, 1, 3).merge().setBackground(rowBg);
-    if (String(v1).indexOf('=') === 0) dash.getRange(curRow, 2).setFormula(v1);
+    if (String(v1).indexOf('=') === 0) setF(curRow, 2, v1);
     else dash.getRange(curRow, 2).setValue(v1);
 
     dash.getRange(curRow, 5, 1, 2).merge().setValue(infoRows[ir][2]).setFontWeight('bold').setBackground('#F1F5F9');
     var v2 = infoRows[ir][3];
     dash.getRange(curRow, 7, 1, 2).merge().setBackground(rowBg);
-    if (String(v2).indexOf('=') === 0) dash.getRange(curRow, 7).setFormula(v2);
+    if (String(v2).indexOf('=') === 0) setF(curRow, 7, v2);
     else dash.getRange(curRow, 7).setValue(v2);
     dash.setRowHeight(curRow, 22);
     curRow++;
@@ -3759,11 +3875,11 @@ function rebuildParametersDashboard_(ss) {
     var bgK = ki === 10 ? '#ECFDF5' : (ki === 8 ? '#FEF2F2' : (ki === 6 ? '#EFF6FF' : ((ki % 2 === 0) ? '#FFFFFF' : '#F8FAFC')));
     dash.getRange(rIdx, 1, 1, colCount).setBackground(bgK);
     dash.getRange(rIdx, 1).setValue(k[0]).setFontWeight(isHighlight ? 'bold' : 'normal');
-    dash.getRange(rIdx, 2).setFormula(k[1]).setFontWeight(isHighlight ? 'bold' : 'normal');
-    dash.getRange(rIdx, 3).setFormula(k[2]).setFontWeight(isHighlight ? 'bold' : 'normal');
-    dash.getRange(rIdx, 4).setFormula('=B' + rIdx + '+C' + rIdx).setFontWeight('bold');
-    dash.getRange(rIdx, 5).setFormula('=IFERROR(B' + rIdx + '/D' + rIdx + ',0)');
-    dash.getRange(rIdx, 6).setFormula('=IFERROR(C' + rIdx + '/D' + rIdx + ',0)');
+    setF(rIdx, 2, k[1]).setFontWeight(isHighlight ? 'bold' : 'normal');
+    setF(rIdx, 3, k[2]).setFontWeight(isHighlight ? 'bold' : 'normal');
+    setF(rIdx, 4, '=B' + rIdx + '+C' + rIdx).setFontWeight('bold');
+    setF(rIdx, 5, '=IFERROR(B' + rIdx + '/D' + rIdx + ',0)');
+    setF(rIdx, 6, '=IFERROR(C' + rIdx + '/D' + rIdx + ',0)');
     dash.getRange(rIdx, 7).setValue(k[4]).setFontColor('#475569').setFontSize(9);
     dash.getRange(rIdx, 8).setValue('OK').setHorizontalAlignment('center').setFontColor('#166534').setFontWeight('bold');
     if (k[3] === 'eur') styleEuro(rIdx, 2, 3);
@@ -3786,9 +3902,9 @@ function rebuildParametersDashboard_(ss) {
     var rr = curRow;
     dash.getRange(rr, 1, 1, colCount).setBackground('#F1F5F9');
     dash.getRange(rr, 1).setValue(ratios[ri][0]).setFontWeight('bold');
-    dash.getRange(rr, 2).setFormula(ratios[ri][1]).setFontWeight('bold');
-    dash.getRange(rr, 3).setFormula(ratios[ri][2]).setFontWeight('bold');
-    dash.getRange(rr, 4).setFormula(ratios[ri][3]).setFontWeight('bold');
+    setF(rr, 2, ratios[ri][1]).setFontWeight('bold');
+    setF(rr, 3, ratios[ri][2]).setFontWeight('bold');
+    setF(rr, 4, ratios[ri][3]).setFontWeight('bold');
     dash.getRange(rr, 5, 1, 2).merge().setValue('—').setHorizontalAlignment('center').setFontColor('#64748B');
     dash.getRange(rr, 7).setValue(ratios[ri][5]).setFontColor('#475569').setFontSize(9);
     dash.getRange(rr, 8).setValue('LIVE').setHorizontalAlignment('center').setFontColor('#0369A1').setFontWeight('bold');
@@ -3815,13 +3931,13 @@ function rebuildParametersDashboard_(ss) {
     var sr = curRow;
     dash.getRange(sr, 1, 1, colCount).setBackground((si % 2 === 0) ? '#FFFFFF' : '#F8FAFC');
     dash.getRange(sr, 1).setValue(statusDefs[si][1] + ' (' + code + ')').setFontWeight('bold');
-    dash.getRange(sr, 2).setFormula('=COUNTIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '")');
-    dash.getRange(sr, 3).setFormula('=COUNTIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '")');
-    dash.getRange(sr, 4).setFormula('=B' + sr + '+C' + sr).setFontWeight('bold');
-    dash.getRange(sr, 5).setFormula('=IFERROR(D' + sr + '/$D$' + (stStart + statusDefs.length) + ',0)');
-    dash.getRange(sr, 6).setFormula('=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cColis + '3:' + cColis + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cColis + '3:' + cColis + ')');
-    dash.getRange(sr, 7).setFormula('=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
-    dash.getRange(sr, 8).setFormula('=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cRem + '3:' + cRem + ')');
+    setF(sr, 2, '=COUNTIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '")');
+    setF(sr, 3, '=COUNTIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '")');
+    setF(sr, 4, '=B' + sr + '+C' + sr).setFontWeight('bold');
+    setF(sr, 5, '=IFERROR(D' + sr + '/$D$' + (stStart + statusDefs.length) + ',0)');
+    setF(sr, 6, '=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cColis + '3:' + cColis + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cColis + '3:' + cColis + ')');
+    setF(sr, 7, '=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
+    setF(sr, 8, '=SUMIF(' + MA + '!' + cStat + '3:' + cStat + ',"' + code + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cStat + '3:' + cStat + ',"' + code + '",' + FR + '!' + cRem + '3:' + cRem + ')');
     styleInt(sr, 2, 3);
     stylePct(sr, 5, 1);
     styleInt(sr, 6, 1);
@@ -3829,17 +3945,16 @@ function rebuildParametersDashboard_(ss) {
     dash.setRowHeight(sr, 22);
     curRow++;
   }
-  // Total statuts
   var stEnd = curRow - 1;
   dash.getRange(curRow, 1, 1, colCount).setBackground('#E2E8F0').setFontWeight('bold');
   dash.getRange(curRow, 1).setValue('TOTAL STATUTS');
-  dash.getRange(curRow, 2).setFormula('=SUM(B' + stStart + ':B' + stEnd + ')');
-  dash.getRange(curRow, 3).setFormula('=SUM(C' + stStart + ':C' + stEnd + ')');
-  dash.getRange(curRow, 4).setFormula('=SUM(D' + stStart + ':D' + stEnd + ')');
-  dash.getRange(curRow, 5).setFormula('=SUM(E' + stStart + ':E' + stEnd + ')');
-  dash.getRange(curRow, 6).setFormula('=SUM(F' + stStart + ':F' + stEnd + ')');
-  dash.getRange(curRow, 7).setFormula('=SUM(G' + stStart + ':G' + stEnd + ')');
-  dash.getRange(curRow, 8).setFormula('=SUM(H' + stStart + ':H' + stEnd + ')');
+  setF(curRow, 2, '=SUM(B' + stStart + ':B' + stEnd + ')');
+  setF(curRow, 3, '=SUM(C' + stStart + ':C' + stEnd + ')');
+  setF(curRow, 4, '=SUM(D' + stStart + ':D' + stEnd + ')');
+  setF(curRow, 5, '=SUM(E' + stStart + ':E' + stEnd + ')');
+  setF(curRow, 6, '=SUM(F' + stStart + ':F' + stEnd + ')');
+  setF(curRow, 7, '=SUM(G' + stStart + ':G' + stEnd + ')');
+  setF(curRow, 8, '=SUM(H' + stStart + ':H' + stEnd + ')');
   styleInt(curRow, 2, 3);
   stylePct(curRow, 5, 1);
   styleInt(curRow, 6, 1);
@@ -3861,13 +3976,13 @@ function rebuildParametersDashboard_(ss) {
     var pr = curRow;
     dash.getRange(pr, 1, 1, colCount).setBackground((pi % 2 === 0) ? '#FFFFFF' : '#F8FAFC');
     dash.getRange(pr, 1).setValue(payDefs[pi][1] + ' (' + pCode + ')').setFontWeight('bold');
-    dash.getRange(pr, 2).setFormula('=COUNTIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '")');
-    dash.getRange(pr, 3).setFormula('=COUNTIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '")');
-    dash.getRange(pr, 4).setFormula('=B' + pr + '+C' + pr).setFontWeight('bold');
-    dash.getRange(pr, 5).setFormula('=IFERROR(D' + pr + '/$D$' + (pStart + payDefs.length) + ',0)');
-    dash.getRange(pr, 6).setFormula('=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
-    dash.getRange(pr, 7).setFormula('=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cAdv + '3:' + cAdv + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cAdv + '3:' + cAdv + ')');
-    dash.getRange(pr, 8).setFormula('=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cRem + '3:' + cRem + ')');
+    setF(pr, 2, '=COUNTIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '")');
+    setF(pr, 3, '=COUNTIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '")');
+    setF(pr, 4, '=B' + pr + '+C' + pr).setFontWeight('bold');
+    setF(pr, 5, '=IFERROR(D' + pr + '/$D$' + (pStart + payDefs.length) + ',0)');
+    setF(pr, 6, '=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
+    setF(pr, 7, '=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cAdv + '3:' + cAdv + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cAdv + '3:' + cAdv + ')');
+    setF(pr, 8, '=SUMIF(' + MA + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cPaySt + '3:' + cPaySt + ',"' + pCode + '",' + FR + '!' + cRem + '3:' + cRem + ')');
     styleInt(pr, 2, 3);
     stylePct(pr, 5, 1);
     styleEuro(pr, 6, 3);
@@ -3877,13 +3992,13 @@ function rebuildParametersDashboard_(ss) {
   var pEnd = curRow - 1;
   dash.getRange(curRow, 1, 1, colCount).setBackground('#E2E8F0').setFontWeight('bold');
   dash.getRange(curRow, 1).setValue('TOTAL PAIEMENTS');
-  dash.getRange(curRow, 2).setFormula('=SUM(B' + pStart + ':B' + pEnd + ')');
-  dash.getRange(curRow, 3).setFormula('=SUM(C' + pStart + ':C' + pEnd + ')');
-  dash.getRange(curRow, 4).setFormula('=SUM(D' + pStart + ':D' + pEnd + ')');
-  dash.getRange(curRow, 5).setFormula('=SUM(E' + pStart + ':E' + pEnd + ')');
-  dash.getRange(curRow, 6).setFormula('=SUM(F' + pStart + ':F' + pEnd + ')');
-  dash.getRange(curRow, 7).setFormula('=SUM(G' + pStart + ':G' + pEnd + ')');
-  dash.getRange(curRow, 8).setFormula('=SUM(H' + pStart + ':H' + pEnd + ')');
+  setF(curRow, 2, '=SUM(B' + pStart + ':B' + pEnd + ')');
+  setF(curRow, 3, '=SUM(C' + pStart + ':C' + pEnd + ')');
+  setF(curRow, 4, '=SUM(D' + pStart + ':D' + pEnd + ')');
+  setF(curRow, 5, '=SUM(E' + pStart + ':E' + pEnd + ')');
+  setF(curRow, 6, '=SUM(F' + pStart + ':F' + pEnd + ')');
+  setF(curRow, 7, '=SUM(G' + pStart + ':G' + pEnd + ')');
+  setF(curRow, 8, '=SUM(H' + pStart + ':H' + pEnd + ')');
   styleInt(curRow, 2, 3);
   stylePct(curRow, 5, 1);
   styleEuro(curRow, 6, 3);
@@ -3903,13 +4018,13 @@ function rebuildParametersDashboard_(ss) {
     var mr = curRow;
     dash.getRange(mr, 1, 1, colCount).setBackground((mi % 2 === 0) ? '#FFFFFF' : '#F8FAFC');
     dash.getRange(mr, 1).setValue(mDefs[mi][1] + ' (' + mCode + ')').setFontWeight('bold');
-    dash.getRange(mr, 2).setFormula('=COUNTIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '")');
-    dash.getRange(mr, 3).setFormula('=COUNTIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '")');
-    dash.getRange(mr, 4).setFormula('=B' + mr + '+C' + mr).setFontWeight('bold');
-    dash.getRange(mr, 5).setFormula('=IFERROR(D' + mr + '/$D$' + (mStart + mDefs.length) + ',0)');
-    dash.getRange(mr, 6).setFormula('=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
-    dash.getRange(mr, 7).setFormula('=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cAdv + '3:' + cAdv + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cAdv + '3:' + cAdv + ')');
-    dash.getRange(mr, 8).setFormula('=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cRem + '3:' + cRem + ')');
+    setF(mr, 2, '=COUNTIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '")');
+    setF(mr, 3, '=COUNTIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '")');
+    setF(mr, 4, '=B' + mr + '+C' + mr).setFontWeight('bold');
+    setF(mr, 5, '=IFERROR(D' + mr + '/$D$' + (mStart + mDefs.length) + ',0)');
+    setF(mr, 6, '=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
+    setF(mr, 7, '=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cAdv + '3:' + cAdv + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cAdv + '3:' + cAdv + ')');
+    setF(mr, 8, '=SUMIF(' + MA + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cPayM + '3:' + cPayM + ',"' + mCode + '",' + FR + '!' + cRem + '3:' + cRem + ')');
     styleInt(mr, 2, 3);
     stylePct(mr, 5, 1);
     styleEuro(mr, 6, 3);
@@ -3919,13 +4034,13 @@ function rebuildParametersDashboard_(ss) {
   var mEnd = curRow - 1;
   dash.getRange(curRow, 1, 1, colCount).setBackground('#E2E8F0').setFontWeight('bold');
   dash.getRange(curRow, 1).setValue('TOTAL MODES');
-  dash.getRange(curRow, 2).setFormula('=SUM(B' + mStart + ':B' + mEnd + ')');
-  dash.getRange(curRow, 3).setFormula('=SUM(C' + mStart + ':C' + mEnd + ')');
-  dash.getRange(curRow, 4).setFormula('=SUM(D' + mStart + ':D' + mEnd + ')');
-  dash.getRange(curRow, 5).setFormula('=SUM(E' + mStart + ':E' + mEnd + ')');
-  dash.getRange(curRow, 6).setFormula('=SUM(F' + mStart + ':F' + mEnd + ')');
-  dash.getRange(curRow, 7).setFormula('=SUM(G' + mStart + ':G' + mEnd + ')');
-  dash.getRange(curRow, 8).setFormula('=SUM(H' + mStart + ':H' + mEnd + ')');
+  setF(curRow, 2, '=SUM(B' + mStart + ':B' + mEnd + ')');
+  setF(curRow, 3, '=SUM(C' + mStart + ':C' + mEnd + ')');
+  setF(curRow, 4, '=SUM(D' + mStart + ':D' + mEnd + ')');
+  setF(curRow, 5, '=SUM(E' + mStart + ':E' + mEnd + ')');
+  setF(curRow, 6, '=SUM(F' + mStart + ':F' + mEnd + ')');
+  setF(curRow, 7, '=SUM(G' + mStart + ':G' + mEnd + ')');
+  setF(curRow, 8, '=SUM(H' + mStart + ':H' + mEnd + ')');
   styleInt(curRow, 2, 3);
   stylePct(curRow, 5, 1);
   styleEuro(curRow, 6, 3);
@@ -3955,15 +4070,15 @@ function rebuildParametersDashboard_(ss) {
     var isDevCheck = (ci === checks.length - 1);
     dash.getRange(cr, 1, 1, colCount).setBackground(isDevCheck ? '#ECFDF5' : ((ci % 2 === 0) ? '#FFFFFF' : '#F8FAFC'));
     dash.getRange(cr, 1).setValue(ch[0]).setFontWeight(isDevCheck ? 'bold' : 'normal');
-    if (String(ch[1]).indexOf('=') === 0) { dash.getRange(cr, 2).setFormula(ch[1]); styleInt(cr, 2, 1); }
+    if (String(ch[1]).indexOf('=') === 0) { setF(cr, 2, ch[1]); styleInt(cr, 2, 1); }
     else dash.getRange(cr, 2).setValue(ch[1]).setHorizontalAlignment('center');
-    if (String(ch[2]).indexOf('=') === 0) { dash.getRange(cr, 3).setFormula(ch[2]); styleInt(cr, 3, 1); }
+    if (String(ch[2]).indexOf('=') === 0) { setF(cr, 3, ch[2]); styleInt(cr, 3, 1); }
     else dash.getRange(cr, 3).setValue(ch[2]).setHorizontalAlignment('center');
-    dash.getRange(cr, 4).setFormula(ch[3].replace(/%R%/g, String(cr))).setFontWeight('bold');
+    setF(cr, 4, ch[3].replace(/%R%/g, String(cr))).setFontWeight('bold');
     styleInt(cr, 4, 1);
     dash.getRange(cr, 5).setValue(ch[4]).setHorizontalAlignment('center');
     if (String(ch[5]).indexOf('=') === 0) {
-      dash.getRange(cr, 6).setFormula(ch[5].replace(/%R%/g, String(cr))).setHorizontalAlignment('center').setFontWeight('bold').setFontColor('#166534');
+      setF(cr, 6, ch[5].replace(/%R%/g, String(cr))).setHorizontalAlignment('center').setFontWeight('bold').setFontColor('#166534');
     } else {
       dash.getRange(cr, 6).setValue(ch[5]).setHorizontalAlignment('center').setFontColor('#475569');
     }
@@ -4007,13 +4122,13 @@ function rebuildParametersDashboard_(ss) {
       var rowC = curRow;
       dash.getRange(rowC, 1, 1, colCount).setBackground((ci2 % 2 === 0) ? '#FFFFFF' : '#F8FAFC');
       dash.getRange(rowC, 1).setValue(cityName).setFontWeight('bold');
-      dash.getRange(rowC, 2).setFormula('=COUNTIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '")');
-      dash.getRange(rowC, 3).setFormula('=COUNTIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '")');
-      dash.getRange(rowC, 4).setFormula('=B' + rowC + '+C' + rowC).setFontWeight('bold');
-      dash.getRange(rowC, 5).setFormula('=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cColis + '3:' + cColis + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cColis + '3:' + cColis + ')');
-      dash.getRange(rowC, 6).setFormula('=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cWeight + '3:' + cWeight + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cWeight + '3:' + cWeight + ')');
-      dash.getRange(rowC, 7).setFormula('=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
-      dash.getRange(rowC, 8).setFormula('=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cRem + '3:' + cRem + ')');
+      setF(rowC, 2, '=COUNTIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '")');
+      setF(rowC, 3, '=COUNTIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '")');
+      setF(rowC, 4, '=B' + rowC + '+C' + rowC).setFontWeight('bold');
+      setF(rowC, 5, '=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cColis + '3:' + cColis + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cColis + '3:' + cColis + ')');
+      setF(rowC, 6, '=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cWeight + '3:' + cWeight + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cWeight + '3:' + cWeight + ')');
+      setF(rowC, 7, '=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
+      setF(rowC, 8, '=SUMIF(' + MA + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + MA + '!' + cRem + '3:' + cRem + ')+SUMIF(' + FR + '!' + cDest + '3:' + cDest + ',"' + safeCity + '",' + FR + '!' + cRem + '3:' + cRem + ')');
       styleInt(rowC, 2, 4);
       styleDec(rowC, 6, 1);
       styleEuro(rowC, 7, 2);
@@ -4023,13 +4138,13 @@ function rebuildParametersDashboard_(ss) {
     var cEnd = curRow - 1;
     dash.getRange(curRow, 1, 1, colCount).setBackground('#E2E8F0').setFontWeight('bold');
     dash.getRange(curRow, 1).setValue('TOTAL (Top ' + topCities.length + ' villes)');
-    dash.getRange(curRow, 2).setFormula('=SUM(B' + cStart + ':B' + cEnd + ')');
-    dash.getRange(curRow, 3).setFormula('=SUM(C' + cStart + ':C' + cEnd + ')');
-    dash.getRange(curRow, 4).setFormula('=SUM(D' + cStart + ':D' + cEnd + ')');
-    dash.getRange(curRow, 5).setFormula('=SUM(E' + cStart + ':E' + cEnd + ')');
-    dash.getRange(curRow, 6).setFormula('=SUM(F' + cStart + ':F' + cEnd + ')');
-    dash.getRange(curRow, 7).setFormula('=SUM(G' + cStart + ':G' + cEnd + ')');
-    dash.getRange(curRow, 8).setFormula('=SUM(H' + cStart + ':H' + cEnd + ')');
+    setF(curRow, 2, '=SUM(B' + cStart + ':B' + cEnd + ')');
+    setF(curRow, 3, '=SUM(C' + cStart + ':C' + cEnd + ')');
+    setF(curRow, 4, '=SUM(D' + cStart + ':D' + cEnd + ')');
+    setF(curRow, 5, '=SUM(E' + cStart + ':E' + cEnd + ')');
+    setF(curRow, 6, '=SUM(F' + cStart + ':F' + cEnd + ')');
+    setF(curRow, 7, '=SUM(G' + cStart + ':G' + cEnd + ')');
+    setF(curRow, 8, '=SUM(H' + cStart + ':H' + cEnd + ')');
     styleInt(curRow, 2, 4);
     styleDec(curRow, 6, 1);
     styleEuro(curRow, 7, 2);
@@ -4060,9 +4175,9 @@ function rebuildParametersDashboard_(ss) {
     var uStatus = parseUserStatus_(ur[8]);
     var uStatusColor = uStatus === 'ACTIF' ? '#166534' : (uStatus === 'EN_ATTENTE' ? '#92400E' : '#991B1B');
     dash.getRange(rowU, 5).setValue(uStatus).setHorizontalAlignment('center').setFontColor(uStatusColor).setFontWeight('bold');
-    dash.getRange(rowU, 6).setFormula('=COUNTIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
-    dash.getRange(rowU, 7).setFormula('=COUNTIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
-    dash.getRange(rowU, 8).setFormula('=SUMIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
+    setF(rowU, 6, '=COUNTIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
+    setF(rowU, 7, '=COUNTIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '")');
+    setF(rowU, 8, '=SUMIF(' + MA + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + MA + '!' + cPrice + '3:' + cPrice + ')+SUMIF(' + FR + '!' + cUser + '3:' + cUser + ',"' + safeUid + '",' + FR + '!' + cPrice + '3:' + cPrice + ')');
     styleInt(rowU, 6, 2);
     styleEuro(rowU, 8, 1);
     dash.setRowHeight(rowU, 22);
@@ -4073,9 +4188,9 @@ function rebuildParametersDashboard_(ss) {
     var uEnd = curRow - 1;
     dash.getRange(curRow, 1, 1, colCount).setBackground('#E2E8F0').setFontWeight('bold');
     dash.getRange(curRow, 1, 1, 5).merge().setValue('TOTAL AGENTS (' + userCount + ')');
-    dash.getRange(curRow, 6).setFormula('=SUM(F' + uStart + ':F' + uEnd + ')');
-    dash.getRange(curRow, 7).setFormula('=SUM(G' + uStart + ':G' + uEnd + ')');
-    dash.getRange(curRow, 8).setFormula('=SUM(H' + uStart + ':H' + uEnd + ')');
+    setF(curRow, 6, '=SUM(F' + uStart + ':F' + uEnd + ')');
+    setF(curRow, 7, '=SUM(G' + uStart + ':G' + uEnd + ')');
+    setF(curRow, 8, '=SUM(H' + uStart + ':H' + uEnd + ')');
     styleInt(curRow, 6, 2);
     styleEuro(curRow, 8, 1);
     dash.setRowHeight(curRow, 24);
@@ -4083,6 +4198,6 @@ function rebuildParametersDashboard_(ss) {
     dash.getRange(curRow, 1, 1, colCount).merge().setValue('Aucun utilisateur enregistré.').setHorizontalAlignment('center').setFontColor('#64748B');
   }
 
-  return { rebuilt: true, rows: curRow, topCities: topCities.length, users: userCount };
+  return { rebuilt: true, rows: curRow, topCities: topCities.length, users: userCount, formulaSeparator: getFormulaSeparator_(ss) };
 }
 

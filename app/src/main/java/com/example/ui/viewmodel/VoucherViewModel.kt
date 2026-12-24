@@ -51,6 +51,11 @@ enum class StatsPeriod(val label: String) {
     CUSTOM("Personnalisé")
 }
 
+enum class StatsStatusScope(val label: String) {
+    ALL("Tous les bons"),
+    MINE("Mes bons")
+}
+
 class VoucherViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
@@ -151,18 +156,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     // Rentabilité / Stats Date Filters
     val statsPeriod = MutableStateFlow(StatsPeriod.ALL)
+    val statsStatusScope = MutableStateFlow(StatsStatusScope.ALL)
     val statsCustomStartDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
     val statsCustomEndDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
 
-    val statsFilteredVouchers: StateFlow<List<Voucher>> = combine(
-        combine(rawVouchers, _currentSession) { vouchers, session ->
-            // Le profil USER voit uniquement ses propres statistiques ; ADMIN et SUPER_USER voient tout.
-            if (session?.isRegularUser == true) {
-                vouchers.filter { it.isOwnedBy(session) }
-            } else {
-                vouchers
-            }
-        },
+    private val periodFilteredAllVouchers: StateFlow<List<Voucher>> = combine(
+        rawVouchers,
         statsPeriod,
         statsCustomStartDate,
         statsCustomEndDate
@@ -192,6 +191,30 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 val e = if (endDate.isNotBlank()) endDate else "2099-12-31"
                 vouchers.filter { it.date in s..e }
             }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Chiffres financiers : USER voit uniquement ses propres chiffres ; ADMIN et SUPER_USER voient tout.
+    val statsFilteredVouchers: StateFlow<List<Voucher>> = combine(
+        periodFilteredAllVouchers,
+        _currentSession
+    ) { vouchers, session ->
+        if (session?.isRegularUser == true) {
+            vouchers.filter { it.isOwnedBy(session) }
+        } else {
+            vouchers
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Statuts d'acheminement & colis : tous les profils peuvent basculer entre "Tous les bons" et "Mes bons".
+    val statsStatusFilteredVouchers: StateFlow<List<Voucher>> = combine(
+        periodFilteredAllVouchers,
+        statsStatusScope,
+        _currentSession
+    ) { vouchers, scope, session ->
+        when (scope) {
+            StatsStatusScope.ALL -> vouchers
+            StatsStatusScope.MINE -> if (session != null) vouchers.filter { it.isOwnedBy(session) } else emptyList()
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -443,8 +466,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             authError.value = "Veuillez saisir le lieu de votre agence."
             return
         }
-        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
-            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+        if (!cleanPin.matches(Regex("^\\d{4}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 4 chiffres."
             return
         }
         if (cleanPin != cleanConfirm) {
@@ -478,8 +501,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             authError.value = "Veuillez sélectionner votre compte."
             return
         }
-        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
-            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+        if (!cleanPin.matches(Regex("^\\d{4}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 4 chiffres."
             return
         }
 
@@ -558,8 +581,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             authError.value = "Veuillez saisir votre identifiant."
             return
         }
-        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
-            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+        if (!cleanPin.matches(Regex("^\\d{4}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 4 chiffres."
             return
         }
 
@@ -595,8 +618,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             authError.value = "Veuillez saisir l'identifiant administrateur."
             return
         }
-        if (!cleanPin.matches(Regex("^\\d{6}$"))) {
-            authError.value = "Le code PIN doit contenir exactement 6 chiffres."
+        if (!cleanPin.matches(Regex("^\\d{4}$"))) {
+            authError.value = "Le code PIN doit contenir exactement 4 chiffres."
             return
         }
 

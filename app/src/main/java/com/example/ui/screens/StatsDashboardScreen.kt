@@ -38,6 +38,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import com.example.ui.viewmodel.StatsPeriod
+import com.example.ui.viewmodel.StatsStatusScope
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -74,22 +75,31 @@ fun StatsDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val vouchers by viewModel.statsFilteredVouchers.collectAsState()
+    val statusVouchers by viewModel.statsStatusFilteredVouchers.collectAsState()
+    val selectedStatusScope by viewModel.statsStatusScope.collectAsState()
     val selectedPeriod by viewModel.statsPeriod.collectAsState()
     val customStart by viewModel.statsCustomStartDate.collectAsState()
     val customEnd by viewModel.statsCustomEndDate.collectAsState()
     val currentSession by viewModel.currentSession.collectAsState()
     val isPersonalStatsOnly = currentSession?.isRegularUser == true
+    val accountDisplayName = currentSession?.name?.trim()?.takeIf { it.isNotBlank() }
+        ?: currentSession?.username?.trim()?.takeIf { it.isNotBlank() }
+        ?: "mon compte"
 
-    // Financial KPIs (tout converti en EUR : 10 DH = 1 €)
+    // Financial KPIs (tout converti en EUR : 10 DH = 1 € — strictement personnels pour USER)
     val totalRevenue = vouchers.sumOf { it.totalPriceEur }
     val totalCollected = vouchers.sumOf { it.advanceAmountEur }
     val totalRemaining = vouchers.sumOf { it.remainingAmountEur }
     val totalExternalCost = vouchers.filter { it.isExternalTransport }.sumOf { it.externalCostEur }
     val netMargin = totalRevenue - totalExternalCost
 
-    // Physical KPIs
+    // Physical KPIs (scope financier pour rester cohérent avec les KPI ci-dessus)
     val totalWeightKg = vouchers.sumOf { it.totalWeightKg }
     val totalPackages = vouchers.sumOf { it.totalColis }
+
+    // Physical KPIs pour la répartition par statut (selon le choix Tous les bons / Mes bons)
+    val statusTotalPackages = statusVouchers.sumOf { it.totalColis }
+    val statusTotalWeightKg = statusVouchers.sumOf { it.totalWeightKg }
 
     // Breakdown by destination (nombre de bons, total colis réel, recettes en EUR)
     val destinationBreakdown = vouchers.groupBy { it.destinationCity }
@@ -103,8 +113,8 @@ fun StatsDashboardScreen(
         .toList()
         .sortedWith(compareByDescending<Pair<String, Triple<Int, Int, Double>>> { it.second.second }.thenByDescending { it.second.first })
 
-    // Breakdown by status
-    val statusBreakdown = vouchers.groupBy { it.status }
+    // Breakdown by status (accessible à tous les profils en "Tous les bons" ou "Mes bons")
+    val statusBreakdown = statusVouchers.groupBy { it.status }
         .mapValues { it.value.size }
 
     Scaffold(
@@ -122,16 +132,21 @@ fun StatsDashboardScreen(
                         Icon(Icons.Default.BarChart, contentDescription = null, tint = SafetyOrange)
                         Column {
                             Text(
-                                text = "Statistiques & Rentabilité",
+                                text = if (isPersonalStatsOnly) {
+                                    "Statistiques & Rentabilité de \"$accountDisplayName\""
+                                } else {
+                                    "Statistiques & Rentabilité"
+                                },
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
+                                fontSize = if (isPersonalStatsOnly) 14.5.sp else 17.sp,
                                 color = TextPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
+                                lineHeight = 18.sp,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (isPersonalStatsOnly) {
                                 Text(
-                                    text = "Vos statistiques personnelles",
+                                    text = "Chiffres financiers personnels uniquement",
                                     fontSize = 11.sp,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -195,7 +210,7 @@ fun StatsDashboardScreen(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "${vouchers.size} bon(s)",
+                                text = if (isPersonalStatsOnly) "${vouchers.size} bon(s) (mes chiffres)" else "${vouchers.size} bon(s)",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SafetyOrange
@@ -298,7 +313,14 @@ fun StatsDashboardScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("MARGE NETTE (BÉNÉFICE €)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
+                                Text(
+                                    text = if (isPersonalStatsOnly) "MARGE NETTE — $accountDisplayName (€)" else "MARGE NETTE (BÉNÉFICE €)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = Formatters.formatEuro(netMargin),
                                     fontWeight = FontWeight.Black,
@@ -393,10 +415,55 @@ fun StatsDashboardScreen(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "Répartition par Statut d'Acheminement",
+                        text = "Répartition par Statut d'Acheminement — ${selectedStatusScope.label}",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatsStatusScope.values().forEach { scope ->
+                            val isSelected = selectedStatusScope == scope
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.statsStatusScope.value = scope },
+                                label = {
+                                    Text(
+                                        text = scope.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SafetyOrange,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = ObsidianDarkest,
+                                    labelColor = TextSecondary
+                                ),
+                                modifier = Modifier.testTag(
+                                    if (scope == StatsStatusScope.ALL) "stats_status_scope_all" else "stats_status_scope_mine"
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Text(
+                        text = "${statusVouchers.size} bon(s) • $statusTotalPackages colis • ${"%.1f".format(statusTotalWeightKg)} kg",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondary
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -410,7 +477,7 @@ fun StatsDashboardScreen(
                     ).forEach { (key, pair) ->
                         val (label, color) = pair
                         val count = statusBreakdown[key] ?: 0
-                        val percent = if (vouchers.isNotEmpty()) (count.toFloat() / vouchers.size) else 0f
+                        val percent = if (statusVouchers.isNotEmpty()) (count.toFloat() / statusVouchers.size) else 0f
 
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             Row(
@@ -431,7 +498,7 @@ fun StatsDashboardScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(percent.coerceIn(0.02f, 1f))
+                                        .fillMaxWidth(if (count > 0) percent.coerceIn(0.02f, 1f) else 0f)
                                         .height(5.dp)
                                         .background(color)
                                 )
@@ -454,7 +521,7 @@ fun StatsDashboardScreen(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "Top Villes de Destination & Recettes",
+                        text = if (isPersonalStatsOnly) "Mes Destinations & Recettes" else "Top Villes de Destination & Recettes",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = TextPrimary

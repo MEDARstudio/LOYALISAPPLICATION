@@ -413,11 +413,11 @@ fun LoginScreen(
                                 OutlinedTextField(
                                     value = pinInput,
                                     onValueChange = { input ->
-                                        pinInput = input.filter { it.isDigit() }.take(6)
+                                        pinInput = input.filter { it.isDigit() }.take(4)
                                         viewModel.authError.value = null
                                     },
-                                    label = { Text("Code PIN (6 chiffres)") },
-                                    placeholder = { Text("••••••") },
+                                    label = { Text("Code PIN (4 chiffres)") },
+                                    placeholder = { Text("••••") },
                                     leadingIcon = {
                                         Icon(Icons.Default.Lock, contentDescription = null, tint = SafetyOrange)
                                     },
@@ -435,7 +435,7 @@ fun LoginScreen(
                                     singleLine = true,
                                     supportingText = {
                                         Text(
-                                            text = "${pinInput.length}/6 chiffres",
+                                            text = "${pinInput.length}/4 chiffres",
                                             fontSize = 10.5.sp,
                                             color = TextSecondary
                                         )
@@ -454,7 +454,7 @@ fun LoginScreen(
                                     onClick = {
                                         viewModel.loginSelectedAccount(activeSelection.userId, pinInput)
                                     },
-                                    enabled = !authLoading && pinInput.length == 6,
+                                    enabled = !authLoading && pinInput.length == 4,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 50.dp)
@@ -711,11 +711,11 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = regPin,
                             onValueChange = { input ->
-                                regPin = input.filter { it.isDigit() }.take(6)
+                                regPin = input.filter { it.isDigit() }.take(4)
                                 viewModel.authError.value = null
                             },
-                            label = { Text("Code PIN (6 chiffres)") },
-                            placeholder = { Text("••••••") },
+                            label = { Text("Code PIN (4 chiffres)") },
+                            placeholder = { Text("••••") },
                             leadingIcon = {
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = SafetyOrange)
                             },
@@ -733,7 +733,7 @@ fun LoginScreen(
                             singleLine = true,
                             supportingText = {
                                 Text(
-                                    text = "${regPin.length}/6 chiffres",
+                                    text = "${regPin.length}/4 chiffres",
                                     fontSize = 10.5.sp,
                                     color = TextSecondary
                                 )
@@ -747,11 +747,11 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = regConfirmPin,
                             onValueChange = { input ->
-                                regConfirmPin = input.filter { it.isDigit() }.take(6)
+                                regConfirmPin = input.filter { it.isDigit() }.take(4)
                                 viewModel.authError.value = null
                             },
                             label = { Text("Confirmer le code PIN") },
-                            placeholder = { Text("••••••") },
+                            placeholder = { Text("••••") },
                             leadingIcon = {
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = SafetyOrange)
                             },
