@@ -187,36 +187,67 @@ jobs:
           java-version: "21"
 
       - name: Configurer Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Restaurer la clé officielle de signature
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           chmod +x ./gradlew
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+          printf "%s" "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+          if [ ! -s "$RUNNER_TEMP/my-upload-key.jks" ]; then
+            echo "::error::Le secret RELEASE_KEYSTORE_BASE64 est vide ou invalide (décodage échoué)."
+            exit 1
+          fi
 
       - name: Exécuter les tests unitaires
-        run: ./gradlew :app:testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs=-Xmx3g
+        run: |
+          if ! ./gradlew :app:testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs=-Xmx3g; then
+            python3 - <<'PY' || true
+          import glob, xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              try:
+                  root = ET.parse(path).getroot()
+                  for tc in root.findall("testcase"):
+                      for tag in ("failure", "error"):
+                          el = tc.find(tag)
+                          if el is not None:
+                              msg = (el.get("message") or "").replace("\n", " ").strip()[:240]
+                              print(f"::error::Test échoué : {tc.get('classname')}.{tc.get('name')} — {msg}")
+              except Exception:
+                  pass
+          PY
+            echo "::error::Les tests unitaires (:app:testDebugUnitTest) ont échoué."
+            exit 1
+          fi
 
       - name: Construire l'APK Release officiel
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon -Dorg.gradle.jvmargs=-Xmx3g
+        run: |
+          if ! ./gradlew :app:assembleRelease --no-daemon -Dorg.gradle.jvmargs=-Xmx3g; then
+            echo "::error::La compilation Release (:app:assembleRelease) a échoué. Vérifiez les logs de cette étape."
+            exit 1
+          fi
 
       - name: Vérifier l'intégrité et la signature de l'APK
         id: apk
         run: |
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           APK_NAME="loyalis-trans-v${{ steps.meta.outputs.name }}-b${{ steps.meta.outputs.code }}.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::APK introuvable : $APK_SRC"
+            exit 1
+          fi
           mkdir -p release-dist
           cp "$APK_SRC" "release-dist/$APK_NAME"
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
           if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner introuvable dans ANDROID_HOME/build-tools"
+            echo "::error::apksigner introuvable dans $SDK_DIR/build-tools"
             exit 1
           fi
           "$APKSIGNER" verify --print-certs "release-dist/$APK_NAME"
@@ -246,10 +277,13 @@ jobs:
           APP_ID: ${{ steps.meta.outputs.app_id }}
         run: |
           BODY=$(printf "### Loyalis Trans v%s (build %s)\n\n%s\n\n- **Vérification SHA-256** : \`%s\`\n- **Application ID** : \`%s\`\n- **Conservation des données** : installation par-dessus l'ancienne version sans perte de données." "$VERSION_NAME" "$VERSION_CODE" "$MSG" "$SHA256" "$APP_ID")
-          gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
+          if ! gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
             --title "Loyalis Trans v${VERSION_NAME} (build ${VERSION_CODE})" \
             --notes "$BODY" \
-            --target main
+            --target main; then
+            echo "::error::Échec de la création de la Release GitHub $TAG."
+            exit 1
+          fi
 
       - name: Mettre à jour update.json, app/build.gradle.kts et publier l'historique
         env:
@@ -319,6 +353,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add update.json app/build.gradle.kts
-          git commit -m "chore(release): publish v${VN} (build ${VC}) and update.json" || echo "Aucun changement à commiter."
-          git pull --rebase origin main || true
-          git push origin main
+          if git diff --cached --quiet; then
+            echo "Aucun changement à commiter."
+            exit 0
+          fi
+          git commit -m "chore(release): publish v${VN} (build ${VC}) and update.json"
+          if ! git pull --rebase origin main; then
+            git rebase --abort || true
+            echo "::error::Conflit lors de la synchronisation avec origin/main après la création de la Release v${VN}. Relancez un push après vérification de update.json."
+            exit 1
+          fi
+          if ! git push origin main; then
+            echo "::error::Échec du push de update.json et app/build.gradle.kts sur origin/main."
+            exit 1
+          fi
+
+

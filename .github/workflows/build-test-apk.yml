@@ -46,7 +46,7 @@ jobs:
           java-version: "21"
 
       - name: Configurer Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Vérifier les droits sur gradlew
         run: chmod +x ./gradlew
@@ -63,7 +63,7 @@ jobs:
           REQUESTED_VARIANT: ${{ github.event.inputs.build_variant || 'release' }}
         run: |
           if [ "$REQUESTED_VARIANT" = "release" ] && [ "$HAS_KEYSTORE" = "true" ]; then
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+            printf "%s" "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
             echo "variant=release" >> "$GITHUB_OUTPUT"
             echo "keystore_ready=true" >> "$GITHUB_OUTPUT"
           else
@@ -128,7 +128,7 @@ jobs:
           echo "- **SHA-256** : \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publier l'artefact téléchargeable (30 jours)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: loyalis-trans-test-apk-v${{ steps.version.outputs.name }}-b${{ steps.version.outputs.code }}
           path: dist-test/

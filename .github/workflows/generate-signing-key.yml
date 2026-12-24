@@ -70,7 +70,7 @@ jobs:
           echo "Téléchargez l'artefact privé ci-dessous (valable 1 jour), copiez les 3 fichiers dans vos GitHub Secrets, sauvegardez \`my-upload-key.jks\` sur votre ordinateur/clé USB, puis supprimez l'artefact." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Téléverser le pack privé (expire dans 1 jour)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: loyalis-signing-key-PRIVATE
           path: ${{ runner.temp }}/loyalis-key-bundle/
