@@ -1163,15 +1163,6 @@ private fun NativeAppVoucherView(
                             color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess
                         )
                     }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Montant :", fontSize = 12.sp, color = TextSecondary)
-                        Text("Confidentiel", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
-                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))

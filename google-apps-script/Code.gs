@@ -392,6 +392,7 @@ function upgradeLoyalisSheetV2() {
   var convRes = runSheetDhToEuroConversion_(false);
   var euroEnforceRes = enforceEuroOnlyOnBons_(ss);
   var userIdRes = migrateUserIds_(ss);
+  var ownerRepairRes = repairVoucherOwnersFromHistory_(ss);
   var styleRes = applySheetColorFormatting_(ss);
   var pinSyncRes = syncSheetPinEdits_(ss);
   var splitRes = syncCountrySheets_(ss);
@@ -402,6 +403,7 @@ function upgradeLoyalisSheetV2() {
     conversion: convRes,
     euroEnforced: euroEnforceRes,
     userIds: userIdRes,
+    repairedOwners: ownerRepairRes,
     formatting: styleRes,
     pinSyncUpdated: pinSyncRes,
     countrySheets: splitRes,
@@ -1369,7 +1371,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.9.2',
+    version: '2.9.3',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1390,9 +1392,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.9.2',
+        version: '2.9.3',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.9.2 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.9.3 • PIN 4 chiffres)'
       });
     }
 
@@ -1765,7 +1767,9 @@ function buildCleanUsername_(fullName, agencyCity, existingUsernames) {
 function shouldMaskVoucherAmountsForUser_(user, voucher) {
   if (!user || !voucher) return false;
   if (user.role !== 'USER') return false;
-  var isOwner = voucher.userId && user.userId && voucher.userId === user.userId;
+  var vOwner = String(voucher.userId || '').trim().toLowerCase();
+  var uId = String(user.userId || '').trim().toLowerCase();
+  var isOwner = Boolean(vOwner && uId && vOwner === uId);
   if (isOwner) return false;
   var paySt = normalizeForMatch_(voucher.paymentStatus || '');
   return paySt === 'paye';
@@ -1978,7 +1982,8 @@ function handleUpdateVoucher_(user, body) {
   var nowIso = formatIsoNow_();
   var updated = normalizeVoucherInput_(input);
   updated.trackingNumber = newTracking;
-  updated.userId = existing.userId; // Conserver le créateur d'origine
+  // Conserver strictement le créateur d'origine (repli sur l'historique CREATION si la cellule était vide)
+  updated.userId = String(existing.userId || '').trim() || findCreatorUserIdFromHistory_(ss, originalTracking) || '';
   updated.createdAt = existing.createdAt || nowIso;
   updated.updatedAt = nowIso;
   updated.updatedByUserId = user.userId;
@@ -2089,7 +2094,9 @@ function handleDeleteVoucher_(user, body) {
   }
 
   // SUPER_USER et USER : ne peuvent supprimer que leurs propres bons
-  if (!found.voucher.userId || found.voucher.userId !== user.userId) {
+  var delOwner = String(found.voucher.userId || '').trim().toLowerCase();
+  var delActor = String(user.userId || '').trim().toLowerCase();
+  if (!delOwner || delOwner !== delActor) {
     return jsonResponse_({
       success: false,
       code: 'FORBIDDEN',
@@ -2388,28 +2395,107 @@ function getBonsLayout_(sheet) {
     totalPrice: findIdx(['Prix Total (€)', 'Prix Total (DH)', 'Prix Total'], 14),
     advanceAmount: findIdx(['Avance Versée (€)', 'Avance Versée (DH)', 'Avance'], 15),
     remainingAmount: findIdx(['Reste à Payer (€)', 'Reste à Payer (DH)', 'Reste'], 16),
-    currency: findIdx(['Devise', 'Currency'], -1),
-    paymentStatus: findIdx(['Statut Paiement'], 17),
-    paymentMethod: findIdx(['Mode Règlement', 'Mode Paiement'], 18),
-    status: findIdx(['Statut Acheminement', 'Statut'], 19),
-    isValidated: findIdx(['Validé Direction'], 20),
-    validatedBy: findIdx(['Validé Par'], 21),
-    remarks: findIdx(['Remarque / Consigne', 'Remarque'], 22),
-    retrievalCode: findIdx(['Code Retrait'], 23),
-    pickupCin: findIdx(['CIN Retrait', 'Retrait CIN'], -1),
-    isExternalTransport: findIdx(['Transport Externe'], 25),
-    externalCarrierName: findIdx(['Transporteur Externe'], 26),
-    externalCarrierVoucherRef: findIdx(['Réf Bon Externe'], 27),
-    externalCost: findIdx(['Coût Sous-Traitance (€)', 'Coût Sous-Traitance (DH)', 'Coût'], 28),
-    detailArticles: findIdx(['Détail Articles', 'Articles'], 29),
-    userId: findIdx(['User ID'], 30),
-    createdAt: findIdx(['Créé Le'], 31),
-    updatedAt: findIdx(['Modifié Le'], 32),
-    updatedByUserId: findIdx(['Modifié Par (User ID)', 'Modifié Par'], 33),
-    version: findIdx(['Version'], 34),
-    bonReelPhotoUri: findIdx(['Photo Bon Réel', 'Photo Bon'], -1),
-    casePhotosJson: findIdx(['Photos Colis', 'Photo Colis'], -1)
+    currency: findIdx(['Devise', 'Currency'], 17),
+    paymentStatus: findIdx(['Statut Paiement'], 18),
+    paymentMethod: findIdx(['Mode Règlement', 'Mode Paiement'], 19),
+    status: findIdx(['Statut Acheminement', 'Statut'], 20),
+    isValidated: findIdx(['Validé Direction'], 21),
+    validatedBy: findIdx(['Validé Par'], 22),
+    remarks: findIdx(['Remarque / Consigne', 'Remarque'], 23),
+    retrievalCode: findIdx(['Code Retrait'], 24),
+    pickupCin: findIdx(['CIN Retrait', 'Retrait CIN'], 25),
+    isExternalTransport: findIdx(['Transport Externe'], 26),
+    externalCarrierName: findIdx(['Transporteur Externe'], 27),
+    externalCarrierVoucherRef: findIdx(['Réf Bon Externe'], 28),
+    externalCost: findIdx(['Coût Sous-Traitance (€)', 'Coût Sous-Traitance (DH)', 'Coût'], 29),
+    detailArticles: findIdx(['Détail Articles', 'Articles'], 30),
+    userId: (function () {
+      var exactCandidates = ['User ID', 'Créé Par (User ID)', 'Créé Par', 'Owner ID'];
+      for (var n = 0; n < exactCandidates.length; n++) {
+        var target = normalizeForMatch_(exactCandidates[n]);
+        for (var c = 0; c < normalized.length; c++) {
+          if (normalized[c] === target) return c;
+        }
+      }
+      return findIdxExcluding('User ID', 'Modifi', 31);
+    })(),
+    createdAt: findIdx(['Créé Le'], 32),
+    updatedAt: findIdx(['Modifié Le'], 33),
+    updatedByUserId: findIdx(['Modifié Par (User ID)', 'Modifié Par'], 34),
+    version: findIdx(['Version'], 35),
+    bonReelPhotoUri: findIdx(['Photo Bon Réel', 'Photo Bon'], 36),
+    casePhotosJson: findIdx(['Photos Colis', 'Photo Colis'], 37)
   };
+}
+
+function getCreatorMapFromHistory_(ss) {
+  var map = {};
+  try {
+    var histSheet = ss.getSheetByName(SHEET_HISTORY);
+    if (!histSheet || histSheet.getLastRow() < 2) return map;
+    var migrationMap = {};
+    try {
+      var rawMig = PropertiesService.getScriptProperties().getProperty('USER_ID_MIGRATION_MAP');
+      if (rawMig) migrationMap = JSON.parse(rawMig) || {};
+    } catch (ignoredMig) {}
+    var hVals = histSheet.getRange(2, 1, histSheet.getLastRow() - 1, 4).getValues();
+    for (var i = 0; i < hVals.length; i++) {
+      var action = normalizeForMatch_(hVals[i][1] || '');
+      if (action !== 'creation') continue;
+      var trackingKey = String(hVals[i][2] || '').trim().toLowerCase();
+      var rawUid = String(hVals[i][3] || '').trim();
+      if (!trackingKey || !rawUid) continue;
+      var resolvedUid = migrationMap[rawUid] ? String(migrationMap[rawUid]).trim() : rawUid;
+      if (!map[trackingKey] && resolvedUid) {
+        map[trackingKey] = resolvedUid;
+      }
+    }
+  } catch (err) {
+    Logger.log('getCreatorMapFromHistory_ warning: ' + err);
+  }
+  return map;
+}
+
+function findCreatorUserIdFromHistory_(ss, trackingNumber) {
+  var key = String(trackingNumber || '').trim().toLowerCase();
+  if (!key) return '';
+  var map = getCreatorMapFromHistory_(ss);
+  return map[key] || '';
+}
+
+function repairVoucherOwnersFromHistory_(ss) {
+  var repaired = 0;
+  try {
+    var bonsSheet = ss.getSheetByName(SHEET_BONS);
+    if (!bonsSheet || bonsSheet.getLastRow() < 2) return { repaired: 0 };
+    var creatorMap = getCreatorMapFromHistory_(ss);
+    var layout = getBonsLayout_(bonsSheet);
+    if (layout.tracking < 0 || layout.userId < 0 || layout.userId === layout.updatedByUserId) {
+      return { repaired: 0 };
+    }
+    var count = bonsSheet.getLastRow() - 1;
+    var trkVals = bonsSheet.getRange(2, layout.tracking + 1, count, 1).getValues();
+    var uidRange = bonsSheet.getRange(2, layout.userId + 1, count, 1);
+    var uidVals = uidRange.getValues();
+    var changed = false;
+    for (var i = 0; i < count; i++) {
+      var tKey = String(trkVals[i][0] || '').trim().toLowerCase();
+      if (!tKey || !creatorMap[tKey]) continue;
+      var currentUid = String(uidVals[i][0] || '').trim();
+      var trueCreator = creatorMap[tKey];
+      if (currentUid !== trueCreator) {
+        uidVals[i][0] = trueCreator;
+        changed = true;
+        repaired++;
+      }
+    }
+    if (changed) {
+      uidRange.setNumberFormat('@').setValues(uidVals);
+    }
+  } catch (err) {
+    Logger.log('repairVoucherOwnersFromHistory_ warning: ' + err);
+  }
+  return { repaired: repaired };
 }
 
 function formatTextColumns_(sheet, rowIndex, layout) {

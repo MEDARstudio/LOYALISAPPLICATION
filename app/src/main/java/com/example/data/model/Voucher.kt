@@ -175,7 +175,7 @@ data class Voucher(
 
     fun isOwnedBy(session: com.example.data.remote.UserSession?): Boolean {
         if (session == null || session.userId.isBlank() || userId.isBlank()) return false
-        return userId == session.userId
+        return userId.trim().equals(session.userId.trim(), ignoreCase = true)
     }
 
     fun canUserViewAmounts(session: com.example.data.remote.UserSession?): Boolean {

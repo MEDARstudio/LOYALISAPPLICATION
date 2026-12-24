@@ -88,7 +88,7 @@ object Formatters {
             $itemsText
             ------------------------------------
             💰 *RÉCAPITULATIF FINANCIER:*
-            ${if (voucher.amountsHidden) "• Montant: *Confidentiel*" else "• Prix Total TTC: *${formatCurrency(voucher.totalPrice, voucher.currency)}*\n            • Avance versée: ${formatCurrency(voucher.advanceAmount, voucher.currency)}\n            • *RESTE À PAYER:* *${formatCurrency(voucher.remainingAmount, voucher.currency)}*"}
+            ${if (voucher.amountsHidden) "• Statut: *${voucher.paymentStatus}*" else "• Prix Total TTC: *${formatCurrency(voucher.totalPrice, voucher.currency)}*\n            • Avance versée: ${formatCurrency(voucher.advanceAmount, voucher.currency)}\n            • *RESTE À PAYER:* *${formatCurrency(voucher.remainingAmount, voucher.currency)}*"}
             • Mode de paiement: ${voucher.paymentMethod} [${voucher.paymentStatus}]
             ------------------------------------
             *LOYALIS TRANS (Siège Casablanca)*
@@ -142,9 +142,7 @@ object Formatters {
         }
         sb.append("--------------------------------------------------------\n")
         sb.append("TOTAL COLIS : ${voucher.totalColis} pièce(s)   POIDS TOTAL : ${voucher.totalWeightKg} kg\n")
-        if (voucher.amountsHidden) {
-            sb.append("MONTANT TOTAL FACTURÉ   : Confidentiel\n")
-        } else {
+        if (!voucher.amountsHidden) {
             sb.append("MONTANT TOTAL FACTURÉ   : ${formatCurrency(voucher.totalPrice, voucher.currency)}\n")
             sb.append("AVANCE VERSÉE           : ${formatCurrency(voucher.advanceAmount, voucher.currency)}\n")
             sb.append(">> RESTE À PAYER        : ${formatCurrency(voucher.remainingAmount, voucher.currency)} <<\n")
@@ -185,11 +183,11 @@ object Formatters {
             sb.append(escape(v.recipientPhone)).append(";")
             sb.append(v.totalColis).append(";")
             sb.append(v.totalWeightKg).append(";")
-            sb.append(if (v.amountsHidden) "Confidentiel" else v.totalPrice).append(";")
-            sb.append(if (v.amountsHidden) "Confidentiel" else v.advanceAmount).append(";")
-            sb.append(if (v.amountsHidden) "Confidentiel" else v.remainingAmount).append(";")
+            sb.append(if (v.amountsHidden) "" else v.totalPrice).append(";")
+            sb.append(if (v.amountsHidden) "" else v.advanceAmount).append(";")
+            sb.append(if (v.amountsHidden) "" else v.remainingAmount).append(";")
             sb.append(escape(v.normalizedCurrency)).append(";")
-            sb.append(if (v.amountsHidden) "Confidentiel" else String.format(Locale.US, "%.2f", v.totalPriceEur)).append(";")
+            sb.append(if (v.amountsHidden) "" else String.format(Locale.US, "%.2f", v.totalPriceEur)).append(";")
             sb.append(escape(v.paymentStatus)).append(";")
             sb.append(escape(v.paymentMethod)).append(";")
             sb.append(escape(v.status)).append(";")

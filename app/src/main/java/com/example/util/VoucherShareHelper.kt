@@ -228,36 +228,46 @@ object VoucherShareHelper {
 
         paint.style = Paint.Style.FILL
         var fY = curY + 30f
-        paint.color = Color.rgb(15, 23, 42)
-        paint.textSize = 15f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("TOTAL À RÉGLER :", 46f, fY, paint)
+        if (showAmounts) {
+            paint.color = Color.rgb(15, 23, 42)
+            paint.textSize = 15f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("TOTAL À RÉGLER :", 46f, fY, paint)
 
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = if (showAmounts) 22f else 16f
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", width - 46f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(234, 88, 12)
+            paint.textSize = 22f
+            canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), width - 46f, fY, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        fY += 26f
-        paint.color = Color.rgb(71, 85, 105)
-        paint.textSize = 13f
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Avance versée :", 46f, fY, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(16, 185, 129)
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", width - 46f, fY, paint)
+            paint.textAlign = Paint.Align.LEFT
+            fY += 26f
+            paint.color = Color.rgb(71, 85, 105)
+            paint.textSize = 13f
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Avance versée :", 46f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(16, 185, 129)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), width - 46f, fY, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        fY += 26f
-        paint.color = Color.rgb(71, 85, 105)
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Reste à la livraison :", 46f, fY, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", width - 46f, fY, paint)
+            paint.textAlign = Paint.Align.LEFT
+            fY += 26f
+            paint.color = Color.rgb(71, 85, 105)
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Reste à la livraison :", 46f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 46f, fY, paint)
+        } else {
+            fY += 26f
+            paint.textAlign = Paint.Align.CENTER
+            paint.color = Color.rgb(16, 185, 129)
+            paint.textSize = 20f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("PAYÉ", width / 2f, fY, paint)
+            fY += 26f
+        }
 
         fY += 24f
         paint.textAlign = Paint.Align.CENTER
@@ -558,38 +568,46 @@ object VoucherShareHelper {
 
         paint.style = Paint.Style.FILL
         var fY = finTop + 40f
-        paint.color = Color.rgb(15, 23, 42)
-        paint.textSize = 18f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("PRIX TOTAL DU TRANSPORT :", 90f, fY, paint)
+        if (showAmounts) {
+            paint.color = Color.rgb(15, 23, 42)
+            paint.textSize = 18f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("PRIX TOTAL DU TRANSPORT :", 90f, fY, paint)
 
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = if (showAmounts) 30f else 22f
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", width - 90f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(234, 88, 12)
+            paint.textSize = 30f
+            canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), width - 90f, fY, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        fY += 36f
-        paint.color = Color.rgb(71, 85, 105)
-        paint.textSize = 16f
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Avance perçue à l'expédition :", 90f, fY, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(16, 185, 129)
-        paint.textSize = 20f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", width - 90f, fY, paint)
+            paint.textAlign = Paint.Align.LEFT
+            fY += 36f
+            paint.color = Color.rgb(71, 85, 105)
+            paint.textSize = 16f
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Avance perçue à l'expédition :", 90f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(16, 185, 129)
+            paint.textSize = 20f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), width - 90f, fY, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        fY += 36f
-        paint.color = Color.rgb(71, 85, 105)
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Reste à recouvrer à la livraison :", 90f, fY, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
-        paint.textSize = 22f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", width - 90f, fY, paint)
+            paint.textAlign = Paint.Align.LEFT
+            fY += 36f
+            paint.color = Color.rgb(71, 85, 105)
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Reste à recouvrer à la livraison :", 90f, fY, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.textSize = 22f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 90f, fY, paint)
+        } else {
+            paint.textAlign = Paint.Align.CENTER
+            paint.color = Color.rgb(16, 185, 129)
+            paint.textSize = 28f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("PAYÉ", width / 2f, finTop + 82f, paint)
+        }
 
         // Zone Cachet & Signature Société Unique
         val stampTop = finTop + 175f
@@ -880,34 +898,42 @@ object VoucherShareHelper {
         canvas.drawRoundRect(finBox, 8f, 8f, paint)
 
         paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.LEFT
-        paint.color = Color.rgb(15, 23, 42)
-        paint.textSize = 15f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("PRIX TOTAL DU FRET :", finBox.left + 20f, finTop + 36f, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(234, 88, 12)
-        paint.textSize = if (showAmounts) 24f else 18f
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel", finBox.right - 20f, finTop + 36f, paint)
+        if (showAmounts) {
+            paint.textAlign = Paint.Align.LEFT
+            paint.color = Color.rgb(15, 23, 42)
+            paint.textSize = 15f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("PRIX TOTAL DU FRET :", finBox.left + 20f, finTop + 36f, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(234, 88, 12)
+            paint.textSize = 24f
+            canvas.drawText(Formatters.formatCurrency(voucher.totalPrice, voucher.currency), finBox.right - 20f, finTop + 36f, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        paint.color = Color.rgb(71, 85, 105)
-        paint.textSize = 14f
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Avance versée :", finBox.left + 20f, finTop + 72f, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = Color.rgb(16, 185, 129)
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.advanceAmount, voucher.currency) else "—", finBox.right - 20f, finTop + 72f, paint)
+            paint.textAlign = Paint.Align.LEFT
+            paint.color = Color.rgb(71, 85, 105)
+            paint.textSize = 14f
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Avance versée :", finBox.left + 20f, finTop + 72f, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.rgb(16, 185, 129)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.advanceAmount, voucher.currency), finBox.right - 20f, finTop + 72f, paint)
 
-        paint.textAlign = Paint.Align.LEFT
-        paint.color = Color.rgb(71, 85, 105)
-        paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Reste dû à la réception :", finBox.left + 20f, finTop + 108f, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        paint.color = if (showAmounts && voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(if (showAmounts) Formatters.formatCurrency(voucher.remainingAmount, voucher.currency) else "PAYÉ", finBox.right - 20f, finTop + 108f, paint)
+            paint.textAlign = Paint.Align.LEFT
+            paint.color = Color.rgb(71, 85, 105)
+            paint.typeface = Typeface.DEFAULT
+            canvas.drawText("Reste dû à la réception :", finBox.left + 20f, finTop + 108f, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), finBox.right - 20f, finTop + 108f, paint)
+        } else {
+            paint.textAlign = Paint.Align.CENTER
+            paint.color = Color.rgb(16, 185, 129)
+            paint.textSize = 24f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("PAYÉ", finBox.centerX(), finTop + 74f, paint)
+        }
 
         // Zone Cachet Officiel Société Unique
         val stampTop = finTop + 160f

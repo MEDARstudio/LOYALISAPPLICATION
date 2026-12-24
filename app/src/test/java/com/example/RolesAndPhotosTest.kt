@@ -151,13 +151,15 @@ class RolesAndPhotosTest {
     fun exportsMaskHiddenVoucherAmounts() {
         val hidden = voucher(ownerId = "USR-002", paymentStatus = "PAYE", amountsHidden = true, totalPrice = 120.0)
         val wa = Formatters.generateWhatsAppReceipt(hidden, AgencyConfig())
-        assertTrue(wa.contains("Confidentiel"))
+        assertFalse(wa.contains("Confidentiel", ignoreCase = true))
+        assertTrue(wa.contains("PAYE"))
         assertFalse(wa.contains("120 €"))
         assertFalse(wa.contains("120,00"))
         assertFalse(wa.contains("120.00"))
 
         val csv = Formatters.exportToExcelCsv(listOf(hidden))
-        assertTrue(csv.contains("Confidentiel"))
+        assertFalse(csv.contains("Confidentiel", ignoreCase = true))
+        assertTrue(csv.contains(";PAYE;"))
         assertFalse(csv.contains(";120.0;"))
     }
 }

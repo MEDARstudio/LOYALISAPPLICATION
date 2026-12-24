@@ -412,7 +412,7 @@ object PdfStatementExporter {
         // Total (€ - converti 10 DH = 1 €)
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         canvas.drawText(
-            if (v.amountsHidden) "Confidentiel" else Formatters.formatEuro(v.totalPriceEur),
+            if (v.amountsHidden) "" else Formatters.formatEuro(v.totalPriceEur),
             MARGIN_LEFT + 379f,
             y + 12f,
             paintText

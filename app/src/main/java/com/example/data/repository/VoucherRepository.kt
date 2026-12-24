@@ -1200,7 +1200,9 @@ class VoucherRepository(
         )
         agentProfileDao.insertProfile(session.toAgentProfile())
 
-        val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter { it.userId.isBlank() }
+        val unassignedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
+            it.userId.isBlank() && it.syncStatus == Voucher.SYNC_STATUS_PENDING_CREATE
+        }
         unassignedLocals.forEach { localVoucher ->
             voucherDao.updateVoucher(
                 localVoucher.copy(
@@ -1464,7 +1466,7 @@ class VoucherRepository(
         val modifierId = session?.userId ?: updatedVoucher.updatedByUserId
 
         val localUpdated = updatedVoucher.copy(
-            userId = oldVoucher.userId.ifBlank { modifierId },
+            userId = oldVoucher.userId,
             updatedByUserId = modifierId,
             version = oldVoucher.version,
             syncStatus = nextStatus,

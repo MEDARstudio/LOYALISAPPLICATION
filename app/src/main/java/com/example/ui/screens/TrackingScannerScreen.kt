@@ -803,14 +803,16 @@ fun TrackingScannerScreen(
                                 Text("Colis & Poids", fontSize = 10.sp, color = TextSecondary)
                                 Text("${voucher.totalColis} colis • ${voucher.totalWeightKg} kg", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("Montant Total", fontSize = 10.sp, color = TextSecondary)
-                                Text(
-                                    text = if (canSeeScannedAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "Confidentiel",
-                                    fontSize = if (canSeeScannedAmounts) 14.sp else 12.sp,
-                                    fontWeight = if (canSeeScannedAmounts) FontWeight.Black else FontWeight.SemiBold,
-                                    color = if (canSeeScannedAmounts) TextPrimary else TextSecondary
-                                )
+                            if (canSeeScannedAmounts) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Montant Total", fontSize = 10.sp, color = TextSecondary)
+                                    Text(
+                                        text = Formatters.formatCurrency(voucher.totalPrice, voucher.currency),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = TextPrimary
+                                    )
+                                }
                             }
                         }
 

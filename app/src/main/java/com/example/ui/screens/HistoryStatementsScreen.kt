@@ -1503,8 +1503,8 @@ private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start
     vouchers.forEachIndexed { i, v ->
         sb.append("${i + 1}. [#${v.trackingNumber}] ${v.date} : ${v.departureCity} -> ${v.destinationCity}\n")
         sb.append("   ${v.senderName} -> ${v.recipientName} (${v.totalColis} colis, ${v.totalWeightKg} kg)\n")
-        val priceText = if (v.amountsHidden) "Confidentiel" else Formatters.formatEuro(v.totalPriceEur)
-        sb.append("   Prix: $priceText [${v.paymentStatus}]\n")
+        val pricePart = if (v.amountsHidden) "" else "Prix: ${Formatters.formatEuro(v.totalPriceEur)} "
+        sb.append("   $pricePart[${v.paymentStatus}]\n")
     }
     sb.append("====================================================\n")
     sb.append("Cachet & Signature Direction Loyalis Trans Casablanca\n")

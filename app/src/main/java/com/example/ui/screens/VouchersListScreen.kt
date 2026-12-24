@@ -1242,13 +1242,13 @@ fun VouchersListScreen(
                                             color = if (v.syncStatus == Voucher.SYNC_STATUS_CONFLICT) AmberWarning else RoseDanger
                                         )
                                         if (v.senderName.isNotBlank() || v.recipientName.isNotBlank()) {
-                                            val amountLabel = if (viewModel.canViewVoucherAmounts(v)) {
-                                                com.example.util.Formatters.formatCurrency(v.totalPrice, v.displayCurrency)
+                                            val amountSuffix = if (viewModel.canViewVoucherAmounts(v)) {
+                                                " • ${com.example.util.Formatters.formatCurrency(v.totalPrice, v.displayCurrency)}"
                                             } else {
-                                                "Confidentiel"
+                                                " • ${v.paymentStatus}"
                                             }
                                             Text(
-                                                text = "${v.senderName.ifBlank { "?" }} → ${v.recipientName.ifBlank { "?" }} • $amountLabel",
+                                                text = "${v.senderName.ifBlank { "?" }} → ${v.recipientName.ifBlank { "?" }}$amountSuffix",
                                                 fontSize = 11.sp,
                                                 color = TextPrimary,
                                                 maxLines = 1,

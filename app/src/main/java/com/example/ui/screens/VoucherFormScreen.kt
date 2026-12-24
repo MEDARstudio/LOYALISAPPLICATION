@@ -1663,19 +1663,21 @@ fun VoucherFormScreen(
                             )
                         }
 
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "MONTANT TOTAL :",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SafetyOrange
-                            )
-                            Text(
-                                text = if (canEditAmounts) Formatters.formatCurrency(totalPrice, selectedCurrency) else "Confidentiel",
-                                fontSize = if (canEditAmounts) 17.sp else 13.sp,
-                                fontWeight = FontWeight.Black,
-                                color = if (canEditAmounts) EmeraldSuccess else TextSecondary
-                            )
+                        if (canEditAmounts) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "MONTANT TOTAL :",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SafetyOrange
+                                )
+                                Text(
+                                    text = Formatters.formatCurrency(totalPrice, selectedCurrency),
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = EmeraldSuccess
+                                )
+                            }
                         }
                     }
                 }
@@ -1691,19 +1693,12 @@ fun VoucherFormScreen(
                             .background(ObsidianDarkest)
                             .padding(14.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Tarification confidentielle",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Ce bon est déjà payé (${editingVoucher?.paymentStatus ?: "PAYE"}). Vous pouvez modifier les colis, photos et informations de suivi sans altérer le montant.",
-                                fontSize = 11.5.sp,
-                                color = TextSecondary
-                            )
-                        }
+                        Text(
+                            text = editingVoucher?.paymentStatus?.ifBlank { "PAYE" } ?: "PAYE",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = EmeraldSuccess
+                        )
                     }
                 } else {
                 // Big Final Total Banner

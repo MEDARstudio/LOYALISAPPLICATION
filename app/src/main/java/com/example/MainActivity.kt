@@ -239,24 +239,24 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
                         color = TextPrimary,
                         fontSize = 12.5.sp
                     )
-                    val localPriceLabel = if (conflict.localVoucher.canUserViewAmounts(currentSession)) {
-                        "${conflict.localVoucher.totalPrice} ${conflict.localVoucher.displayCurrency}"
+                    val localInfo = if (conflict.localVoucher.canUserViewAmounts(currentSession)) {
+                        "${conflict.localVoucher.status}, ${conflict.localVoucher.totalPrice} ${conflict.localVoucher.displayCurrency}"
                     } else {
-                        "Confidentiel"
+                        "${conflict.localVoucher.status}, ${conflict.localVoucher.paymentStatus}"
                     }
                     Text(
-                        text = "Local : Bon #${conflict.localVoucher.trackingNumber} • v${conflict.localVoucher.version} (${conflict.localVoucher.status}, $localPriceLabel)",
+                        text = "Local : Bon #${conflict.localVoucher.trackingNumber} • v${conflict.localVoucher.version} ($localInfo)",
                         color = TextSecondary,
                         fontSize = 11.5.sp
                     )
                     if (srv != null) {
-                        val srvPriceLabel = if (!srv.amountsHidden && srv.canUserViewAmounts(currentSession)) {
-                            "${srv.totalPrice} ${srv.displayCurrency}"
+                        val srvInfo = if (!srv.amountsHidden && srv.canUserViewAmounts(currentSession)) {
+                            "${srv.status}, ${srv.totalPrice} ${srv.displayCurrency}"
                         } else {
-                            "Confidentiel"
+                            "${srv.status}, ${srv.paymentStatus}"
                         }
                         Text(
-                            text = "Serveur : Bon #${srv.trackingNumber} • v${srv.version} (${srv.status}, $srvPriceLabel)",
+                            text = "Serveur : Bon #${srv.trackingNumber} • v${srv.version} ($srvInfo)",
                             color = EmeraldSuccess,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold

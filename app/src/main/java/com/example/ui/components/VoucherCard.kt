@@ -564,13 +564,6 @@ fun VoucherCard(
                             fontSize = 14.sp,
                             color = TextPrimary
                         )
-                    } else {
-                        Text(
-                            text = "Confidentiel",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = TextSecondary
-                        )
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
