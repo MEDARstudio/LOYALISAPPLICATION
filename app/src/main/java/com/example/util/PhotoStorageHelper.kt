@@ -14,8 +14,12 @@ import java.io.FileOutputStream
 
 object PhotoStorageHelper {
 
-    const val PARCEL_PHOTO_RETENTION_DAYS = 90L
-    const val PARCEL_PHOTO_RETENTION_MS = PARCEL_PHOTO_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+    const val DELIVERED_PHOTO_RETENTION_DAYS = 7L
+    const val UNDELIVERED_PHOTO_RETENTION_DAYS = 40L
+    const val PARCEL_PHOTO_RETENTION_DAYS = UNDELIVERED_PHOTO_RETENTION_DAYS
+    const val DELIVERED_PHOTO_RETENTION_MS = DELIVERED_PHOTO_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+    const val UNDELIVERED_PHOTO_RETENTION_MS = UNDELIVERED_PHOTO_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+    const val PARCEL_PHOTO_RETENTION_MS = UNDELIVERED_PHOTO_RETENTION_MS
     private const val RECEIPT_CACHE_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
 
     private fun photosDir(context: Context): File {
@@ -108,20 +112,26 @@ object PhotoStorageHelper {
     }
 
     /**
-     * Supprime automatiquement les photos de colis ("colis_*") datant de 90 jours ou plus
-     * afin de ne pas saturer le stockage du téléphone. Ne touche pas aux photos "bon_reel_*".
+     * Supprime automatiquement les fichiers image locaux expirés (bon_reel_* et colis_*)
+     * de 40 jours ou plus (ou non référencés), ainsi que les reçus temporaires en cache (> 7 jours).
      * Retourne l'ensemble des chemins absolus supprimés.
      */
     fun cleanupExpiredParcelPhotos(
         context: Context,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        activeLocalPaths: Set<String> = emptySet()
     ): Set<String> {
         val deletedPaths = mutableSetOf<String>()
         try {
             val dir = File(context.filesDir, "voucher_photos")
             if (dir.exists()) {
                 dir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.name.startsWith("colis_") && isParcelPhotoExpired(file, nowMs)) {
+                    val isVoucherPhoto = file.isFile &&
+                        (file.name.startsWith("colis_") || file.name.startsWith("bon_reel_"))
+                    if (isVoucherPhoto &&
+                        !activeLocalPaths.contains(file.absolutePath) &&
+                        isParcelPhotoExpired(file, nowMs)
+                    ) {
                         val path = file.absolutePath
                         if (file.delete()) {
                             deletedPaths.add(path)

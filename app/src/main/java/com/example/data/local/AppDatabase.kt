@@ -9,12 +9,22 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.DeliveryGroup
+import com.example.data.model.DepartureGroup
+import com.example.data.model.SavedCarrier
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
 
 @Database(
-    entities = [Voucher::class, AgentProfile::class, AgencyConfig::class, SavedCity::class, DeliveryGroup::class],
-    version = 11,
+    entities = [
+        Voucher::class,
+        AgentProfile::class,
+        AgencyConfig::class,
+        SavedCity::class,
+        DeliveryGroup::class,
+        SavedCarrier::class,
+        DepartureGroup::class
+    ],
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +34,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun agencyConfigDao(): AgencyConfigDao
     abstract fun savedCityDao(): SavedCityDao
     abstract fun deliveryGroupDao(): DeliveryGroupDao
+    abstract fun savedCarrierDao(): SavedCarrierDao
+    abstract fun departureGroupDao(): DepartureGroupDao
 
     companion object {
         @Volatile
@@ -84,6 +96,41 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE delivery_groups ADD COLUMN sentByName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE delivery_groups ADD COLUMN sharedToUserId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE delivery_groups ADD COLUMN sharedToName TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS saved_carriers (
+                        name TEXT NOT NULL PRIMARY KEY,
+                        phone TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS departure_groups (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        originCountry TEXT NOT NULL,
+                        startDate TEXT NOT NULL,
+                        endDate TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        voucherIdsJson TEXT NOT NULL,
+                        trackingNumbersJson TEXT NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        closedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -91,7 +138,14 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "loyalis_trans_master.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
+                    )
                     .build()
                 INSTANCE = instance
                 instance

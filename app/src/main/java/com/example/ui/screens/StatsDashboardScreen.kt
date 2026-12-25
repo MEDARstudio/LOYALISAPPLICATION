@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Card
@@ -114,6 +115,35 @@ fun StatsDashboardScreen(
     // Breakdown by status (tous les bons, visible par tous les profils)
     val statusBreakdown = statusVouchers.groupBy { it.status }
         .mapValues { it.value.size }
+
+    // Breakdown by external carrier (scope financier strictement respecté pour USER)
+    data class CarrierBreakdownRow(
+        val name: String,
+        val voucherCount: Int,
+        val colisCount: Int,
+        val revenueEur: Double,
+        val externalCostEur: Double
+    ) {
+        val netMarginEur: Double get() = revenueEur - externalCostEur
+    }
+    val carrierBreakdown = vouchers
+        .filter { it.isExternalTransport || it.externalCarrierName.isNotBlank() }
+        .groupBy { it.externalCarrierName.trim().ifBlank { "Transporteur non précisé" } }
+        .entries
+        .groupBy { com.example.data.model.SavedCarrier.normalizeKey(it.key) }
+        .values
+        .map { grouped ->
+            val displayName = grouped.maxByOrNull { it.value.size }?.key ?: "Autre"
+            val list = grouped.flatMap { it.value }
+            CarrierBreakdownRow(
+                name = displayName,
+                voucherCount = list.size,
+                colisCount = list.sumOf { it.totalColis },
+                revenueEur = list.sumOf { it.totalPriceEur },
+                externalCostEur = list.sumOf { it.externalCostEur }
+            )
+        }
+        .sortedWith(compareByDescending<CarrierBreakdownRow> { it.voucherCount }.thenByDescending { it.externalCostEur })
 
     Scaffold(
         modifier = modifier
@@ -531,6 +561,111 @@ fun StatsDashboardScreen(
                                     color = EmeraldSuccess,
                                     maxLines = 1
                                 )
+                            }
+                            HorizontalDivider(color = ObsidianSurface)
+                        }
+                    }
+                }
+            }
+
+            // Répartition par Transporteur Externe (sous-traitance)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stats_external_carriers_card"),
+                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+                shape = RoundedCornerShape(14.dp),
+                border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(ObsidianSurface))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.LocalShipping, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (isPersonalStatsOnly) "Mes Transporteurs Externes" else "Répartition par Transporteur Externe",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = TextPrimary
+                            )
+                        }
+                        if (carrierBreakdown.isNotEmpty()) {
+                            Text(
+                                text = "${carrierBreakdown.sumOf { it.voucherCount }} bon(s)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SafetyOrange
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (carrierBreakdown.isEmpty()) {
+                        Text(
+                            text = "Aucun bon confié à un transporteur externe sur cette période.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    } else {
+                        carrierBreakdown.forEach { row ->
+                            val bonLabel = if (row.voucherCount > 1) "bons" else "bon"
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = row.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${row.voucherCount} $bonLabel • ${row.colisCount} colis",
+                                            fontSize = 11.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Text(
+                                        text = "Payé : ${Formatters.formatEuro(row.externalCostEur)}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RoseDanger
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "CA : ${Formatters.formatEuro(row.revenueEur)}",
+                                        fontSize = 10.5.sp,
+                                        color = TextSecondary
+                                    )
+                                    Text(
+                                        text = "Marge nette : ${Formatters.formatEuro(row.netMarginEur)}",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (row.netMarginEur >= 0) EmeraldSuccess else RoseDanger
+                                    )
+                                }
                             }
                             HorizontalDivider(color = ObsidianSurface)
                         }

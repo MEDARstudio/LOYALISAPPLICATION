@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,6 +65,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.remote.UpdateNotificationHelper
 import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.screens.DeparturesScreen
 import com.example.ui.screens.HistoryStatementsScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.SplashScreen
@@ -86,6 +88,7 @@ enum class MainTab(val title: String, val icon: ImageVector, val tag: String) {
     VOUCHERS("Bons", Icons.AutoMirrored.Filled.ReceiptLong, "tab_vouchers"),
     NEW_VOUCHER("Nouveau", Icons.Default.AddCircle, "tab_new_voucher"),
     SCANNER("Scanner", Icons.Default.QrCode, "tab_scanner"),
+    DEPARTURES("Départs", Icons.Default.LocalShipping, "tab_departures"),
     STATS("Stats", Icons.Default.BarChart, "tab_stats"),
     STATEMENTS("Relevés", Icons.Default.History, "tab_statements")
 }
@@ -314,7 +317,7 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
                         label = {
                             Text(
                                 text = tab.title,
-                                fontSize = 10.sp,
+                                fontSize = 9.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
@@ -349,7 +352,8 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
                         MainTab.VOUCHERS -> {
                             VouchersListScreen(
                                 viewModel = viewModel,
-                                onNavigateToNewVoucher = { currentTab = MainTab.NEW_VOUCHER }
+                                onNavigateToNewVoucher = { currentTab = MainTab.NEW_VOUCHER },
+                                onNavigateToDepartures = { currentTab = MainTab.DEPARTURES }
                             )
                         }
                         MainTab.NEW_VOUCHER -> {
@@ -360,6 +364,11 @@ fun LoyalisApp(viewModel: VoucherViewModel) {
                         }
                         MainTab.SCANNER -> {
                             TrackingScannerScreen(
+                                viewModel = viewModel
+                            )
+                        }
+                        MainTab.DEPARTURES -> {
+                            DeparturesScreen(
                                 viewModel = viewModel
                             )
                         }

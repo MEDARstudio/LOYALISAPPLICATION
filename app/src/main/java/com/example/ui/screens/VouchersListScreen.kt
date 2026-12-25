@@ -103,6 +103,7 @@ import com.example.ui.viewmodel.VoucherViewModel
 fun VouchersListScreen(
     viewModel: VoucherViewModel,
     onNavigateToNewVoucher: () -> Unit,
+    onNavigateToDepartures: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val vouchers by viewModel.filteredVouchers.collectAsState()
@@ -122,8 +123,14 @@ fun VouchersListScreen(
     val selectedIds by viewModel.selectedVoucherIds.collectAsState()
     val isMultiSelect by viewModel.isMultiSelectMode.collectAsState()
     val canCreateGroup by viewModel.canCreateGroup.collectAsState()
+    val canSendGroup by viewModel.canSendGroup.collectAsState()
     val deliveryGroups by viewModel.deliveryGroups.collectAsState()
     val activeDeliveryGroupId by viewModel.activeDeliveryGroupId.collectAsState()
+    val groupEligibleAccounts by viewModel.groupEligibleAccounts.collectAsState()
+    val isLoadingEligibleAccounts by viewModel.isLoadingEligibleAccounts.collectAsState()
+    val groupEligibleAccountsError by viewModel.groupEligibleAccountsError.collectAsState()
+    val departureGroups by viewModel.departureGroups.collectAsState()
+    val currentSession by viewModel.currentSession.collectAsState()
 
     val activeVoucher by viewModel.activeVoucher.collectAsState()
     val showReceipt by viewModel.showReceiptDialog.collectAsState()
@@ -956,6 +963,15 @@ fun VouchersListScreen(
                     }
                 }
             }
+                    if (departureGroups.isNotEmpty()) {
+                        ActiveDeparturesBanner(
+                            departures = departureGroups,
+                            allVouchers = rawVouchers,
+                            isRegularUser = currentSession?.isRegularUser == true,
+                            session = currentSession,
+                            onOpenDeparturesTab = onNavigateToDepartures
+                        )
+                    }
                     if (canCreateGroup && deliveryGroups.isNotEmpty()) {
                         DeliveryGroupsQuickStrip(
                             groups = deliveryGroups,
@@ -1456,7 +1472,13 @@ fun VouchersListScreen(
                 showCreateGroupDialog = true
             },
             onDeleteGroup = { group -> viewModel.deleteDeliveryGroup(group.id) },
-            onDismiss = { showGroupsListDialog = false }
+            onDismiss = { showGroupsListDialog = false },
+            canSendGroup = canSendGroup,
+            eligibleAccounts = groupEligibleAccounts,
+            isLoadingEligibleAccounts = isLoadingEligibleAccounts,
+            eligibleAccountsError = groupEligibleAccountsError,
+            onLoadEligibleAccounts = { viewModel.loadGroupEligibleAccounts() },
+            onSendGroupToAccount = { group, target -> viewModel.sendDeliveryGroupToAccount(group, target) }
         )
     }
 
@@ -1492,7 +1514,13 @@ fun VouchersListScreen(
             onAddVouchers = { picked -> viewModel.addVouchersToGroup(activeGroup.id, picked) },
             onRemoveVoucher = { voucher -> viewModel.removeVoucherFromGroup(activeGroup.id, voucher) },
             onRenameGroup = { newName -> viewModel.renameDeliveryGroup(activeGroup.id, newName) },
-            onDeleteGroup = { viewModel.deleteDeliveryGroup(activeGroup.id) }
+            onDeleteGroup = { viewModel.deleteDeliveryGroup(activeGroup.id) },
+            canSendGroup = canSendGroup,
+            eligibleAccounts = groupEligibleAccounts,
+            isLoadingEligibleAccounts = isLoadingEligibleAccounts,
+            eligibleAccountsError = groupEligibleAccountsError,
+            onLoadEligibleAccounts = { viewModel.loadGroupEligibleAccounts() },
+            onSendGroupToAccount = { target -> viewModel.sendDeliveryGroupToAccount(activeGroup, target) }
         )
     }
 }

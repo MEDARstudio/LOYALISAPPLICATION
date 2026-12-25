@@ -63,6 +63,8 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.School
@@ -159,7 +161,33 @@ fun VoucherFormScreen(
     val editingVoucher by viewModel.editingVoucher.collectAsState()
     val lastDepCity by viewModel.lastDepartureCity.collectAsState()
     val activeOriginFilter by viewModel.filterOriginCountry.collectAsState()
+    val savedCarriers by viewModel.savedCarriers.collectAsState()
+    val allVouchersForCarriers by viewModel.rawVouchers.collectAsState()
     val context = LocalContext.current
+
+    val carrierOptions = remember(savedCarriers, allVouchersForCarriers) {
+        val byKey = linkedMapOf<String, Pair<String, String>>()
+        savedCarriers.forEach { c ->
+            val clean = c.name.trim()
+            if (clean.isNotBlank()) {
+                val key = com.example.data.model.SavedCarrier.normalizeKey(clean)
+                byKey[key] = clean to c.phone.trim()
+            }
+        }
+        allVouchersForCarriers.forEach { v ->
+            val clean = v.externalCarrierName.trim()
+            if (v.isExternalTransport && clean.isNotBlank()) {
+                val key = com.example.data.model.SavedCarrier.normalizeKey(clean)
+                val existing = byKey[key]
+                if (existing == null) {
+                    byKey[key] = clean to v.externalCarrierPhone.trim()
+                } else if (existing.second.isBlank() && v.externalCarrierPhone.isNotBlank()) {
+                    byKey[key] = existing.first to v.externalCarrierPhone.trim()
+                }
+            }
+        }
+        byKey.values.sortedBy { it.first.lowercase() }
+    }
 
     val isEditMode = editingVoucher != null
     val canEditAmounts = editingVoucher?.let { viewModel.canViewVoucherAmounts(it) } ?: true
@@ -1964,14 +1992,95 @@ fun VoucherFormScreen(
 
                 if (isExternalTransport) {
                     Spacer(modifier = Modifier.height(10.dp))
+                    val matchingCarriers = remember(carrierOptions, externalCarrierName) {
+                        val q = externalCarrierName.trim().lowercase()
+                        if (q.isBlank()) carrierOptions
+                        else carrierOptions.filter { it.first.lowercase().contains(q) }
+                    }
+                    val isNewCarrierName = remember(carrierOptions, externalCarrierName) {
+                        val clean = externalCarrierName.trim()
+                        clean.isNotBlank() && carrierOptions.none {
+                            com.example.data.model.SavedCarrier.normalizeKey(it.first) ==
+                                com.example.data.model.SavedCarrier.normalizeKey(clean)
+                        }
+                    }
+
                     OutlinedTextField(
                         value = externalCarrierName,
                         onValueChange = { externalCarrierName = it },
                         label = { Text("Nom du transporteur externe") },
-                        placeholder = { Text("Ex: Ghazala Messagerie, CTM, SDTM...") },
+                        placeholder = { Text("Rechercher ou saisir un nouveau transporteur...") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = {
+                            if (externalCarrierName.isNotBlank()) {
+                                IconButton(onClick = { externalCarrierName = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Effacer", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("external_carrier_name_input")
                     )
+
+                    if (matchingCarriers.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (externalCarrierName.isBlank()) {
+                                "Transporteurs enregistrés (${matchingCarriers.size}) :"
+                            } else {
+                                "Suggestions correspondantes (${matchingCarriers.size}) :"
+                            },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            matchingCarriers.take(12).forEach { (name, phone) ->
+                                val selected = com.example.data.model.SavedCarrier.normalizeKey(externalCarrierName) ==
+                                    com.example.data.model.SavedCarrier.normalizeKey(name)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        externalCarrierName = name
+                                        if (phone.isNotBlank() && externalCarrierPhone.isBlank()) {
+                                            externalCarrierPhone = phone
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = name,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = ObsidianDarkest,
+                                        labelColor = TextPrimary,
+                                        selectedContainerColor = SafetyOrange,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (isNewCarrierName) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "✓ Nouveau transporteur : « ${externalCarrierName.trim()} » sera enregistré automatiquement dans votre liste.",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = EmeraldSuccess
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 

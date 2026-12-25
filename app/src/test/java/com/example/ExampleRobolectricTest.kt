@@ -169,7 +169,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `parcel photos older than 90 days are deleted while recent parcel and handwritten voucher photos remain`(): Unit = kotlinx.coroutines.runBlocking {
+  fun `delivered voucher photos expire after 7 days and undelivered after 40 days`(): Unit = kotlinx.coroutines.runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
       .allowMainThreadQueries()
@@ -177,20 +177,22 @@ class ExampleRobolectricTest {
     try {
       val dir = java.io.File(context.filesDir, "voucher_photos").apply { mkdirs() }
       val nowMs = System.currentTimeMillis()
-      val ninetyOneDaysAgo = nowMs - (91L * 24L * 60L * 60L * 1000L)
-      val tenDaysAgo = nowMs - (10L * 24L * 60L * 60L * 1000L)
+      val dayMs = 24L * 60L * 60L * 1000L
+      val eightDaysAgo = nowMs - (8L * dayMs)
+      val fortyOneDaysAgo = nowMs - (41L * dayMs)
+      val tenDaysAgo = nowMs - (10L * dayMs)
 
-      val oldParcel = java.io.File(dir, "colis_old_test.jpg").apply {
+      val deliveredOldBon = java.io.File(dir, "bon_reel_delivered_old.jpg").apply {
         writeBytes(byteArrayOf(1, 2, 3))
-        setLastModified(ninetyOneDaysAgo)
       }
-      val recentParcel = java.io.File(dir, "colis_recent_test.jpg").apply {
+      val deliveredOldParcel = java.io.File(dir, "colis_delivered_old.jpg").apply {
         writeBytes(byteArrayOf(4, 5, 6))
-        setLastModified(tenDaysAgo)
       }
-      val oldHandwritten = java.io.File(dir, "bon_reel_old_test.jpg").apply {
+      val transitOldParcel = java.io.File(dir, "colis_transit_old.jpg").apply {
         writeBytes(byteArrayOf(7, 8, 9))
-        setLastModified(ninetyOneDaysAgo)
+      }
+      val transitRecentBon = java.io.File(dir, "bon_reel_transit_recent.jpg").apply {
+        writeBytes(byteArrayOf(10, 11, 12))
       }
 
       val repo = com.example.data.repository.VoucherRepository(
@@ -199,33 +201,68 @@ class ExampleRobolectricTest {
         agencyConfigDao = db.agencyConfigDao(),
         savedCityDao = db.savedCityDao()
       )
-      val voucher = Voucher(
-        trackingNumber = "LT-009999",
+      val deliveredExpired = Voucher(
+        trackingNumber = "LT-DEL-OLD",
         date = "2026-01-01",
+        status = "LIVRE",
+        createdAt = tenDaysAgo,
+        updatedAt = eightDaysAgo,
         senderName = "Test",
         senderPhone = "0600000000",
         recipientName = "Client",
         recipientPhone = "0611111111",
         recipientDestination = "Agadir",
-        bonReelPhotoUri = oldHandwritten.absolutePath,
-        casePhotosJson = org.json.JSONArray(listOf(oldParcel.absolutePath, recentParcel.absolutePath)).toString()
+        bonReelPhotoUri = deliveredOldBon.absolutePath,
+        casePhotosJson = org.json.JSONArray(listOf(deliveredOldParcel.absolutePath)).toString()
       )
-      repo.insertVoucher(voucher)
+      val transitExpired = Voucher(
+        trackingNumber = "LT-TR-OLD",
+        date = "2026-01-01",
+        status = "EN_TRANSIT",
+        createdAt = fortyOneDaysAgo,
+        updatedAt = tenDaysAgo,
+        senderName = "Test2",
+        senderPhone = "0600000000",
+        recipientName = "Client2",
+        recipientPhone = "0611111111",
+        recipientDestination = "Paris",
+        casePhotosJson = org.json.JSONArray(listOf(transitOldParcel.absolutePath)).toString()
+      )
+      val transitRecent = Voucher(
+        trackingNumber = "LT-TR-NEW",
+        date = "2026-01-01",
+        status = "EN_ATTENTE",
+        createdAt = tenDaysAgo,
+        updatedAt = tenDaysAgo,
+        senderName = "Test3",
+        senderPhone = "0600000000",
+        recipientName = "Client3",
+        recipientPhone = "0611111111",
+        recipientDestination = "Casablanca",
+        bonReelPhotoUri = transitRecentBon.absolutePath
+      )
+      repo.insertVoucher(deliveredExpired)
+      repo.insertVoucher(transitExpired)
+      repo.insertVoucher(transitRecent)
 
       val deletedCount = repo.cleanupExpiredParcelPhotos(context)
-      assertEquals(1, deletedCount)
-      org.junit.Assert.assertFalse(oldParcel.exists())
-      org.junit.Assert.assertTrue(recentParcel.exists())
-      org.junit.Assert.assertTrue(oldHandwritten.exists())
+      assertEquals(3, deletedCount)
+      org.junit.Assert.assertFalse(deliveredOldBon.exists())
+      org.junit.Assert.assertFalse(deliveredOldParcel.exists())
+      org.junit.Assert.assertFalse(transitOldParcel.exists())
+      org.junit.Assert.assertTrue(transitRecentBon.exists())
 
-      val updated = repo.getVoucherById(voucher.id)!!
-      val keptPaths = com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(updated.casePhotosJson)
-      assertEquals(listOf(recentParcel.absolutePath), keptPaths)
-      assertEquals(oldHandwritten.absolutePath, updated.bonReelPhotoUri)
+      val updatedDelivered = repo.getVoucherById(deliveredExpired.id)!!
+      assertEquals(null, updatedDelivered.bonReelPhotoUri)
+      assertEquals("[]", updatedDelivered.casePhotosJson)
 
-      // cleanup temp test files
-      recentParcel.delete()
-      oldHandwritten.delete()
+      val updatedTransitOld = repo.getVoucherById(transitExpired.id)!!
+      assertEquals("[]", updatedTransitOld.casePhotosJson)
+
+      val updatedTransitRecent = repo.getVoucherById(transitRecent.id)!!
+      assertEquals(transitRecentBon.absolutePath, updatedTransitRecent.bonReelPhotoUri)
+
+      transitRecentBon.delete()
     } finally {
       db.close()
     }

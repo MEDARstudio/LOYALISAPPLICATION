@@ -686,4 +686,261 @@ class GoogleSheetsApiClient(
             System.currentTimeMillis()
         }
     }
+
+    // ---------- v2.9.8 : Groupes partagés, Départs, Transporteurs externes & Nettoyage Photos ----------
+
+    suspend fun listGroupEligibleAccounts(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<List<PublicAccount>> {
+        val payload = JSONObject()
+            .put("action", "listGroupEligibleAccounts")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("accounts") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("userId", "").trim()
+                    val name = obj.optString("fullName", "").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        PublicAccount(
+                            userId = id,
+                            fullName = name.ifBlank { id },
+                            agencyCity = obj.optString("agencyCity", "").trim(),
+                            status = obj.optString("status", "ACTIF").trim().uppercase()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun listDeliveryGroups(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<List<com.example.data.model.DeliveryGroup>> {
+        val payload = JSONObject()
+            .put("action", "listDeliveryGroups")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("groups") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isBlank()) continue
+                    add(parseDeliveryGroup(obj))
+                }
+            }
+        }
+    }
+
+    suspend fun upsertDeliveryGroup(
+        webAppUrl: String,
+        token: String,
+        group: com.example.data.model.DeliveryGroup
+    ): ApiResponse<com.example.data.model.DeliveryGroup> {
+        val payload = JSONObject()
+            .put("action", "upsertDeliveryGroup")
+            .put("token", token)
+            .put("group", serializeDeliveryGroup(group))
+        return executeJson(webAppUrl, payload) { json ->
+            val obj = json.optJSONObject("group")
+            if (obj != null) parseDeliveryGroup(obj) else group
+        }
+    }
+
+    suspend fun sendDeliveryGroup(
+        webAppUrl: String,
+        token: String,
+        group: com.example.data.model.DeliveryGroup,
+        targetUserId: String
+    ): ApiResponse<String> {
+        val payload = JSONObject()
+            .put("action", "sendDeliveryGroup")
+            .put("token", token)
+            .put("targetUserId", targetUserId.trim())
+            .put("requestId", UUID.randomUUID().toString())
+            .put("group", serializeDeliveryGroup(group))
+        return executeJson(webAppUrl, payload) { json ->
+            json.optString("targetName", targetUserId)
+        }
+    }
+
+    suspend fun deleteDeliveryGroup(
+        webAppUrl: String,
+        token: String,
+        groupId: String
+    ): ApiResponse<Boolean> {
+        val payload = JSONObject()
+            .put("action", "deleteDeliveryGroup")
+            .put("token", token)
+            .put("groupId", groupId)
+        return executeJson(webAppUrl, payload) { true }
+    }
+
+    suspend fun listDepartures(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<List<com.example.data.model.DepartureGroup>> {
+        val payload = JSONObject()
+            .put("action", "listDepartures")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("departures") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isBlank()) continue
+                    add(parseDepartureGroup(obj))
+                }
+            }
+        }
+    }
+
+    suspend fun upsertDeparture(
+        webAppUrl: String,
+        token: String,
+        departure: com.example.data.model.DepartureGroup
+    ): ApiResponse<com.example.data.model.DepartureGroup> {
+        val payload = JSONObject()
+            .put("action", "upsertDeparture")
+            .put("token", token)
+            .put("departure", serializeDepartureGroup(departure))
+        return executeJson(webAppUrl, payload) { json ->
+            val obj = json.optJSONObject("departure")
+            if (obj != null) parseDepartureGroup(obj) else departure
+        }
+    }
+
+    suspend fun deleteDeparture(
+        webAppUrl: String,
+        token: String,
+        departureId: String
+    ): ApiResponse<Boolean> {
+        val payload = JSONObject()
+            .put("action", "deleteDeparture")
+            .put("token", token)
+            .put("departureId", departureId)
+        return executeJson(webAppUrl, payload) { true }
+    }
+
+    suspend fun listCarriers(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<List<com.example.data.model.SavedCarrier>> {
+        val payload = JSONObject()
+            .put("action", "listCarriers")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("carriers") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isBlank()) continue
+                    add(
+                        com.example.data.model.SavedCarrier(
+                            name = name,
+                            phone = obj.optString("phone", "").trim(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun saveCarrier(
+        webAppUrl: String,
+        token: String,
+        name: String,
+        phone: String = ""
+    ): ApiResponse<Boolean> {
+        val payload = JSONObject()
+            .put("action", "saveCarrier")
+            .put("token", token)
+            .put("name", name.trim())
+            .put("phone", phone.trim())
+        return executeJson(webAppUrl, payload) { true }
+    }
+
+    suspend fun triggerCleanupExpiredPhotos(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<String> {
+        val payload = JSONObject()
+            .put("action", "cleanupExpiredPhotos")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            json.optString("message", "Nettoyage effectué.")
+        }
+    }
+
+    private fun serializeDeliveryGroup(g: com.example.data.model.DeliveryGroup): JSONObject {
+        return JSONObject()
+            .put("id", g.id)
+            .put("name", g.name)
+            .put("ownerUserId", g.ownerUserId)
+            .put("sentByName", g.sentByName)
+            .put("sharedToUserId", g.sharedToUserId)
+            .put("sharedToName", g.sharedToName)
+            .put("trackingNumbersJson", g.trackingNumbersJson)
+            .put("voucherIdsJson", g.voucherIdsJson)
+            .put("createdAt", g.createdAt)
+            .put("updatedAt", g.updatedAt)
+    }
+
+    private fun parseDeliveryGroup(obj: JSONObject): com.example.data.model.DeliveryGroup {
+        return com.example.data.model.DeliveryGroup(
+            id = obj.optString("id", UUID.randomUUID().toString()).trim(),
+            name = obj.optString("name", "Groupe").trim(),
+            ownerUserId = obj.optString("ownerUserId", "").trim(),
+            voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+            sentByName = obj.optString("sentByName", "").trim(),
+            sharedToUserId = obj.optString("sharedToUserId", "").trim(),
+            sharedToName = obj.optString("sharedToName", "").trim()
+        )
+    }
+
+    private fun serializeDepartureGroup(d: com.example.data.model.DepartureGroup): JSONObject {
+        return JSONObject()
+            .put("id", d.id)
+            .put("name", d.name)
+            .put("originCountry", d.originCountry)
+            .put("startDate", d.startDate)
+            .put("endDate", d.endDate)
+            .put("status", d.status)
+            .put("trackingNumbersJson", d.trackingNumbersJson)
+            .put("voucherIdsJson", d.voucherIdsJson)
+            .put("createdBy", d.createdBy)
+            .put("createdAt", d.createdAt)
+            .put("updatedAt", d.updatedAt)
+            .put("closedAt", d.closedAt)
+    }
+
+    private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
+        return com.example.data.model.DepartureGroup(
+            id = obj.optString("id", UUID.randomUUID().toString()).trim(),
+            name = obj.optString("name", "Départ").trim(),
+            originCountry = com.example.data.model.DepartureGroup.normalizeOrigin(
+                obj.optString("originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
+            ),
+            startDate = obj.optString("startDate", com.example.data.model.DepartureGroup.todayIso()).trim(),
+            endDate = obj.optString("endDate", "").trim(),
+            status = obj.optString("status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase(),
+            voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
+            createdBy = obj.optString("createdBy", "").trim(),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+            closedAt = obj.optLong("closedAt", 0L)
+        )
+    }
 }

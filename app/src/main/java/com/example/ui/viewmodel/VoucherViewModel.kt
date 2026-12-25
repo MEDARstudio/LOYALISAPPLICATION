@@ -8,6 +8,8 @@ import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
 import com.example.data.model.DeliveryGroup
+import com.example.data.model.DepartureGroup
+import com.example.data.model.SavedCarrier
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.data.model.SavedCity
@@ -68,7 +70,9 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         savedCityDao = db.savedCityDao(),
         apiClient = apiClient,
         sessionManager = sessionManager,
-        deliveryGroupDao = db.deliveryGroupDao()
+        deliveryGroupDao = db.deliveryGroupDao(),
+        savedCarrierDao = db.savedCarrierDao(),
+        departureGroupDao = db.departureGroupDao()
     )
     private val networkObserver = NetworkObserver(application)
     val updateManager = AppUpdateManager(application)
@@ -92,6 +96,11 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         .map { it?.canCreateGroup == true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    // Seuls ADMIN et SUPER_USER (avec création de groupe active) peuvent envoyer un groupe à un autre compte éligible
+    val canSendGroup: StateFlow<Boolean> = _currentSession
+        .map { it != null && it.canCreateGroup && (it.isAdmin || it.isSuperUser) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val deliveryGroups: StateFlow<List<DeliveryGroup>> = _currentSession
         .flatMapLatest { session ->
@@ -104,6 +113,20 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeDeliveryGroupId = MutableStateFlow<String?>(null)
+    val groupEligibleAccounts = MutableStateFlow<List<PublicAccount>>(emptyList())
+    val isLoadingEligibleAccounts = MutableStateFlow(false)
+    val groupEligibleAccountsError = MutableStateFlow<String?>(null)
+
+    // Transporteurs externes enregistrés (recherche + réutilisation)
+    val savedCarriers: StateFlow<List<SavedCarrier>> = repository.observeSavedCarriers()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Groupes de départs (MAROC / FRANCE)
+    val departureGroups: StateFlow<List<DepartureGroup>> = _currentSession
+        .flatMapLatest { session ->
+            if (session == null) flowOf(emptyList()) else repository.observeDepartureGroups()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val authLoading = MutableStateFlow(false)
     val authError = MutableStateFlow<String?>(null)
@@ -422,6 +445,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         editingVoucher.value = null
         serverHistory.value = emptyList()
         activeDeliveryGroupId.value = null
+        groupEligibleAccounts.value = emptyList()
+        groupEligibleAccountsError.value = null
         clearSelection()
         if (!message.isNullOrBlank()) {
             showToast(message)
@@ -2011,6 +2036,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 ownerUserId = session.userId,
                 vouchers = vouchers
             )
+            repository.pushDeliveryGroupToServer(group)
             clearSelection()
             showToast("Groupe « ${group.name} » créé (${vouchers.size} bon(s)).")
             onCreated?.invoke(group)
@@ -2031,6 +2057,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val updated = repository.addVouchersToGroup(groupId, vouchers)
             if (updated != null) {
+                repository.pushDeliveryGroupToServer(updated)
                 showToast("${vouchers.size} bon(s) ajouté(s) au groupe « ${updated.name} ».")
             }
         }
@@ -2040,6 +2067,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val updated = repository.removeVoucherFromGroup(groupId, voucher)
             if (updated != null) {
+                repository.pushDeliveryGroupToServer(updated)
                 showToast("Bon #${voucher.trackingNumber} retiré du groupe.")
             }
         }
@@ -2050,6 +2078,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val updated = repository.renameDeliveryGroup(groupId, newName)
             if (updated != null) {
+                repository.pushDeliveryGroupToServer(updated)
                 showToast("Groupe renommé en « ${updated.name} ».")
             }
         }
@@ -2071,5 +2100,143 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeDeliveryGroup() {
         activeDeliveryGroupId.value = null
+    }
+
+    fun loadGroupEligibleAccounts() {
+        val session = _currentSession.value
+        if (session == null || !(session.isAdmin || session.isSuperUser) || !session.canCreateGroup) {
+            groupEligibleAccounts.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            isLoadingEligibleAccounts.value = true
+            groupEligibleAccountsError.value = null
+            when (val res = repository.fetchGroupEligibleAccounts()) {
+                is ApiResponse.Success -> {
+                    groupEligibleAccounts.value = res.data.filter { it.userId != session.userId }
+                }
+                is ApiResponse.Error -> {
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        groupEligibleAccountsError.value = res.message
+                    }
+                }
+            }
+            isLoadingEligibleAccounts.value = false
+        }
+    }
+
+    fun sendDeliveryGroupToAccount(
+        group: DeliveryGroup,
+        targetAccount: PublicAccount,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val session = _currentSession.value
+        if (session == null || !(session.isAdmin || session.isSuperUser) || !session.canCreateGroup) {
+            showToast("Action réservée aux comptes ADMIN / SUPER_USER avec création de groupe active.")
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            when (
+                val res = repository.sendDeliveryGroupToAccount(
+                    group = group,
+                    targetUserId = targetAccount.userId,
+                    targetNameFallback = targetAccount.fullName
+                )
+            ) {
+                is ApiResponse.Success -> {
+                    showToast("Groupe « ${group.name} » envoyé à ${res.data} !")
+                    onComplete(true)
+                }
+                is ApiResponse.Error -> {
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    // ---------- Transporteurs externes ----------
+
+    fun saveCarrier(name: String, phone: String = "") {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            repository.saveCarrierIfNeeded(clean, phone, pushRemote = true)
+        }
+    }
+
+    // ---------- Groupes de Départs (MAROC / FRANCE) ----------
+
+    fun createDepartureGroup(
+        originCountry: String,
+        startDate: String = DepartureGroup.todayIso(),
+        onCreated: ((DepartureGroup) -> Unit)? = null
+    ) {
+        val session = _currentSession.value ?: return
+        viewModelScope.launch {
+            val dep = repository.createDepartureGroup(
+                originCountry = originCountry,
+                createdBy = session.name.ifBlank { session.username },
+                startDate = startDate
+            )
+            showToast("Départ créé : ${dep.name}")
+            onCreated?.invoke(dep)
+        }
+    }
+
+    fun assignVouchersToDeparture(departureId: String, vouchers: List<Voucher>) {
+        if (vouchers.isEmpty()) return
+        viewModelScope.launch {
+            val updated = repository.assignVouchersToDeparture(departureId, vouchers)
+            if (updated != null) {
+                showToast("${vouchers.size} bon(s) ajouté(s) à « ${updated.name} ».")
+            }
+        }
+    }
+
+    fun removeVoucherFromDeparture(departureId: String, voucher: Voucher) {
+        viewModelScope.launch {
+            val updated = repository.removeVoucherFromDeparture(departureId, voucher)
+            if (updated != null) {
+                showToast("Bon #${voucher.trackingNumber} retiré du départ.")
+            }
+        }
+    }
+
+    fun finalizeDepartureGroup(departureId: String) {
+        val session = _currentSession.value ?: return
+        viewModelScope.launch {
+            val (closed, movedCount) = repository.finalizeDepartureGroup(
+                departureId = departureId,
+                authorName = session.name.ifBlank { session.username }
+            )
+            if (closed != null) {
+                val extra = if (movedCount > 0) " • $movedCount bon(s) passés EN TRANSIT" else ""
+                showToast("Clôturé : ${closed.name}$extra")
+            }
+        }
+    }
+
+    fun reopenDepartureGroup(departureId: String) {
+        viewModelScope.launch {
+            val reopened = repository.reopenDepartureGroup(departureId)
+            if (reopened != null) {
+                showToast("Départ réouvert : ${reopened.name}")
+            }
+        }
+    }
+
+    fun deleteDepartureGroup(departureId: String) {
+        viewModelScope.launch {
+            repository.deleteDepartureGroup(departureId)
+            showToast("Groupe de départ supprimé (les bons restent intacts).")
+        }
     }
 }

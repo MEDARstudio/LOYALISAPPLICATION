@@ -14,11 +14,17 @@ interface DeliveryGroupDao {
     @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId ORDER BY updatedAt DESC")
     fun observeGroupsForUser(ownerUserId: String): Flow<List<DeliveryGroup>>
 
+    @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId ORDER BY updatedAt DESC")
+    suspend fun getGroupsForUserSnapshot(ownerUserId: String): List<DeliveryGroup>
+
     @Query("SELECT * FROM delivery_groups WHERE id = :id LIMIT 1")
     suspend fun getGroupById(id: String): DeliveryGroup?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGroup(group: DeliveryGroup)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(groups: List<DeliveryGroup>)
 
     @Update
     suspend fun updateGroup(group: DeliveryGroup)

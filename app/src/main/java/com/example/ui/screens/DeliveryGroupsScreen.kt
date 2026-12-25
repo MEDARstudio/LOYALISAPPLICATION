@@ -38,7 +38,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -76,6 +78,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DeliveryGroup
 import com.example.data.model.Voucher
+import com.example.data.remote.PublicAccount
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.FranceBlue
@@ -199,10 +202,15 @@ fun DeliveryGroupsQuickStrip(
                             trackColor = ObsidianSurface
                         )
                         Text(
-                            text = "$delivered livré(s) / $total bon(s)",
+                            text = buildString {
+                                append("$delivered livré(s) / $total bon(s)")
+                                if (group.sentByName.isNotBlank()) append(" • De ${group.sentByName}")
+                                else if (group.sharedToName.isNotBlank()) append(" • Vers ${group.sharedToName}")
+                            },
                             fontSize = 10.sp,
-                            color = TextSecondary,
-                            maxLines = 1
+                            color = if (group.sentByName.isNotBlank()) FranceBlue else TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -431,8 +439,15 @@ fun DeliveryGroupsListDialog(
     onSelectGroup: (DeliveryGroup) -> Unit,
     onCreateNewGroup: () -> Unit,
     onDeleteGroup: (DeliveryGroup) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    canSendGroup: Boolean = false,
+    eligibleAccounts: List<PublicAccount> = emptyList(),
+    isLoadingEligibleAccounts: Boolean = false,
+    eligibleAccountsError: String? = null,
+    onLoadEligibleAccounts: () -> Unit = {},
+    onSendGroupToAccount: (DeliveryGroup, PublicAccount) -> Unit = { _, _ -> }
 ) {
+    var groupToSend by remember { mutableStateOf<DeliveryGroup?>(null) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -526,6 +541,36 @@ fun DeliveryGroupsListDialog(
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (done) EmeraldSuccess else TextSecondary
                                         )
+                                        if (group.sentByName.isNotBlank() || group.sharedToName.isNotBlank()) {
+                                            Text(
+                                                text = if (group.sentByName.isNotBlank()) {
+                                                    "Envoyé par ${group.sentByName}"
+                                                } else {
+                                                    "Envoyé à ${group.sharedToName}"
+                                                },
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (group.sentByName.isNotBlank()) FranceBlue else EmeraldSuccess,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (canSendGroup) {
+                                        IconButton(
+                                            onClick = {
+                                                groupToSend = group
+                                                onLoadEligibleAccounts()
+                                            },
+                                            modifier = Modifier.testTag("send_group_btn_${group.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Envoyer à un compte",
+                                                tint = FranceBlue,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
                                     }
                                     IconButton(onClick = { onDeleteGroup(group) }) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "Supprimer le groupe", tint = RoseDanger, modifier = Modifier.size(20.dp))
@@ -537,6 +582,21 @@ fun DeliveryGroupsListDialog(
                 }
             }
         }
+    }
+
+    if (groupToSend != null) {
+        SendDeliveryGroupDialog(
+            group = groupToSend!!,
+            eligibleAccounts = eligibleAccounts,
+            isLoading = isLoadingEligibleAccounts,
+            errorMessage = eligibleAccountsError,
+            onRefresh = onLoadEligibleAccounts,
+            onSelectAccount = { target ->
+                onSendGroupToAccount(groupToSend!!, target)
+                groupToSend = null
+            },
+            onDismiss = { groupToSend = null }
+        )
     }
 }
 
@@ -552,7 +612,13 @@ fun DeliveryGroupDetailDialog(
     onAddVouchers: (List<Voucher>) -> Unit,
     onRemoveVoucher: (Voucher) -> Unit,
     onRenameGroup: (String) -> Unit,
-    onDeleteGroup: () -> Unit
+    onDeleteGroup: () -> Unit,
+    canSendGroup: Boolean = false,
+    eligibleAccounts: List<PublicAccount> = emptyList(),
+    isLoadingEligibleAccounts: Boolean = false,
+    eligibleAccountsError: String? = null,
+    onLoadEligibleAccounts: () -> Unit = {},
+    onSendGroupToAccount: (PublicAccount) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -560,6 +626,7 @@ fun DeliveryGroupDetailDialog(
     var showAddDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showSendDialog by remember { mutableStateOf(false) }
 
     val resolvedAll = remember(group, allVouchers) { group.resolveVouchers(allVouchers) }
     val totalCount = resolvedAll.size
@@ -620,6 +687,31 @@ fun DeliveryGroupDetailDialog(
                                 color = if (totalCount > 0 && remainingCount == 0) EmeraldSuccess else SafetyOrange,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            if (group.sentByName.isNotBlank() || group.sharedToName.isNotBlank()) {
+                                Text(
+                                    text = if (group.sentByName.isNotBlank()) {
+                                        "Envoyé par ${group.sentByName}"
+                                    } else {
+                                        "Envoyé à ${group.sharedToName}"
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (group.sentByName.isNotBlank()) FranceBlue else EmeraldSuccess,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (canSendGroup) {
+                            IconButton(
+                                onClick = {
+                                    showSendDialog = true
+                                    onLoadEligibleAccounts()
+                                },
+                                modifier = Modifier.testTag("group_detail_send_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Envoyer à un compte", tint = FranceBlue, modifier = Modifier.size(20.dp))
+                            }
                         }
                         IconButton(onClick = { showAddDialog = true }, modifier = Modifier.testTag("group_add_vouchers_btn")) {
                             Icon(Icons.Default.Add, contentDescription = "Ajouter des bons", tint = FranceBlue)
@@ -844,6 +936,21 @@ fun DeliveryGroupDetailDialog(
             }
         )
     }
+
+    if (showSendDialog) {
+        SendDeliveryGroupDialog(
+            group = group,
+            eligibleAccounts = eligibleAccounts,
+            isLoading = isLoadingEligibleAccounts,
+            errorMessage = eligibleAccountsError,
+            onRefresh = onLoadEligibleAccounts,
+            onSelectAccount = { target ->
+                onSendGroupToAccount(target)
+                showSendDialog = false
+            },
+            onDismiss = { showSendDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -969,6 +1076,161 @@ private fun GroupVoucherCard(
                         Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Remettre à livrer", fontSize = 11.sp, color = TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SendDeliveryGroupDialog(
+    group: DeliveryGroup,
+    eligibleAccounts: List<PublicAccount>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onSelectAccount: (PublicAccount) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 520.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = ObsidianCard,
+            border = BorderStroke(1.dp, FranceBlue.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = FranceBlue, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("Envoyer le groupe", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text(group.name, fontSize = 11.5.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = TextSecondary)
+                    }
+                }
+
+                Text(
+                    text = "Choisissez un compte actif autorisé à créer des groupes sur Google Sheets :",
+                    fontSize = 11.5.sp,
+                    color = TextSecondary
+                )
+
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = FranceBlue, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                    !errorMessage.isNullOrBlank() -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(errorMessage, fontSize = 12.sp, color = RoseDanger)
+                            OutlinedButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Réessayer", color = FranceBlue, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    eligibleAccounts.isEmpty() -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Aucun autre compte éligible trouvé", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 13.sp)
+                            Text(
+                                "Activez « Création de Groupe » sur la feuille UTILISATEURS pour le compte destinataire.",
+                                fontSize = 11.5.sp,
+                                color = TextSecondary
+                            )
+                            OutlinedButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Actualiser", color = FranceBlue)
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(eligibleAccounts, key = { it.userId }) { account ->
+                                Surface(
+                                    onClick = { onSelectAccount(account) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ObsidianElevated,
+                                    border = BorderStroke(1.dp, FranceBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .testTag("send_group_target_${account.userId}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(FranceBlue.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = account.fullName.take(1).uppercase(),
+                                                color = FranceBlue,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 14.sp
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(account.fullName, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = buildString {
+                                                    if (account.agencyCity.isNotBlank()) append(account.agencyCity)
+                                                    if (account.status.isNotBlank()) {
+                                                        if (isNotEmpty()) append(" • ")
+                                                        append(account.status)
+                                                    }
+                                                },
+                                                fontSize = 11.sp,
+                                                color = TextSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = FranceBlue, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

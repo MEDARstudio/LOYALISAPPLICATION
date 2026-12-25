@@ -28,6 +28,9 @@ var SHEET_BONS_FRANCE = 'BONS_FRANCE';
 var SHEET_USERS = 'UTILISATEURS';
 var SHEET_HISTORY = 'HISTORIQUE';
 var SHEET_PARAMETRES = 'PARAMETRES';
+var SHEET_GROUPES = 'GROUPES';
+var SHEET_DEPARTS = 'DEPARTS';
+var SHEET_TRANSPORTEURS = 'TRANSPORTEURS';
 var DRIVE_PHOTOS_FOLDER_NAME = 'Loyalis_Photos';
 
 var TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours (révoqué immédiatement si PIN/rôle/statut modifié)
@@ -1384,7 +1387,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.9.7',
+    version: '2.9.8',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1405,9 +1408,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.9.7',
+        version: '2.9.8',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.9.7 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.9.8 • PIN 4 chiffres)'
       });
     }
 
@@ -1498,6 +1501,47 @@ function doPost(e) {
         return withScriptLock_(function () {
           var dRes = refreshDashboardAndCountrySheets();
           return jsonResponse_({ success: true, result: dRes, message: 'Onglets Maroc/France et tableau de bord actualisés.' });
+        });
+      case 'listGroupEligibleAccounts':
+        return handleListGroupEligibleAccounts_(session.user);
+      case 'listDeliveryGroups':
+        return handleListDeliveryGroups_(session.user);
+      case 'upsertDeliveryGroup':
+        return withScriptLock_(function () {
+          return handleUpsertDeliveryGroup_(session.user, body);
+        });
+      case 'sendDeliveryGroup':
+        return withScriptLock_(function () {
+          return handleSendDeliveryGroup_(session.user, body);
+        });
+      case 'deleteDeliveryGroup':
+        return withScriptLock_(function () {
+          return handleDeleteDeliveryGroup_(session.user, body);
+        });
+      case 'listDepartures':
+        return handleListDepartures_(session.user);
+      case 'upsertDeparture':
+        return withScriptLock_(function () {
+          return handleUpsertDeparture_(session.user, body);
+        });
+      case 'deleteDeparture':
+        return withScriptLock_(function () {
+          return handleDeleteDeparture_(session.user, body);
+        });
+      case 'listCarriers':
+        return handleListCarriers_();
+      case 'saveCarrier':
+        return withScriptLock_(function () {
+          return handleSaveCarrier_(session.user, body);
+        });
+      case 'cleanupExpiredPhotos':
+        return withScriptLock_(function () {
+          var cleanRes = cleanupExpiredVoucherPhotos_(getSpreadsheet_());
+          return jsonResponse_({
+            success: true,
+            result: cleanRes,
+            message: cleanRes.cleanedVouchers + ' bon(s) nettoyé(s) (7j livrés / 40j en attente-transit).'
+          });
         });
       default:
         return jsonResponse_({ success: false, code: 'UNKNOWN_ACTION', message: 'Action inconnue : ' + action });
@@ -1963,6 +2007,9 @@ function handleCreateVoucher_(user, body) {
     details: 'Prix: ' + voucherObj.totalPrice + ' € | Colis: ' + voucherObj.totalColis + (voucherObj.pickupCin ? ' | CIN Retrait: ' + voucherObj.pickupCin : ''),
     requestId: requestId
   });
+  if (voucherObj.isExternalTransport && voucherObj.externalCarrierName) {
+    try { ensureCarrierSaved_(ss, voucherObj.externalCarrierName, voucherObj.externalCarrierPhone || ''); } catch (ignoredCarrier) {}
+  }
   markRequestProcessed_(requestId);
   safeRefreshDerivedSheets_(ss);
 
@@ -2086,6 +2133,9 @@ function handleUpdateVoucher_(user, body) {
     details: 'Statut: ' + updated.status + ' | Paiement: ' + updated.paymentStatus + (wasMaskedForUser ? '' : (' | Prix: ' + updated.totalPrice + ' €')) + (updated.pickupCin ? ' | CIN Retrait: ' + updated.pickupCin : ''),
     requestId: requestId
   });
+  if (updated.isExternalTransport && updated.externalCarrierName) {
+    try { ensureCarrierSaved_(ss, updated.externalCarrierName, updated.externalCarrierPhone || ''); } catch (ignoredCarrier2) {}
+  }
   markRequestProcessed_(requestId);
   safeRefreshDerivedSheets_(ss);
 
@@ -4365,4 +4415,600 @@ function rebuildParametersDashboard_(ss) {
 
   return { rebuilt: true, rows: curRow, topCities: topCities.length, users: userCount, formulaSeparator: getFormulaSeparator_(ss) };
 }
+
+// ============================================================================
+// v2.9.8 — GROUPES PARTAGÉS (GROUPES), DÉPARTS (DEPARTS), TRANSPORTEURS
+//          ET NETTOYAGE AUTOMATIQUE DES PHOTOS (7j LIVRÉ / 40j AUTRES)
+// ============================================================================
+
+var GROUPES_HEADERS = [
+  'Group ID',
+  'Nom du Groupe',
+  'Propriétaire (User ID)',
+  'Envoyé Par',
+  'Envoyé À (User ID)',
+  'Envoyé À (Nom)',
+  'N° Suivis (JSON)',
+  'IDs Bons (JSON)',
+  'Créé Le',
+  'Modifié Le',
+  'Supprimé'
+];
+
+var DEPARTS_HEADERS = [
+  'Departure ID',
+  'Nom du Départ',
+  'Pays Départ',
+  'Date Début',
+  'Date Fin',
+  'Statut',
+  'Nb Bons',
+  'Nb Colis',
+  'Poids Total (kg)',
+  'CA (€)',
+  'Encaissé (€)',
+  'Reste (€)',
+  'Coût Sous-traitance (€)',
+  'Marge Nette (€)',
+  'N° Suivis (JSON)',
+  'IDs Bons (JSON)',
+  'Créé Par',
+  'Créé Le',
+  'Modifié Le',
+  'Clôturé Le'
+];
+
+var TRANSPORTEURS_HEADERS = [
+  'Nom Transporteur',
+  'Téléphone',
+  'Ajouté Le',
+  'Modifié Le'
+];
+
+function ensureCarrierSaved_(ss, rawName, rawPhone) {
+  var name = String(rawName || '').trim().replace(/\s+/g, ' ');
+  if (!name) return null;
+  var phone = String(rawPhone || '').trim();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
+  styleSimpleHeaderSheet_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS, '#0F766E');
+  var values = sheet.getDataRange().getValues();
+  var targetNorm = normalizeForMatch_(name);
+  var nowIso = formatIsoNow_();
+
+  for (var i = 1; i < values.length; i++) {
+    if (normalizeForMatch_(values[i][0]) === targetNorm) {
+      var updatedPhone = phone || String(values[i][1] || '').trim();
+      sheet.getRange(i + 1, 2).setValue(updatedPhone);
+      sheet.getRange(i + 1, 4).setValue(nowIso);
+      return { name: String(values[i][0] || name).trim(), phone: updatedPhone, updatedAt: nowIso };
+    }
+  }
+
+  sheet.appendRow([name, phone, nowIso, nowIso]);
+  return { name: name, phone: phone, updatedAt: nowIso };
+}
+
+function handleListCarriers_() {
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var byKey = {};
+  var list = [];
+
+  for (var i = 1; i < values.length; i++) {
+    var name = String(values[i][0] || '').trim();
+    if (!name) continue;
+    var key = normalizeForMatch_(name);
+    if (byKey[key]) continue;
+    byKey[key] = true;
+    list.push({
+      name: name,
+      phone: String(values[i][1] || '').trim(),
+      updatedAt: String(values[i][3] || values[i][2] || '')
+    });
+  }
+
+  // Compléter automatiquement à partir de BONS si des transporteurs externes existent déjà
+  try {
+    var bonsSheet = ss.getSheetByName(SHEET_BONS);
+    if (bonsSheet && bonsSheet.getLastRow() >= 2) {
+      var layout = getBonsLayout_(bonsSheet);
+      var bValues = bonsSheet.getDataRange().getValues();
+      for (var r = 1; r < bValues.length; r++) {
+        if (isRowMarkedDeleted_(bValues[r], layout)) continue;
+        var carrierName = layout.externalCarrierName >= 0 ? String(bValues[r][layout.externalCarrierName] || '').trim() : '';
+        if (!carrierName) continue;
+        var cKey = normalizeForMatch_(carrierName);
+        if (byKey[cKey]) continue;
+        byKey[cKey] = true;
+        list.push({ name: carrierName, phone: '', updatedAt: formatIsoNow_() });
+        try { sheet.appendRow([carrierName, '', formatIsoNow_(), formatIsoNow_()]); } catch (ignoredAppend) {}
+      }
+    }
+  } catch (ignoredBons) {}
+
+  return jsonResponse_({ success: true, carriers: list });
+}
+
+function handleSaveCarrier_(user, body) {
+  var name = String(body.name || '').trim().replace(/\s+/g, ' ');
+  var phone = String(body.phone || '').trim();
+  if (!name) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Nom du transporteur requis.' });
+  }
+  var ss = getSpreadsheet_();
+  var saved = ensureCarrierSaved_(ss, name, phone);
+  return jsonResponse_({ success: true, carrier: saved, message: 'Transporteur enregistré.' });
+}
+
+function handleListGroupEligibleAccounts_(actor) {
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var headers = values.length > 0 ? values[0] : USERS_HEADERS;
+  var accounts = [];
+
+  for (var i = 1; i < values.length; i++) {
+    var u = rowToUser_(values[i], headers);
+    if (!u.userId && !u.name) continue;
+    if (u.status !== 'ACTIF') continue;
+    if (!u.canCreateGroup) continue;
+    if (String(u.userId).toLowerCase() === String(actor.userId).toLowerCase()) continue;
+    accounts.push({
+      userId: u.userId,
+      fullName: u.name || u.username || u.userId,
+      agencyCity: u.agencyCity || '',
+      status: u.status
+    });
+  }
+
+  return jsonResponse_({ success: true, accounts: accounts });
+}
+
+function rowToGroupObj_(r) {
+  return {
+    id: String(r[0] || '').trim(),
+    name: String(r[1] || '').trim(),
+    ownerUserId: String(r[2] || '').trim(),
+    sentByName: String(r[3] || '').trim(),
+    sharedToUserId: String(r[4] || '').trim(),
+    sharedToName: String(r[5] || '').trim(),
+    trackingNumbersJson: String(r[6] || '[]'),
+    voucherIdsJson: String(r[7] || '[]'),
+    createdAt: Number(r[8]) || Date.now(),
+    updatedAt: Number(r[9]) || Date.now(),
+    deleted: toBool_(r[10])
+  };
+}
+
+function handleListDeliveryGroups_(user) {
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var actorId = String(user.userId || '').trim().toLowerCase();
+  var groups = [];
+
+  for (var i = 1; i < values.length; i++) {
+    var g = rowToGroupObj_(values[i]);
+    if (!g.id || g.deleted) continue;
+    if (g.ownerUserId.toLowerCase() === actorId) {
+      groups.push(g);
+    }
+  }
+
+  return jsonResponse_({ success: true, groups: groups });
+}
+
+function upsertGroupRow_(sheet, groupObj) {
+  var values = sheet.getDataRange().getValues();
+  var targetRow = -1;
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === groupObj.id) {
+      targetRow = i + 1;
+      break;
+    }
+  }
+  var rowVals = [
+    groupObj.id,
+    groupObj.name,
+    groupObj.ownerUserId,
+    groupObj.sentByName || '',
+    groupObj.sharedToUserId || '',
+    groupObj.sharedToName || '',
+    groupObj.trackingNumbersJson || '[]',
+    groupObj.voucherIdsJson || '[]',
+    Number(groupObj.createdAt) || Date.now(),
+    Number(groupObj.updatedAt) || Date.now(),
+    groupObj.deleted ? 'OUI' : 'NON'
+  ];
+  if (targetRow > 0) {
+    sheet.getRange(targetRow, 1, 1, GROUPES_HEADERS.length).setValues([rowVals]);
+  } else {
+    sheet.appendRow(rowVals);
+  }
+}
+
+function handleUpsertDeliveryGroup_(user, body) {
+  if (!user.canCreateGroup) {
+    return jsonResponse_({ success: false, code: 'FORBIDDEN', message: 'Création de groupe non activée pour ce compte.' });
+  }
+  var raw = body.group || {};
+  var id = String(raw.id || '').trim();
+  if (!id) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'ID du groupe requis.' });
+  }
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  styleSimpleHeaderSheet_(ss, SHEET_GROUPES, GROUPES_HEADERS, '#1D4ED8');
+  var nowMs = Date.now();
+  var obj = {
+    id: id,
+    name: String(raw.name || 'Groupe').trim(),
+    ownerUserId: String(user.userId || ''),
+    sentByName: String(raw.sentByName || ''),
+    sharedToUserId: String(raw.sharedToUserId || ''),
+    sharedToName: String(raw.sharedToName || ''),
+    trackingNumbersJson: String(raw.trackingNumbersJson || '[]'),
+    voucherIdsJson: String(raw.voucherIdsJson || '[]'),
+    createdAt: Number(raw.createdAt) || nowMs,
+    updatedAt: Number(raw.updatedAt) || nowMs,
+    deleted: false
+  };
+  upsertGroupRow_(sheet, obj);
+  return jsonResponse_({ success: true, group: obj, message: 'Groupe synchronisé.' });
+}
+
+function handleSendDeliveryGroup_(user, body) {
+  if (user.role !== 'ADMIN' && user.role !== 'SUPER_USER') {
+    return jsonResponse_({
+      success: false,
+      code: 'FORBIDDEN',
+      message: 'Seuls les profils ADMIN et SUPER_USER peuvent envoyer un groupe à un autre compte.'
+    });
+  }
+  if (!user.canCreateGroup) {
+    return jsonResponse_({
+      success: false,
+      code: 'FORBIDDEN',
+      message: 'La création de groupe doit être activée sur votre compte.'
+    });
+  }
+  var raw = body.group || {};
+  var targetUserId = String(body.targetUserId || '').trim();
+  if (!targetUserId) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Veuillez choisir le compte destinataire.' });
+  }
+
+  var ss = getSpreadsheet_();
+  var usersSheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  var uValues = usersSheet.getDataRange().getValues();
+  var headers = uValues.length > 0 ? uValues[0] : USERS_HEADERS;
+  var targetUser = null;
+  for (var i = 1; i < uValues.length; i++) {
+    var candidate = rowToUser_(uValues[i], headers);
+    if (candidate.userId.toLowerCase() === targetUserId.toLowerCase()) {
+      targetUser = candidate;
+      break;
+    }
+  }
+  if (!targetUser || targetUser.status !== 'ACTIF') {
+    return jsonResponse_({ success: false, code: 'NOT_FOUND', message: 'Compte destinataire introuvable ou inactif.' });
+  }
+  if (!targetUser.canCreateGroup) {
+    return jsonResponse_({
+      success: false,
+      code: 'FORBIDDEN',
+      message: 'Ce compte n\'a pas l\'option Création de Groupe activée sur Google Sheets.'
+    });
+  }
+
+  var groupesSheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  styleSimpleHeaderSheet_(ss, SHEET_GROUPES, GROUPES_HEADERS, '#1D4ED8');
+  var nowMs = Date.now();
+  var targetName = targetUser.name || targetUser.username || targetUser.userId;
+
+  // Copier le groupe vers le compte destinataire
+  var sharedId = String(raw.id || Utilities.getUuid()) + '_to_' + targetUser.userId;
+  var recipientGroup = {
+    id: sharedId,
+    name: String(raw.name || 'Groupe').trim(),
+    ownerUserId: targetUser.userId,
+    sentByName: String(user.name || user.username || user.userId),
+    sharedToUserId: '',
+    sharedToName: '',
+    trackingNumbersJson: String(raw.trackingNumbersJson || '[]'),
+    voucherIdsJson: String(raw.voucherIdsJson || '[]'),
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    deleted: false
+  };
+  upsertGroupRow_(groupesSheet, recipientGroup);
+
+  // Mettre à jour la copie de l'expéditeur pour afficher "Envoyé à <Nom>"
+  if (raw.id) {
+    var senderGroup = {
+      id: String(raw.id),
+      name: String(raw.name || 'Groupe').trim(),
+      ownerUserId: String(user.userId),
+      sentByName: String(raw.sentByName || ''),
+      sharedToUserId: targetUser.userId,
+      sharedToName: targetName,
+      trackingNumbersJson: String(raw.trackingNumbersJson || '[]'),
+      voucherIdsJson: String(raw.voucherIdsJson || '[]'),
+      createdAt: Number(raw.createdAt) || nowMs,
+      updatedAt: nowMs,
+      deleted: false
+    };
+    upsertGroupRow_(groupesSheet, senderGroup);
+  }
+
+  appendHistory_(ss, {
+    action: 'ENVOI_GROUPE',
+    trackingNumber: recipientGroup.name,
+    user: user,
+    oldVersion: 1,
+    newVersion: 1,
+    changedFields: 'Groupe envoyé à ' + targetName + ' (' + targetUser.userId + ')',
+    details: 'N° suivis: ' + recipientGroup.trackingNumbersJson,
+    requestId: String(body.requestId || '')
+  });
+
+  return jsonResponse_({
+    success: true,
+    targetName: targetName,
+    targetUserId: targetUser.userId,
+    group: recipientGroup,
+    message: 'Groupe « ' + recipientGroup.name + ' » envoyé à ' + targetName + '.'
+  });
+}
+
+function handleDeleteDeliveryGroup_(user, body) {
+  var groupId = String(body.groupId || '').trim();
+  if (!groupId) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'ID du groupe requis.' });
+  }
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === groupId) {
+      var owner = String(values[i][2] || '').trim().toLowerCase();
+      if (user.role !== 'ADMIN' && owner !== String(user.userId || '').trim().toLowerCase()) {
+        return jsonResponse_({ success: false, code: 'FORBIDDEN', message: 'Suppression refusée.' });
+      }
+      sheet.getRange(i + 1, 10).setValue(Date.now());
+      sheet.getRange(i + 1, 11).setValue('OUI');
+      break;
+    }
+  }
+  return jsonResponse_({ success: true, message: 'Groupe supprimé.' });
+}
+
+function rowToDepartureObj_(r) {
+  return {
+    id: String(r[0] || '').trim(),
+    name: String(r[1] || '').trim(),
+    originCountry: String(r[2] || 'MAROC').trim().toUpperCase(),
+    startDate: String(r[3] || '').trim(),
+    endDate: String(r[4] || '').trim(),
+    status: String(r[5] || 'OUVERT').trim().toUpperCase(),
+    trackingNumbersJson: String(r[14] || '[]'),
+    voucherIdsJson: String(r[15] || '[]'),
+    createdBy: String(r[16] || '').trim(),
+    createdAt: Number(r[17]) || Date.now(),
+    updatedAt: Number(r[18]) || Date.now(),
+    closedAt: Number(r[19]) || 0
+  };
+}
+
+function handleListDepartures_(user) {
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var departures = [];
+  for (var i = 1; i < values.length; i++) {
+    var d = rowToDepartureObj_(values[i]);
+    if (!d.id) continue;
+    departures.push(d);
+  }
+  return jsonResponse_({ success: true, departures: departures });
+}
+
+function computeDepartureStatsFromBons_(ss, trackingNumbersJson) {
+  var tracks = [];
+  try { tracks = JSON.parse(trackingNumbersJson || '[]'); } catch (e) { tracks = []; }
+  var trackSet = {};
+  for (var t = 0; t < tracks.length; t++) {
+    var k = String(tracks[t] || '').trim().toUpperCase();
+    if (k) trackSet[k] = true;
+  }
+  var count = 0, colis = 0, weight = 0, ca = 0, collected = 0, remaining = 0, extCost = 0;
+  var bonsSheet = ss.getSheetByName(SHEET_BONS);
+  if (bonsSheet && bonsSheet.getLastRow() >= 2) {
+    var layout = getBonsLayout_(bonsSheet);
+    var values = bonsSheet.getDataRange().getValues();
+    for (var i = 1; i < values.length; i++) {
+      var r = values[i];
+      if (isRowMarkedDeleted_(r, layout)) continue;
+      var trk = layout.trackingNumber >= 0 ? String(r[layout.trackingNumber] || '').trim().toUpperCase() : '';
+      if (!trk || !trackSet[trk]) continue;
+      count++;
+      colis += Number(layout.totalColis >= 0 ? r[layout.totalColis] : 0) || 0;
+      weight += Number(layout.totalWeightKg >= 0 ? r[layout.totalWeightKg] : 0) || 0;
+      var price = Number(layout.totalPrice >= 0 ? r[layout.totalPrice] : 0) || 0;
+      var adv = Number(layout.advanceAmount >= 0 ? r[layout.advanceAmount] : 0) || 0;
+      var rem = Number(layout.remainingAmount >= 0 ? r[layout.remainingAmount] : 0) || 0;
+      var payStatus = String(layout.paymentStatus >= 0 ? r[layout.paymentStatus] : '').trim().toUpperCase();
+      var ext = Number(layout.externalCost >= 0 ? r[layout.externalCost] : 0) || 0;
+      ca += price;
+      collected += (payStatus === 'PAYE') ? price : ((payStatus === 'AVANCE') ? adv : 0);
+      remaining += rem;
+      extCost += ext;
+    }
+  }
+  return {
+    count: count,
+    colis: colis,
+    weight: Math.round(weight * 100) / 100,
+    ca: Math.round(ca * 100) / 100,
+    collected: Math.round(collected * 100) / 100,
+    remaining: Math.round(remaining * 100) / 100,
+    extCost: Math.round(extCost * 100) / 100,
+    margin: Math.round((ca - extCost) * 100) / 100
+  };
+}
+
+function handleUpsertDeparture_(user, body) {
+  var raw = body.departure || {};
+  var id = String(raw.id || '').trim();
+  if (!id) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'ID du départ requis.' });
+  }
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  styleSimpleHeaderSheet_(ss, SHEET_DEPARTS, DEPARTS_HEADERS, '#EA580C');
+
+  var trackingJson = String(raw.trackingNumbersJson || '[]');
+  var voucherIdsJson = String(raw.voucherIdsJson || '[]');
+  var stats = computeDepartureStatsFromBons_(ss, trackingJson);
+  var nowMs = Date.now();
+  var rowVals = [
+    id,
+    String(raw.name || 'Départ').trim(),
+    String(raw.originCountry || 'MAROC').trim().toUpperCase(),
+    String(raw.startDate || '').trim(),
+    String(raw.endDate || '').trim(),
+    String(raw.status || 'OUVERT').trim().toUpperCase(),
+    stats.count,
+    stats.colis,
+    stats.weight,
+    stats.ca,
+    stats.collected,
+    stats.remaining,
+    stats.extCost,
+    stats.margin,
+    trackingJson,
+    voucherIdsJson,
+    String(raw.createdBy || user.name || user.userId),
+    Number(raw.createdAt) || nowMs,
+    Number(raw.updatedAt) || nowMs,
+    Number(raw.closedAt) || 0
+  ];
+
+  var values = sheet.getDataRange().getValues();
+  var targetRow = -1;
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === id) {
+      targetRow = i + 1;
+      break;
+    }
+  }
+  if (targetRow > 0) {
+    sheet.getRange(targetRow, 1, 1, DEPARTS_HEADERS.length).setValues([rowVals]);
+  } else {
+    sheet.appendRow(rowVals);
+  }
+
+  return jsonResponse_({
+    success: true,
+    departure: rowToDepartureObj_(rowVals),
+    stats: stats,
+    message: 'Départ synchronisé sur Google Sheets.'
+  });
+}
+
+function handleDeleteDeparture_(user, body) {
+  if (user.role !== 'ADMIN' && user.role !== 'SUPER_USER') {
+    return jsonResponse_({ success: false, code: 'FORBIDDEN', message: 'Suppression de départ réservée à Admin / Super User.' });
+  }
+  var id = String(body.departureId || '').trim();
+  if (!id) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'ID du départ requis.' });
+  }
+  var ss = getSpreadsheet_();
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === id) {
+      sheet.deleteRow(i + 1);
+      break;
+    }
+  }
+  return jsonResponse_({ success: true, message: 'Départ supprimé.' });
+}
+
+/**
+ * Supprime automatiquement les liens/fichiers Drive des images de bons expirées :
+ * - Bon LIVRÉ : après 7 jours (depuis la dernière mise à jour/livraison).
+ * - Bon EN ATTENTE / EN TRANSIT / autre : après 40 jours (depuis la création).
+ */
+function cleanupExpiredVoucherPhotos_(ss) {
+  var bonsSheet = ss.getSheetByName(SHEET_BONS);
+  if (!bonsSheet || bonsSheet.getLastRow() < 2) return { cleanedVouchers: 0, trashedFiles: 0 };
+  var layout = getBonsLayout_(bonsSheet);
+  if (layout.bonReelPhotoUri < 0 && layout.casePhotosJson < 0) {
+    return { cleanedVouchers: 0, trashedFiles: 0 };
+  }
+  var values = bonsSheet.getDataRange().getValues();
+  var nowMs = Date.now();
+  var DAY_MS = 24 * 60 * 60 * 1000;
+  var cleaned = 0;
+  var trashed = 0;
+
+  function trashDriveUrl_(url) {
+    var m = String(url || '').match(/[?&]id=([a-zA-Z0-9_-]{10,})|\/d\/([a-zA-Z0-9_-]{10,})/);
+    var fileId = m ? (m[1] || m[2]) : '';
+    if (!fileId) return false;
+    try {
+      DriveApp.getFileById(fileId).setTrashed(true);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    var status = String(layout.status >= 0 ? r[layout.status] : '').trim().toUpperCase();
+    var isDelivered = status === 'LIVRE' || status === 'LIVRÉ';
+    var refDateRaw = isDelivered
+      ? (layout.updatedAt >= 0 ? r[layout.updatedAt] : r[layout.date])
+      : (layout.date >= 0 ? r[layout.date] : r[layout.createdAt]);
+    var refMs = refDateRaw instanceof Date ? refDateRaw.getTime() : Date.parse(String(refDateRaw || ''));
+    if (!isFinite(refMs) || refMs <= 0) continue;
+
+    var maxAgeMs = (isDelivered ? 7 : 40) * DAY_MS;
+    if ((nowMs - refMs) < maxAgeMs) continue;
+
+    var rowChanged = false;
+    if (layout.bonReelPhotoUri >= 0) {
+      var bonUrl = String(r[layout.bonReelPhotoUri] || '').trim();
+      if (bonUrl) {
+        if (trashDriveUrl_(bonUrl)) trashed++;
+        bonsSheet.getRange(i + 1, layout.bonReelPhotoUri + 1).setValue('');
+        rowChanged = true;
+      }
+    }
+    if (layout.casePhotosJson >= 0) {
+      var rawPhotos = String(r[layout.casePhotosJson] || '').trim();
+      if (rawPhotos && rawPhotos !== '[]') {
+        try {
+          var arr = JSON.parse(rawPhotos);
+          if (Array.isArray(arr)) {
+            for (var p = 0; p < arr.length; p++) {
+              if (trashDriveUrl_(arr[p])) trashed++;
+            }
+          }
+        } catch (ignoredArr) {}
+        bonsSheet.getRange(i + 1, layout.casePhotosJson + 1).setValue('[]');
+        rowChanged = true;
+      }
+    }
+    if (rowChanged) cleaned++;
+  }
+
+  return { cleanedVouchers: cleaned, trashedFiles: trashed };
+}
+
+
 

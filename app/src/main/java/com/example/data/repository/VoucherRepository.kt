@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.data.local.AgencyConfigDao
 import com.example.data.local.AgentProfileDao
 import com.example.data.local.DeliveryGroupDao
+import com.example.data.local.DepartureGroupDao
+import com.example.data.local.SavedCarrierDao
 import com.example.data.local.SavedCityDao
 import com.example.data.local.VoucherDao
 import com.example.util.PhotoStorageHelper
@@ -11,6 +13,8 @@ import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
 import com.example.data.model.DeliveryGroup
+import com.example.data.model.DepartureGroup
+import com.example.data.model.SavedCarrier
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
@@ -22,6 +26,7 @@ import com.example.data.remote.SessionManager
 import com.example.data.remote.UserSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -63,7 +68,9 @@ class VoucherRepository(
     private val savedCityDao: SavedCityDao,
     private val apiClient: GoogleSheetsApiClient = GoogleSheetsApiClient(),
     private val sessionManager: SessionManager? = null,
-    private val deliveryGroupDao: DeliveryGroupDao? = null
+    private val deliveryGroupDao: DeliveryGroupDao? = null,
+    private val savedCarrierDao: SavedCarrierDao? = null,
+    private val departureGroupDao: DepartureGroupDao? = null
 ) {
     val allVouchers: Flow<List<Voucher>> = voucherDao.getAllVouchers()
     val allProfiles: Flow<List<AgentProfile>> = agentProfileDao.getAllProfiles()
@@ -270,34 +277,94 @@ class VoucherRepository(
     }
 
     /**
-     * Supprime les photos de colis de 90 jours ou plus sur le stockage local
-     * et retire les références obsolètes de casePhotosJson dans Room (sans toucher aux bons manuscrits).
+     * Supprime automatiquement les images locales des bons afin de préserver le stockage :
+     * - Bon LIVRÉ : images locales supprimées après 7 jours (depuis la date de mise à jour/livraison).
+     * - Bon EN ATTENTE / EN TRANSIT / autre : images locales supprimées après 40 jours (depuis la création).
+     * Supprime aussi les fichiers orphelins locaux de plus de 40 jours et le cache des reçus (> 7 jours).
      */
     suspend fun cleanupExpiredParcelPhotos(context: Context): Int = withContext(Dispatchers.IO) {
         val nowMs = System.currentTimeMillis()
-        val deletedPaths = PhotoStorageHelper.cleanupExpiredParcelPhotos(context, nowMs)
+        var deletedCount = 0
+        val activeLocalPaths = mutableSetOf<String>()
+
         val vouchers = voucherDao.getVouchersSnapshot()
         vouchers.forEach { voucher ->
+            val isDelivered = voucher.status.equals("LIVRE", ignoreCase = true)
+            val referenceMs = if (isDelivered) {
+                if (voucher.updatedAt > 0L) voucher.updatedAt else voucher.createdAt
+            } else {
+                voucher.createdAt
+            }
+            val retentionMs = if (isDelivered) {
+                PhotoStorageHelper.DELIVERED_PHOTO_RETENTION_MS
+            } else {
+                PhotoStorageHelper.UNDELIVERED_PHOTO_RETENTION_MS
+            }
+            val isExpired = referenceMs > 0L && (nowMs - referenceMs) >= retentionMs
+
+            var updatedBonUri = voucher.bonReelPhotoUri
+            var changed = false
+
+            // 1. Photo du bon réel manuscrit
+            val bonPath = voucher.bonReelPhotoUri?.trim()
+            if (!bonPath.isNullOrBlank()) {
+                if (!PhotoStorageHelper.isRemoteUrl(bonPath)) {
+                    val file = File(bonPath)
+                    if (isExpired) {
+                        if (file.exists() && file.delete()) deletedCount++
+                        updatedBonUri = null
+                        changed = true
+                    } else if (!file.exists()) {
+                        updatedBonUri = null
+                        changed = true
+                    } else {
+                        activeLocalPaths.add(file.absolutePath)
+                    }
+                } else if (isExpired) {
+                    // Ne garder l'URL distante que si elle n'est pas expirée côté app
+                    // (le nettoyage Drive est aussi assuré côté Google Apps Script).
+                }
+            }
+
+            // 2. Photos des colis / litiges
+            var updatedCaseJson = voucher.casePhotosJson
             if (voucher.casePhotosJson.isNotBlank() && voucher.casePhotosJson != "[]") {
                 val paths = PhotoStorageHelper.parseParcelPhotoPaths(voucher.casePhotosJson)
                 val kept = paths.filter { path ->
                     if (PhotoStorageHelper.isRemoteUrl(path)) {
-                        true // Ne jamais supprimer les URLs Google Drive distantes
-                    } else if (deletedPaths.contains(path)) {
-                        false
+                        true
                     } else {
                         val f = File(path)
-                        f.exists() && !(f.name.startsWith("colis_") && PhotoStorageHelper.isParcelPhotoExpired(f, nowMs))
+                        if (isExpired) {
+                            if (f.exists() && f.delete()) deletedCount++
+                            false
+                        } else if (!f.exists()) {
+                            false
+                        } else {
+                            activeLocalPaths.add(f.absolutePath)
+                            true
+                        }
                     }
                 }
                 if (kept.size != paths.size) {
-                    voucherDao.updateVoucher(
-                        voucher.copy(casePhotosJson = JSONArray(kept).toString())
-                    )
+                    updatedCaseJson = JSONArray(kept).toString()
+                    changed = true
                 }
             }
+
+            if (changed) {
+                voucherDao.updateVoucher(
+                    voucher.copy(
+                        bonReelPhotoUri = updatedBonUri,
+                        casePhotosJson = updatedCaseJson
+                    )
+                )
+            }
         }
-        deletedPaths.size
+
+        // 3. Nettoyer les fichiers orphelins locaux (>= 40 jours) et reçus temporaires en cache (>= 7 jours)
+        val orphanDeleted = PhotoStorageHelper.cleanupExpiredParcelPhotos(context, nowMs, activeLocalPaths)
+        deletedCount + orphanDeleted.size
     }
 
     /**
@@ -1368,6 +1435,10 @@ class VoucherRepository(
         )
         voucherDao.insertVoucher(localVoucher)
         setLastDepartureCity(localVoucher.departureCity)
+        if (localVoucher.isExternalTransport && localVoucher.externalCarrierName.isNotBlank()) {
+            saveCarrierIfNeeded(localVoucher.externalCarrierName, localVoucher.externalCarrierPhone)
+        }
+        autoAssignVoucherToOpenDeparture(localVoucher)
 
         val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
         if (session == null || url.isBlank()) {
@@ -1478,6 +1549,9 @@ class VoucherRepository(
         )
         voucherDao.updateVoucher(localUpdated)
         setLastDepartureCity(localUpdated.departureCity)
+        if (localUpdated.isExternalTransport && localUpdated.externalCarrierName.isNotBlank()) {
+            saveCarrierIfNeeded(localUpdated.externalCarrierName, localUpdated.externalCarrierPhone)
+        }
 
         pushVoucherChangeToServer(
             oldVoucher = oldVoucher,
@@ -1971,6 +2045,15 @@ class VoucherRepository(
                         )
                     )
 
+                    // Synchronisation secondaire tolérante aux anciennes versions de Code.gs (v2.9.7)
+                    seedCarriersFromVouchers()
+                    syncCarriersFromServerInternal(url, session.token)
+                    syncDeparturesFromServerInternal(url, session.token)
+                    val activeUser = refreshedUser ?: session
+                    if (activeUser.canCreateGroup) {
+                        syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
+                    }
+
                     val summaryMsg = when {
                         errors > 0 || conflicts > 0 -> {
                             val detail = if (firstErrorMessage.isNotBlank()) " : $firstErrorMessage" else ""
@@ -2310,5 +2393,413 @@ class VoucherRepository(
 
     suspend fun deleteDeliveryGroup(groupId: String) = withContext(Dispatchers.IO) {
         deliveryGroupDao?.deleteGroupById(groupId)
+        deleteDeliveryGroupOnServer(groupId)
+    }
+
+    suspend fun pushDeliveryGroupToServer(group: DeliveryGroup): ApiResponse<DeliveryGroup>? =
+        withContext(Dispatchers.IO) {
+            val session = sessionManager?.getSession() ?: return@withContext null
+            val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+            if (url.isBlank()) return@withContext null
+            when (val res = apiClient.upsertDeliveryGroup(url, session.token, group)) {
+                is ApiResponse.Success -> {
+                    deliveryGroupDao?.insertGroup(res.data)
+                    res
+                }
+                is ApiResponse.Error -> res
+            }
+        }
+
+    suspend fun deleteDeliveryGroupOnServer(groupId: String) = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession() ?: return@withContext
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) return@withContext
+        try {
+            apiClient.deleteDeliveryGroup(url, session.token, groupId)
+        } catch (_: Exception) {
+            // Best-effort remote delete
+        }
+    }
+
+    suspend fun syncDeliveryGroupsFromServer(): ApiResponse<List<DeliveryGroup>> =
+        withContext(Dispatchers.IO) {
+            val session = sessionManager?.getSession()
+                ?: return@withContext ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+            val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+            if (url.isBlank()) {
+                return@withContext ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
+            }
+            val res = apiClient.listDeliveryGroups(url, session.token)
+            if (res is ApiResponse.Success) {
+                mergeServerDeliveryGroups(session.userId, res.data)
+            }
+            res
+        }
+
+    private suspend fun syncDeliveryGroupsFromServerInternal(
+        url: String,
+        token: String,
+        ownerUserId: String
+    ) {
+        try {
+            val res = apiClient.listDeliveryGroups(url, token)
+            if (res is ApiResponse.Success) {
+                mergeServerDeliveryGroups(ownerUserId, res.data)
+            }
+        } catch (_: Exception) {
+            // Graceful fallback when running against older Code.gs
+        }
+    }
+
+    private suspend fun mergeServerDeliveryGroups(ownerUserId: String, serverGroups: List<DeliveryGroup>) {
+        val dao = deliveryGroupDao ?: return
+        if (serverGroups.isEmpty()) return
+        val localById = dao.getGroupsForUserSnapshot(ownerUserId).associateBy { it.id }
+        val toUpsert = serverGroups.mapNotNull { srv ->
+            val local = localById[srv.id]
+            if (local == null || srv.updatedAt >= local.updatedAt || srv.sentByName.isNotBlank()) srv else null
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertAll(toUpsert)
+        }
+    }
+
+    suspend fun fetchGroupEligibleAccounts(): ApiResponse<List<PublicAccount>> =
+        withContext(Dispatchers.IO) {
+            val session = sessionManager?.getSession()
+                ?: return@withContext ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+            val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+            if (url.isBlank()) {
+                return@withContext ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
+            }
+            apiClient.listGroupEligibleAccounts(url, session.token)
+        }
+
+    suspend fun sendDeliveryGroupToAccount(
+        group: DeliveryGroup,
+        targetUserId: String,
+        targetNameFallback: String = ""
+    ): ApiResponse<String> = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+            ?: return@withContext ApiResponse.Error("UNAUTHORIZED", "Session expirée.")
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) {
+            return@withContext ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
+        }
+        when (val res = apiClient.sendDeliveryGroup(url, session.token, group, targetUserId)) {
+            is ApiResponse.Success -> {
+                val targetName = res.data.ifBlank { targetNameFallback.ifBlank { targetUserId } }
+                val updated = group.copy(
+                    sharedToUserId = targetUserId,
+                    sharedToName = targetName,
+                    updatedAt = System.currentTimeMillis()
+                )
+                deliveryGroupDao?.updateGroup(updated)
+                ApiResponse.Success(targetName, res.message)
+            }
+            is ApiResponse.Error -> res
+        }
+    }
+
+    // ---------- Transporteurs externes réutilisables (saved_carriers + TRANSPORTEURS) ----------
+
+    fun observeSavedCarriers(): Flow<List<SavedCarrier>> {
+        val dao = savedCarrierDao ?: return flowOf(emptyList())
+        return dao.observeAllCarriers()
+    }
+
+    suspend fun seedCarriersFromVouchers() = withContext(Dispatchers.IO) {
+        val dao = savedCarrierDao ?: return@withContext
+        val existingKeys = dao.getAllCarriersSnapshot()
+            .map { SavedCarrier.normalizeKey(it.name) }
+            .toMutableSet()
+        val vouchers = voucherDao.getVouchersSnapshot()
+        val discovered = mutableListOf<SavedCarrier>()
+        vouchers.forEach { v ->
+            val name = v.externalCarrierName.trim()
+            if (v.isExternalTransport && name.isNotBlank()) {
+                val key = SavedCarrier.normalizeKey(name)
+                if (existingKeys.add(key)) {
+                    discovered.add(
+                        SavedCarrier(
+                            name = name,
+                            phone = v.externalCarrierPhone.trim(),
+                            updatedAt = v.updatedAt
+                        )
+                    )
+                }
+            }
+        }
+        if (discovered.isNotEmpty()) {
+            dao.upsertAll(discovered)
+        }
+    }
+
+    suspend fun saveCarrierIfNeeded(name: String, phone: String = "", pushRemote: Boolean = true) =
+        withContext(Dispatchers.IO) {
+            val cleanName = name.trim()
+            if (cleanName.isBlank()) return@withContext
+            val cleanPhone = phone.trim()
+            val dao = savedCarrierDao
+            val now = System.currentTimeMillis()
+            if (dao != null) {
+                val existing = dao.getAllCarriersSnapshot()
+                    .firstOrNull { SavedCarrier.normalizeKey(it.name) == SavedCarrier.normalizeKey(cleanName) }
+                val merged = SavedCarrier(
+                    name = existing?.name?.ifBlank { cleanName } ?: cleanName,
+                    phone = cleanPhone.ifBlank { existing?.phone ?: "" },
+                    updatedAt = now
+                )
+                dao.upsertCarrier(merged)
+            }
+            if (pushRemote) {
+                val session = sessionManager?.getSession() ?: return@withContext
+                val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+                if (url.isNotBlank()) {
+                    try {
+                        apiClient.saveCarrier(url, session.token, cleanName, cleanPhone)
+                    } catch (_: Exception) {
+                        // Offline-safe
+                    }
+                }
+            }
+        }
+
+    private suspend fun syncCarriersFromServerInternal(url: String, token: String) {
+        val dao = savedCarrierDao ?: return
+        try {
+            val res = apiClient.listCarriers(url, token)
+            if (res is ApiResponse.Success && res.data.isNotEmpty()) {
+                val localByKey = dao.getAllCarriersSnapshot()
+                    .associateBy { SavedCarrier.normalizeKey(it.name) }
+                val merged = res.data.map { srv ->
+                    val existing = localByKey[SavedCarrier.normalizeKey(srv.name)]
+                    SavedCarrier(
+                        name = srv.name,
+                        phone = srv.phone.ifBlank { existing?.phone ?: "" },
+                        updatedAt = maxOf(srv.updatedAt, existing?.updatedAt ?: 0L)
+                    )
+                }
+                dao.upsertAll(merged)
+            }
+        } catch (_: Exception) {
+            // Graceful fallback when running against older Code.gs
+        }
+    }
+
+    // ---------- Groupes de Départs (MAROC / FRANCE) ----------
+
+    fun observeDepartureGroups(): Flow<List<DepartureGroup>> {
+        val dao = departureGroupDao ?: return flowOf(emptyList())
+        return dao.observeAllDepartures()
+    }
+
+    suspend fun createDepartureGroup(
+        originCountry: String,
+        createdBy: String,
+        startDate: String = DepartureGroup.todayIso()
+    ): DepartureGroup = withContext(Dispatchers.IO) {
+        val normalizedOrigin = DepartureGroup.normalizeOrigin(originCountry)
+        val cleanStart = startDate.trim().ifBlank { DepartureGroup.todayIso() }
+        val now = System.currentTimeMillis()
+        val group = DepartureGroup(
+            id = UUID.randomUUID().toString(),
+            name = DepartureGroup.buildDepartureName(normalizedOrigin, cleanStart, "", isOpen = true),
+            originCountry = normalizedOrigin,
+            startDate = cleanStart,
+            endDate = "",
+            status = DepartureGroup.STATUS_OPEN,
+            voucherIdsJson = "[]",
+            trackingNumbersJson = "[]",
+            createdBy = createdBy.trim(),
+            createdAt = now,
+            updatedAt = now,
+            closedAt = 0L
+        )
+        departureGroupDao?.upsertDeparture(group)
+        pushDepartureToServer(group)
+        group
+    }
+
+    suspend fun autoAssignVoucherToOpenDeparture(voucher: Voucher): DepartureGroup? =
+        withContext(Dispatchers.IO) {
+            val dao = departureGroupDao ?: return@withContext null
+            val targetOrigin = if (voucher.isCreatedInFrance) {
+                DepartureGroup.ORIGIN_FRANCE
+            } else {
+                DepartureGroup.ORIGIN_MAROC
+            }
+            val openDep = dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
+            if (openDep.containsVoucher(voucher)) return@withContext openDep
+            val updatedIds = openDep.parseVoucherIds() + voucher.id
+            val updatedTracks = openDep.parseTrackingNumbers() + voucher.trackingNumber
+            val effectiveStart = listOf(openDep.startDate, voucher.date.trim())
+                .filter { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
+                .minOrNull() ?: openDep.startDate
+            val updated = openDep.copy(
+                startDate = effectiveStart,
+                name = DepartureGroup.buildDepartureName(openDep.originCountry, effectiveStart, openDep.endDate, isOpen = true),
+                voucherIdsJson = DeliveryGroup.serializeStringList(updatedIds),
+                trackingNumbersJson = DeliveryGroup.serializeStringList(updatedTracks),
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertDeparture(updated)
+            pushDepartureToServer(updated)
+            updated
+        }
+
+    suspend fun assignVouchersToDeparture(
+        departureId: String,
+        vouchers: List<Voucher>
+    ): DepartureGroup? = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext null
+        if (vouchers.isEmpty()) return@withContext dao.getDepartureById(departureId)
+        val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        val compatible = vouchers.filter { existing.matchesOrigin(it) }
+        if (compatible.isEmpty()) return@withContext existing
+
+        val mergedIds = existing.parseVoucherIds() + compatible.map { it.id }
+        val mergedTracks = existing.parseTrackingNumbers() + compatible.map { it.trackingNumber }
+        val allVouchers = voucherDao.getVouchersSnapshot()
+        val temp = existing.copy(
+            voucherIdsJson = DeliveryGroup.serializeStringList(mergedIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(mergedTracks)
+        )
+        val matchedVouchers = temp.resolveVouchers(allVouchers)
+        val effectiveStart = temp.earliestStartDate(matchedVouchers)
+        val updated = temp.copy(
+            startDate = effectiveStart,
+            name = DepartureGroup.buildDepartureName(existing.originCountry, effectiveStart, existing.endDate, existing.isOpen),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertDeparture(updated)
+        pushDepartureToServer(updated)
+        updated
+    }
+
+    suspend fun removeVoucherFromDeparture(
+        departureId: String,
+        voucher: Voucher
+    ): DepartureGroup? = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext null
+        val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        val trackNorm = voucher.trackingNumber.trim().lowercase()
+        val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
+        val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
+        val updated = existing.copy(
+            voucherIdsJson = DeliveryGroup.serializeStringList(remainingIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertDeparture(updated)
+        pushDepartureToServer(updated)
+        updated
+    }
+
+    suspend fun finalizeDepartureGroup(
+        departureId: String,
+        authorName: String,
+        endDate: String = DepartureGroup.todayIso()
+    ): Pair<DepartureGroup?, Int> = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext null to 0
+        val existing = dao.getDepartureById(departureId) ?: return@withContext null to 0
+        val now = System.currentTimeMillis()
+        val allVouchers = voucherDao.getVouchersSnapshot()
+        val assigned = existing.resolveVouchers(allVouchers)
+        val startIso = existing.earliestStartDate(assigned)
+        val endIso = endDate.trim().ifBlank { DepartureGroup.todayIso(now) }
+        val finalName = DepartureGroup.buildDepartureName(
+            originCountry = existing.originCountry,
+            startIso = startIso,
+            endIso = endIso,
+            isOpen = false
+        )
+        val closed = existing.copy(
+            startDate = startIso,
+            endDate = endIso,
+            name = finalName,
+            status = DepartureGroup.STATUS_IN_TRANSIT,
+            closedAt = now,
+            updatedAt = now
+        )
+        dao.upsertDeparture(closed)
+        pushDepartureToServer(closed)
+
+        val toTransition = assigned.filter { v ->
+            !v.status.equals("LIVRE", ignoreCase = true) &&
+                !v.status.equals("ANNULE", ignoreCase = true) &&
+                !v.status.equals("EN_TRANSIT", ignoreCase = true)
+        }
+        val ids = toTransition.map { it.id }
+        val updatedCount = if (ids.isNotEmpty()) {
+            batchUpdateStatus(ids, "EN_TRANSIT", authorName)
+        } else {
+            0
+        }
+        closed to (if (ids.isNotEmpty()) ids.size else updatedCount)
+    }
+
+    suspend fun reopenDepartureGroup(departureId: String): DepartureGroup? =
+        withContext(Dispatchers.IO) {
+            val dao = departureGroupDao ?: return@withContext null
+            val existing = dao.getDepartureById(departureId) ?: return@withContext null
+            val reopened = existing.copy(
+                endDate = "",
+                status = DepartureGroup.STATUS_OPEN,
+                name = DepartureGroup.buildDepartureName(
+                    originCountry = existing.originCountry,
+                    startIso = existing.startDate,
+                    endIso = "",
+                    isOpen = true
+                ),
+                closedAt = 0L,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertDeparture(reopened)
+            pushDepartureToServer(reopened)
+            reopened
+        }
+
+    suspend fun deleteDepartureGroup(departureId: String) = withContext(Dispatchers.IO) {
+        departureGroupDao?.deleteDepartureById(departureId)
+        val session = sessionManager?.getSession() ?: return@withContext
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isNotBlank()) {
+            try {
+                apiClient.deleteDeparture(url, session.token, departureId)
+            } catch (_: Exception) {
+                // Best-effort remote delete
+            }
+        }
+    }
+
+    private suspend fun pushDepartureToServer(group: DepartureGroup) {
+        val session = sessionManager?.getSession() ?: return
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) return
+        try {
+            apiClient.upsertDeparture(url, session.token, group)
+        } catch (_: Exception) {
+            // Offline-safe
+        }
+    }
+
+    private suspend fun syncDeparturesFromServerInternal(url: String, token: String) {
+        val dao = departureGroupDao ?: return
+        try {
+            val res = apiClient.listDepartures(url, token)
+            if (res is ApiResponse.Success && res.data.isNotEmpty()) {
+                val localById = dao.getAllDeparturesSnapshot().associateBy { it.id }
+                val toUpsert = res.data.mapNotNull { srv ->
+                    val local = localById[srv.id]
+                    if (local == null || srv.updatedAt >= local.updatedAt) srv else null
+                }
+                if (toUpsert.isNotEmpty()) {
+                    dao.upsertAll(toUpsert)
+                }
+            }
+        } catch (_: Exception) {
+            // Graceful fallback when running against older Code.gs
+        }
     }
 }

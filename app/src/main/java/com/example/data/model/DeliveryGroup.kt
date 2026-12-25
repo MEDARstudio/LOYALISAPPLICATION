@@ -18,7 +18,10 @@ data class DeliveryGroup(
     val voucherIdsJson: String = "[]",
     val trackingNumbersJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val sentByName: String = "",
+    val sharedToUserId: String = "",
+    val sharedToName: String = ""
 ) {
     fun parseVoucherIds(): List<String> = parseStringList(voucherIdsJson)
 
