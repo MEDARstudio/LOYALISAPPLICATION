@@ -8,12 +8,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
+import com.example.data.model.DeliveryGroup
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
 
 @Database(
-    entities = [Voucher::class, AgentProfile::class, AgencyConfig::class, SavedCity::class],
-    version = 10,
+    entities = [Voucher::class, AgentProfile::class, AgencyConfig::class, SavedCity::class, DeliveryGroup::class],
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun agentProfileDao(): AgentProfileDao
     abstract fun agencyConfigDao(): AgencyConfigDao
     abstract fun savedCityDao(): SavedCityDao
+    abstract fun deliveryGroupDao(): DeliveryGroupDao
 
     companion object {
         @Volatile
@@ -63,6 +65,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE agent_profiles ADD COLUMN canCreateGroup INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS delivery_groups (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        ownerUserId TEXT NOT NULL,
+                        voucherIdsJson TEXT NOT NULL,
+                        trackingNumbersJson TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -70,7 +91,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "loyalis_trans_master.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                     .build()
                 INSTANCE = instance
                 instance

@@ -15,6 +15,7 @@ data class AgentProfile(
     val agencyCity: String = "",
     val canDelete: Boolean = false,
     val canValidate: Boolean = false,
+    val canCreateGroup: Boolean = false,
     val isActive: Boolean = true
 ) {
     val isAdmin: Boolean get() = role.equals("ADMIN", ignoreCase = true)

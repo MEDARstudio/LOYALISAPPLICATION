@@ -14,7 +14,8 @@ data class UserSession(
     val agencyCity: String,
     val canDelete: Boolean,
     val canValidate: Boolean,
-    val pinVersion: Int = 1
+    val pinVersion: Int = 1,
+    val canCreateGroup: Boolean = false
 ) {
     val normalizedRole: String
         get() = normalizeRole(role)
@@ -40,6 +41,7 @@ data class UserSession(
         agencyCity = agencyCity.ifBlank { "Agence" },
         canDelete = isAdmin,
         canValidate = canValidate || isAdmin,
+        canCreateGroup = canCreateGroup,
         isActive = true
     )
 
@@ -75,6 +77,7 @@ class SessionManager(context: Context) {
             .putString(KEY_AGENCY_CITY, session.agencyCity)
             .putBoolean(KEY_CAN_DELETE, session.isAdmin)
             .putBoolean(KEY_CAN_VALIDATE, session.canValidate)
+            .putBoolean(KEY_CAN_CREATE_GROUP, session.canCreateGroup)
             .putInt(KEY_PIN_VERSION, session.pinVersion.coerceAtLeast(1))
             .apply()
     }
@@ -96,7 +99,8 @@ class SessionManager(context: Context) {
             agencyCity = prefs.getString(KEY_AGENCY_CITY, "") ?: "",
             canDelete = role == UserSession.ROLE_ADMIN,
             canValidate = prefs.getBoolean(KEY_CAN_VALIDATE, true),
-            pinVersion = prefs.getInt(KEY_PIN_VERSION, 1).coerceAtLeast(1)
+            pinVersion = prefs.getInt(KEY_PIN_VERSION, 1).coerceAtLeast(1),
+            canCreateGroup = prefs.getBoolean(KEY_CAN_CREATE_GROUP, false)
         )
     }
 
@@ -111,6 +115,7 @@ class SessionManager(context: Context) {
             .remove(KEY_AGENCY_CITY)
             .remove(KEY_CAN_DELETE)
             .remove(KEY_CAN_VALIDATE)
+            .remove(KEY_CAN_CREATE_GROUP)
             .remove(KEY_PIN_VERSION)
             .apply()
     }
@@ -209,6 +214,7 @@ class SessionManager(context: Context) {
         private const val KEY_AGENCY_CITY = "session_agency_city"
         private const val KEY_CAN_DELETE = "session_can_delete"
         private const val KEY_CAN_VALIDATE = "session_can_validate"
+        private const val KEY_CAN_CREATE_GROUP = "session_can_create_group"
         private const val KEY_PIN_VERSION = "session_pin_version"
         private const val KEY_LAST_USERNAME = "last_username"
         private const val KEY_LAST_USER_NAME = "last_user_name"

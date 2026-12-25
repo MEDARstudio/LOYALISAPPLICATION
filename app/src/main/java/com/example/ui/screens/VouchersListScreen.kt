@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Refresh
@@ -120,6 +121,9 @@ fun VouchersListScreen(
 
     val selectedIds by viewModel.selectedVoucherIds.collectAsState()
     val isMultiSelect by viewModel.isMultiSelectMode.collectAsState()
+    val canCreateGroup by viewModel.canCreateGroup.collectAsState()
+    val deliveryGroups by viewModel.deliveryGroups.collectAsState()
+    val activeDeliveryGroupId by viewModel.activeDeliveryGroupId.collectAsState()
 
     val activeVoucher by viewModel.activeVoucher.collectAsState()
     val showReceipt by viewModel.showReceiptDialog.collectAsState()
@@ -130,6 +134,9 @@ fun VouchersListScreen(
     var showBatchStatusDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var showSyncDetailsDialog by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var showGroupsListDialog by remember { mutableStateOf(false) }
+    var preselectedForGroup by remember { mutableStateOf<List<Voucher>>(emptyList()) }
 
     val listState = rememberLazyListState()
     val isSearchPinned by remember {
@@ -331,6 +338,25 @@ fun VouchersListScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (canCreateGroup && selectedIds.isNotEmpty()) {
+                                            Button(
+                                                onClick = {
+                                                    preselectedForGroup = rawVouchers.filter { selectedIds.contains(it.id) }
+                                                    showCreateGroupDialog = true
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = FranceBlue),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("batch_create_group_button")
+                                            ) {
+                                                Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Créer groupe (${selectedIds.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+
                                         Button(
                                             onClick = { showBatchStatusDialog = true },
                                             enabled = selectedIds.isNotEmpty(),
@@ -777,67 +803,106 @@ fun VouchersListScreen(
 
 
 
-            // Results count row
-            Row(
+            // Results count row + spacious actions row (never overflows on compact phones)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 840.dp)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = if (isArchiveMode) "Archives livrées (${vouchers.size})" else "Bons actifs (${vouchers.size})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isArchiveMode) EmeraldSuccess else TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        text = if (isArchiveMode) "Archives livrées (${vouchers.size})" else "Bons actifs (${vouchers.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isArchiveMode) EmeraldSuccess else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         onClick = { viewModel.syncGoogleSheetsNow(silent = false) },
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = ObsidianCard,
                         border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianSurface),
-                        modifier = Modifier.testTag("refresh_vouchers_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("refresh_vouchers_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = EmeraldSuccess, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = EmeraldSuccess, modifier = Modifier.size(15.dp))
                             Text(
                                 text = "Actualiser",
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = EmeraldSuccess
                             )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canCreateGroup) {
+                        Surface(
+                            onClick = { showGroupsListDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = FranceBlue.copy(alpha = 0.16f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, FranceBlue.copy(alpha = 0.75f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_groups_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.FolderSpecial, contentDescription = "Groupes", tint = FranceBlue, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = if (deliveryGroups.isEmpty()) "Groupes" else "Groupes (${deliveryGroups.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = FranceBlue
+                                )
+                            }
                         }
                     }
 
                     if (!isMultiSelect && selectedIds.isEmpty()) {
                         Surface(
                             onClick = { viewModel.isMultiSelectMode.value = true },
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = ObsidianCard,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, SafetyOrange.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("enable_multi_select_header_btn")
+                            border = androidx.compose.foundation.BorderStroke(1.dp, SafetyOrange.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("enable_multi_select_header_btn")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.SelectAll, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.SelectAll, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Sélectionner",
-                                    fontSize = 11.sp,
+                                    text = if (canCreateGroup) "Sélectionner / Créer groupe" else "Sélectionner",
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SafetyOrange
                                 )
@@ -849,36 +914,59 @@ fun VouchersListScreen(
                             onClick = {
                                 if (allSelected) viewModel.clearSelection() else viewModel.selectAllFiltered()
                             },
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = if (allSelected) SafetyOrange.copy(alpha = 0.2f) else ObsidianSurface,
                             border = androidx.compose.foundation.BorderStroke(1.dp, if (allSelected) SafetyOrange else ObsidianSurface),
-                            modifier = Modifier.testTag("select_all_header_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("select_all_header_btn")
                         ) {
-                            Text(
-                                text = if (allSelected) "Désélectionner tout" else "Tout sélectionner",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SafetyOrange,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = if (allSelected) "Désélectionner tout" else "Tout sélectionner",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SafetyOrange
+                                )
+                            }
                         }
 
                         Surface(
                             onClick = { viewModel.clearSelection() },
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = ObsidianSurface,
-                            modifier = Modifier.testTag("cancel_select_header_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cancel_select_header_btn")
                         ) {
-                            Text(
-                                text = "Annuler",
-                                fontSize = 11.sp,
-                                color = TextSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Annuler",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary
+                                )
+                            }
                         }
                     }
                 }
-                }
+            }
+                    if (canCreateGroup && deliveryGroups.isNotEmpty()) {
+                        DeliveryGroupsQuickStrip(
+                            groups = deliveryGroups,
+                            allVouchers = rawVouchers,
+                            onOpenGroup = { viewModel.openDeliveryGroup(it.id) },
+                            onCreateNewGroup = {
+                                preselectedForGroup = emptyList()
+                                showCreateGroupDialog = true
+                            }
+                        )
+                    }
                     }
                 } // Fin header_controls
 
@@ -1159,9 +1247,9 @@ fun VouchersListScreen(
             text = {
                 Text(
                     if (isAdminUser) {
-                        "Voulez-vous supprimer définitivement les ${selectedIds.size} bons sélectionnés de l'application et de Google Sheets ?"
+                        "Voulez-vous supprimer les ${selectedIds.size} bons sélectionnés de l'application ? Ils resteront affichés tout en rouge dans Google Sheets."
                     } else {
-                        "Seuls vos propres bons seront retirés de l'application (les bons des autres utilisateurs ne seront pas supprimés). Les bons retirés resteront affichés en rouge dans Google Sheets pour l'administrateur."
+                        "Seuls vos propres bons seront retirés de l'application (les bons des autres utilisateurs ne seront pas supprimés). Les bons retirés resteront affichés tout en rouge dans Google Sheets pour l'administrateur."
                     },
                     color = TextPrimary
                 )
@@ -1350,6 +1438,61 @@ fun VouchersListScreen(
                     Text("Fermer", color = TextPrimary)
                 }
             }
+        )
+    }
+
+    // ---------- Dialogues Groupes de Livraison (si activé sur Google Sheets) ----------
+    if (canCreateGroup && showGroupsListDialog) {
+        DeliveryGroupsListDialog(
+            groups = deliveryGroups,
+            allVouchers = rawVouchers,
+            onSelectGroup = { group ->
+                showGroupsListDialog = false
+                viewModel.openDeliveryGroup(group.id)
+            },
+            onCreateNewGroup = {
+                showGroupsListDialog = false
+                preselectedForGroup = emptyList()
+                showCreateGroupDialog = true
+            },
+            onDeleteGroup = { group -> viewModel.deleteDeliveryGroup(group.id) },
+            onDismiss = { showGroupsListDialog = false }
+        )
+    }
+
+    if (canCreateGroup && showCreateGroupDialog) {
+        CreateDeliveryGroupDialog(
+            preselectedVouchers = preselectedForGroup,
+            allVouchers = rawVouchers,
+            onConfirm = { name, picked ->
+                showCreateGroupDialog = false
+                viewModel.createDeliveryGroup(name = name, vouchers = picked) { created ->
+                    viewModel.openDeliveryGroup(created.id)
+                }
+            },
+            onDismiss = { showCreateGroupDialog = false }
+        )
+    }
+
+    val activeGroup = remember(activeDeliveryGroupId, deliveryGroups) {
+        activeDeliveryGroupId?.let { id -> deliveryGroups.firstOrNull { it.id == id } }
+    }
+    if (canCreateGroup && activeGroup != null) {
+        DeliveryGroupDetailDialog(
+            group = activeGroup,
+            allVouchers = rawVouchers,
+            canViewAmounts = { viewModel.canViewVoucherAmounts(it) },
+            onBack = { viewModel.closeDeliveryGroup() },
+            onMarkDelivered = { voucher -> viewModel.updateVoucherStatus(voucher, "LIVRE") },
+            onRestorePending = { voucher -> viewModel.updateVoucherStatus(voucher, "ARRIVE_AGENCE") },
+            onOpenVoucherReceipt = { voucher ->
+                viewModel.activeVoucher.value = voucher
+                viewModel.showReceiptDialog.value = true
+            },
+            onAddVouchers = { picked -> viewModel.addVouchersToGroup(activeGroup.id, picked) },
+            onRemoveVoucher = { voucher -> viewModel.removeVoucherFromGroup(activeGroup.id, voucher) },
+            onRenameGroup = { newName -> viewModel.renameDeliveryGroup(activeGroup.id, newName) },
+            onDeleteGroup = { viewModel.deleteDeliveryGroup(activeGroup.id) }
         )
     }
 }

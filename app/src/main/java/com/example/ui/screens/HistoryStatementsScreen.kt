@@ -220,7 +220,7 @@ fun HistoryStatementsScreen(
         currentSession
     ) {
         val scopedVouchers = if (currentSession?.isRegularUser == true) {
-            rawVouchers.filter { it.isOwnedBy(currentSession) }
+            rawVouchers.filter { it.isAttributedTo(currentSession) }
         } else {
             rawVouchers
         }

@@ -129,7 +129,7 @@ fun LoginScreen(
 
     LaunchedEffect(Unit) {
         if (publicAccounts.isEmpty()) {
-            viewModel.refreshPublicAccounts(silent = true)
+            viewModel.refreshPublicAccounts(silent = false)
         }
     }
 

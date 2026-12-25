@@ -178,11 +178,45 @@ data class Voucher(
         return userId.trim().equals(session.userId.trim(), ignoreCase = true)
     }
 
+    /**
+     * Vérifie si la colonne "Validé Par" (validatedBy) correspond au compte connecté.
+     * Tolère les accents, la casse et un suffixe de ville éventuel (ex. "Amine (Rabat)", "Amine • Casa").
+     */
+    fun matchesValidatedBy(session: com.example.data.remote.UserSession?): Boolean {
+        if (session == null || validatedBy.isBlank()) return false
+        val rawNorm = normalizeAgentToken(validatedBy)
+        if (rawNorm.isBlank()) return false
+        val baseNorm = normalizeAgentToken(
+            validatedBy.substringBefore('(').substringBefore('•').substringBefore(" - ")
+        )
+        val candidates = setOfNotNull(
+            normalizeAgentToken(session.name).takeIf { it.isNotBlank() },
+            normalizeAgentToken(session.username).takeIf { it.isNotBlank() },
+            normalizeAgentToken(session.username.replace('.', ' ')).takeIf { it.isNotBlank() },
+            normalizeAgentToken(session.userId).takeIf { it.isNotBlank() }
+        )
+        if (candidates.isEmpty()) return false
+        return candidates.contains(rawNorm) || (baseNorm.isNotBlank() && candidates.contains(baseNorm))
+    }
+
+    /**
+     * Attribution financière / statistiques d'un bon pour un profil USER :
+     * suit prioritairement la colonne "Validé Par" (ex. "Amine") ; se replie sur userId si vide.
+     */
+    fun isAttributedTo(session: com.example.data.remote.UserSession?): Boolean {
+        if (session == null) return false
+        return if (validatedBy.isNotBlank()) {
+            matchesValidatedBy(session)
+        } else {
+            isOwnedBy(session)
+        }
+    }
+
     fun canUserViewAmounts(session: com.example.data.remote.UserSession?): Boolean {
         if (amountsHidden) return false
         if (session == null) return false
         if (session.isAdmin || session.isSuperUser) return true
-        if (isOwnedBy(session)) return true
+        if (isAttributedTo(session)) return true
         return !paymentStatus.equals("PAYE", ignoreCase = true)
     }
 
@@ -544,6 +578,16 @@ data class Voucher(
             if (old.remarks != updated.remarks) changed.add("Remarque")
             if (old.isExternalTransport != updated.isExternalTransport || old.externalCarrierName != updated.externalCarrierName || old.externalCost != updated.externalCost) changed.add("Transport Externe")
             return if (changed.isEmpty()) "Mise à jour générale" else changed.joinToString(", ")
+        }
+
+        fun normalizeAgentToken(raw: String): String {
+            if (raw.isBlank()) return ""
+            val nfd = java.text.Normalizer.normalize(raw.trim(), java.text.Normalizer.Form.NFD)
+            val withoutAccents = nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            return withoutAccents
+                .lowercase(java.util.Locale.ROOT)
+                .replace(Regex("\\s+"), " ")
+                .trim()
         }
     }
 }

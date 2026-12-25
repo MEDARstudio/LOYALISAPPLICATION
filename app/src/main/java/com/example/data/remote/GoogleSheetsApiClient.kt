@@ -454,7 +454,8 @@ class GoogleSheetsApiClient(
             agencyCity = userObj.optString("agencyCity", "").trim(),
             canDelete = isAdmin,
             canValidate = userObj.optBoolean("canValidate", true),
-            pinVersion = userObj.optInt("pinVersion", 1).coerceAtLeast(1)
+            pinVersion = userObj.optInt("pinVersion", 1).coerceAtLeast(1),
+            canCreateGroup = userObj.optBoolean("canCreateGroup", false)
         )
     }
 

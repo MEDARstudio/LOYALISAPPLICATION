@@ -38,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import com.example.ui.viewmodel.StatsPeriod
-import com.example.ui.viewmodel.StatsStatusScope
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -75,8 +74,7 @@ fun StatsDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val vouchers by viewModel.statsFilteredVouchers.collectAsState()
-    val statusVouchers by viewModel.statsStatusFilteredVouchers.collectAsState()
-    val selectedStatusScope by viewModel.statsStatusScope.collectAsState()
+    val statusVouchers by viewModel.periodFilteredAllVouchers.collectAsState()
     val selectedPeriod by viewModel.statsPeriod.collectAsState()
     val customStart by viewModel.statsCustomStartDate.collectAsState()
     val customEnd by viewModel.statsCustomEndDate.collectAsState()
@@ -97,7 +95,7 @@ fun StatsDashboardScreen(
     val totalWeightKg = vouchers.sumOf { it.totalWeightKg }
     val totalPackages = vouchers.sumOf { it.totalColis }
 
-    // Physical KPIs pour la répartition par statut (selon le choix Tous les bons / Mes bons)
+    // Physical KPIs pour la répartition par statut (toujours sur tous les bons pour tous les profils)
     val statusTotalPackages = statusVouchers.sumOf { it.totalColis }
     val statusTotalWeightKg = statusVouchers.sumOf { it.totalWeightKg }
 
@@ -113,7 +111,7 @@ fun StatsDashboardScreen(
         .toList()
         .sortedWith(compareByDescending<Pair<String, Triple<Int, Int, Double>>> { it.second.second }.thenByDescending { it.second.first })
 
-    // Breakdown by status (accessible à tous les profils en "Tous les bons" ou "Mes bons")
+    // Breakdown by status (tous les bons, visible par tous les profils)
     val statusBreakdown = statusVouchers.groupBy { it.status }
         .mapValues { it.value.size }
 
@@ -210,7 +208,7 @@ fun StatsDashboardScreen(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = if (isPersonalStatsOnly) "${vouchers.size} bon(s) (mes chiffres)" else "${vouchers.size} bon(s)",
+                                text = "${vouchers.size} bon(s)",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SafetyOrange
@@ -415,47 +413,13 @@ fun StatsDashboardScreen(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "Répartition par Statut d'Acheminement — ${selectedStatusScope.label}",
+                        text = "Répartition par Statut d'Acheminement — Tous les bons",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatsStatusScope.values().forEach { scope ->
-                            val isSelected = selectedStatusScope == scope
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { viewModel.statsStatusScope.value = scope },
-                                label = {
-                                    Text(
-                                        text = scope.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SafetyOrange,
-                                    selectedLabelColor = Color.White,
-                                    containerColor = ObsidianDarkest,
-                                    labelColor = TextSecondary
-                                ),
-                                modifier = Modifier.testTag(
-                                    if (scope == StatsStatusScope.ALL) "stats_status_scope_all" else "stats_status_scope_mine"
-                                )
-                            )
-                        }
-                    }
 
                     Spacer(modifier = Modifier.height(4.dp))
 

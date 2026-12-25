@@ -7,6 +7,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
+import com.example.data.model.DeliveryGroup
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.data.model.SavedCity
@@ -27,12 +28,16 @@ import com.example.data.repository.VoucherRepository
 import com.example.util.Formatters
 import com.example.util.NetworkObserver
 import com.example.util.NetworkStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,11 +56,6 @@ enum class StatsPeriod(val label: String) {
     CUSTOM("Personnalisé")
 }
 
-enum class StatsStatusScope(val label: String) {
-    ALL("Tous les bons"),
-    MINE("Mes bons")
-}
-
 class VoucherViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
@@ -67,7 +67,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         agencyConfigDao = db.agencyConfigDao(),
         savedCityDao = db.savedCityDao(),
         apiClient = apiClient,
-        sessionManager = sessionManager
+        sessionManager = sessionManager,
+        deliveryGroupDao = db.deliveryGroupDao()
     )
     private val networkObserver = NetworkObserver(application)
     val updateManager = AppUpdateManager(application)
@@ -85,6 +86,24 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     val isAuthenticated: StateFlow<Boolean> = _currentSession
         .combine(MutableStateFlow(Unit)) { session, _ -> session != null && !session.isExpired }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // Option "Création de Groupe" activée par l'Admin sur la feuille UTILISATEURS (colonne N)
+    val canCreateGroup: StateFlow<Boolean> = _currentSession
+        .map { it?.canCreateGroup == true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val deliveryGroups: StateFlow<List<DeliveryGroup>> = _currentSession
+        .flatMapLatest { session ->
+            if (session == null || !session.canCreateGroup || session.userId.isBlank()) {
+                flowOf(emptyList())
+            } else {
+                repository.observeDeliveryGroups(session.userId)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeDeliveryGroupId = MutableStateFlow<String?>(null)
 
     val authLoading = MutableStateFlow(false)
     val authError = MutableStateFlow<String?>(null)
@@ -156,11 +175,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     // Rentabilité / Stats Date Filters
     val statsPeriod = MutableStateFlow(StatsPeriod.ALL)
-    val statsStatusScope = MutableStateFlow(StatsStatusScope.ALL)
     val statsCustomStartDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
     val statsCustomEndDate = MutableStateFlow(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()))
 
-    private val periodFilteredAllVouchers: StateFlow<List<Voucher>> = combine(
+    val periodFilteredAllVouchers: StateFlow<List<Voucher>> = combine(
         rawVouchers,
         statsPeriod,
         statsCustomStartDate,
@@ -194,27 +212,16 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Chiffres financiers : USER voit uniquement ses propres chiffres ; ADMIN et SUPER_USER voient tout.
+    // Chiffres financiers : USER voit uniquement ses propres chiffres selon la colonne "Validé Par" (repli userId si vide) ;
+    // ADMIN et SUPER_USER voient tous les chiffres sans limite.
     val statsFilteredVouchers: StateFlow<List<Voucher>> = combine(
         periodFilteredAllVouchers,
         _currentSession
     ) { vouchers, session ->
         if (session?.isRegularUser == true) {
-            vouchers.filter { it.isOwnedBy(session) }
+            vouchers.filter { it.isAttributedTo(session) }
         } else {
             vouchers
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    // Statuts d'acheminement & colis : tous les profils peuvent basculer entre "Tous les bons" et "Mes bons".
-    val statsStatusFilteredVouchers: StateFlow<List<Voucher>> = combine(
-        periodFilteredAllVouchers,
-        statsStatusScope,
-        _currentSession
-    ) { vouchers, scope, session ->
-        when (scope) {
-            StatsStatusScope.ALL -> vouchers
-            StatsStatusScope.MINE -> if (session != null) vouchers.filter { it.isOwnedBy(session) } else emptyList()
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -414,6 +421,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         scannedVoucher.value = null
         editingVoucher.value = null
         serverHistory.value = emptyList()
+        activeDeliveryGroupId.value = null
         clearSelection()
         if (!message.isNullOrBlank()) {
             showToast(message)
@@ -437,7 +445,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             isLoadingAccounts.value = true
             if (!silent) accountsError.value = null
-            when (val res = repository.fetchPublicAccounts()) {
+            var res = repository.fetchPublicAccounts()
+            if (res is ApiResponse.Error && (res.isNetworkError || res.code == "EMPTY_RESPONSE") && publicAccounts.value.isEmpty()) {
+                delay(1_500L)
+                res = repository.fetchPublicAccounts()
+            }
+            when (res) {
                 is ApiResponse.Success -> {
                     publicAccounts.value = res.data
                     accountsError.value = null
@@ -736,7 +749,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     previous.agencyCity != updated.agencyCity ||
                     previous.role != updated.role ||
                     previous.canDelete != updated.canDelete ||
-                    previous.canValidate != updated.canValidate
+                    previous.canValidate != updated.canValidate ||
+                    previous.canCreateGroup != updated.canCreateGroup
                 applySession(updated)
                 if (changed && silent) {
                     showToast("Profil mis à jour depuis Google Sheets.")
@@ -1973,5 +1987,89 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             showToast("URL refusée : utilisez une URL HTTPS GitHub (raw.githubusercontent.com).")
         }
         return ok
+    }
+
+    // ---------- Groupes de livraison ----------
+
+    fun createDeliveryGroup(
+        name: String,
+        vouchers: List<Voucher>,
+        onCreated: ((DeliveryGroup) -> Unit)? = null
+    ) {
+        val session = _currentSession.value
+        if (session == null || !session.canCreateGroup) {
+            showToast("L'option Création de Groupe n'est pas activée pour ce compte sur Google Sheets.")
+            return
+        }
+        if (vouchers.isEmpty()) {
+            showToast("Sélectionnez au moins un bon pour créer un groupe.")
+            return
+        }
+        viewModelScope.launch {
+            val group = repository.createDeliveryGroup(
+                name = name,
+                ownerUserId = session.userId,
+                vouchers = vouchers
+            )
+            clearSelection()
+            showToast("Groupe « ${group.name} » créé (${vouchers.size} bon(s)).")
+            onCreated?.invoke(group)
+        }
+    }
+
+    fun createDeliveryGroupFromSelection(
+        name: String,
+        onCreated: ((DeliveryGroup) -> Unit)? = null
+    ) {
+        val ids = selectedVoucherIds.value
+        val selected = rawVouchers.value.filter { ids.contains(it.id) }
+        createDeliveryGroup(name = name, vouchers = selected, onCreated = onCreated)
+    }
+
+    fun addVouchersToGroup(groupId: String, vouchers: List<Voucher>) {
+        if (vouchers.isEmpty()) return
+        viewModelScope.launch {
+            val updated = repository.addVouchersToGroup(groupId, vouchers)
+            if (updated != null) {
+                showToast("${vouchers.size} bon(s) ajouté(s) au groupe « ${updated.name} ».")
+            }
+        }
+    }
+
+    fun removeVoucherFromGroup(groupId: String, voucher: Voucher) {
+        viewModelScope.launch {
+            val updated = repository.removeVoucherFromGroup(groupId, voucher)
+            if (updated != null) {
+                showToast("Bon #${voucher.trackingNumber} retiré du groupe.")
+            }
+        }
+    }
+
+    fun renameDeliveryGroup(groupId: String, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            val updated = repository.renameDeliveryGroup(groupId, newName)
+            if (updated != null) {
+                showToast("Groupe renommé en « ${updated.name} ».")
+            }
+        }
+    }
+
+    fun deleteDeliveryGroup(groupId: String) {
+        viewModelScope.launch {
+            repository.deleteDeliveryGroup(groupId)
+            if (activeDeliveryGroupId.value == groupId) {
+                activeDeliveryGroupId.value = null
+            }
+            showToast("Groupe supprimé (les bons restent intacts).")
+        }
+    }
+
+    fun openDeliveryGroup(groupId: String) {
+        activeDeliveryGroupId.value = groupId
+    }
+
+    fun closeDeliveryGroup() {
+        activeDeliveryGroupId.value = null
     }
 }

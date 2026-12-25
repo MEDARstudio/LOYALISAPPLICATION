@@ -3,12 +3,14 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.local.AgencyConfigDao
 import com.example.data.local.AgentProfileDao
+import com.example.data.local.DeliveryGroupDao
 import com.example.data.local.SavedCityDao
 import com.example.data.local.VoucherDao
 import com.example.util.PhotoStorageHelper
 import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
+import com.example.data.model.DeliveryGroup
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
@@ -60,7 +62,8 @@ class VoucherRepository(
     private val agencyConfigDao: AgencyConfigDao,
     private val savedCityDao: SavedCityDao,
     private val apiClient: GoogleSheetsApiClient = GoogleSheetsApiClient(),
-    private val sessionManager: SessionManager? = null
+    private val sessionManager: SessionManager? = null,
+    private val deliveryGroupDao: DeliveryGroupDao? = null
 ) {
     val allVouchers: Flow<List<Voucher>> = voucherDao.getAllVouchers()
     val allProfiles: Flow<List<AgentProfile>> = agentProfileDao.getAllProfiles()
@@ -1582,34 +1585,24 @@ class VoucherRepository(
         voucherDao.updateVoucher(markedDelete)
 
         if (session == null || url.isBlank()) {
-            val offlineMsg = if (session?.isAdmin == true) {
-                "Hors ligne : suppression en attente pour ${voucher.trackingNumber}."
-            } else {
-                "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (conservé sur Google Sheets à la reconnexion)."
-            }
-            return@withContext SyncOutcome.QueuedOffline(offlineMsg)
+            return@withContext SyncOutcome.QueuedOffline(
+                "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (sera marqué en rouge sur Google Sheets à la reconnexion)."
+            )
         }
 
         when (val res = apiClient.deleteVoucher(url, session.token, reqId, voucher.trackingNumber)) {
             is ApiResponse.Success -> {
                 voucherDao.deleteVoucherById(voucher.id)
                 val msg = res.data.ifBlank {
-                    if (session.isAdmin) {
-                        "Bon ${voucher.trackingNumber} supprimé sur Google Sheets."
-                    } else {
-                        "Bon ${voucher.trackingNumber} retiré de l'application (conservé dans Google Sheets pour vérification Admin)."
-                    }
+                    "Bon ${voucher.trackingNumber} supprimé de l'application et marqué en rouge sur Google Sheets."
                 }
                 SyncOutcome.Confirmed(msg)
             }
             is ApiResponse.Error -> {
                 if (res.isNetworkError || res.code == "MISSING_URL") {
-                    val offlineMsg = if (session.isAdmin) {
-                        "Hors ligne : suppression en attente pour ${voucher.trackingNumber}."
-                    } else {
-                        "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (conservé sur Google Sheets à la reconnexion)."
-                    }
-                    SyncOutcome.QueuedOffline(offlineMsg)
+                    SyncOutcome.QueuedOffline(
+                        "Hors ligne : bon ${voucher.trackingNumber} retiré de l'application (sera marqué en rouge sur Google Sheets à la reconnexion)."
+                    )
                 } else {
                     // Restaurer si le serveur refuse
                     voucherDao.updateVoucher(voucher.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED, pendingRequestId = "", syncError = res.message))
@@ -2239,5 +2232,83 @@ class VoucherRepository(
             sessionManager.clearSession()
         }
         res
+    }
+
+    // ---------- Groupes de livraison (contrôlés par la colonne "Création de Groupe" sur Sheet) ----------
+
+    fun observeDeliveryGroups(ownerUserId: String): Flow<List<DeliveryGroup>> {
+        val dao = deliveryGroupDao ?: return kotlinx.coroutines.flow.flowOf(emptyList())
+        return dao.observeGroupsForUser(ownerUserId)
+    }
+
+    suspend fun createDeliveryGroup(
+        name: String,
+        ownerUserId: String,
+        vouchers: List<Voucher>
+    ): DeliveryGroup = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cleanName = name.trim().ifBlank {
+            "Tournée du ${SimpleDateFormat("dd/MM", Locale.getDefault()).format(Date(now))}"
+        }
+        val group = DeliveryGroup(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            ownerUserId = ownerUserId,
+            voucherIdsJson = DeliveryGroup.serializeStringList(vouchers.map { it.id }),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(vouchers.map { it.trackingNumber }),
+            createdAt = now,
+            updatedAt = now
+        )
+        deliveryGroupDao?.insertGroup(group)
+        group
+    }
+
+    suspend fun addVouchersToGroup(
+        groupId: String,
+        vouchersToAdd: List<Voucher>
+    ): DeliveryGroup? = withContext(Dispatchers.IO) {
+        val dao = deliveryGroupDao ?: return@withContext null
+        val existing = dao.getGroupById(groupId) ?: return@withContext null
+        val mergedIds = existing.parseVoucherIds() + vouchersToAdd.map { it.id }
+        val mergedTracks = existing.parseTrackingNumbers() + vouchersToAdd.map { it.trackingNumber }
+        val updated = existing.copy(
+            voucherIdsJson = DeliveryGroup.serializeStringList(mergedIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(mergedTracks),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.updateGroup(updated)
+        updated
+    }
+
+    suspend fun removeVoucherFromGroup(
+        groupId: String,
+        voucher: Voucher
+    ): DeliveryGroup? = withContext(Dispatchers.IO) {
+        val dao = deliveryGroupDao ?: return@withContext null
+        val existing = dao.getGroupById(groupId) ?: return@withContext null
+        val trackNorm = voucher.trackingNumber.trim().lowercase()
+        val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
+        val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
+        val updated = existing.copy(
+            voucherIdsJson = DeliveryGroup.serializeStringList(remainingIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.updateGroup(updated)
+        updated
+    }
+
+    suspend fun renameDeliveryGroup(groupId: String, newName: String): DeliveryGroup? = withContext(Dispatchers.IO) {
+        val dao = deliveryGroupDao ?: return@withContext null
+        val clean = newName.trim()
+        if (clean.isBlank()) return@withContext null
+        val existing = dao.getGroupById(groupId) ?: return@withContext null
+        val updated = existing.copy(name = clean, updatedAt = System.currentTimeMillis())
+        dao.updateGroup(updated)
+        updated
+    }
+
+    suspend fun deleteDeliveryGroup(groupId: String) = withContext(Dispatchers.IO) {
+        deliveryGroupDao?.deleteGroupById(groupId)
     }
 }

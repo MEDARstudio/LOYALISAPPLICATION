@@ -162,4 +162,24 @@ class RolesAndPhotosTest {
         assertTrue(csv.contains(";PAYE;"))
         assertFalse(csv.contains(";120.0;"))
     }
+
+    @Test
+    fun userStatsAttributedByValidatedBy() {
+        val amine = session(userId = "USR-001", role = "USER").copy(name = "Amine", username = "amine")
+        val sara = session(userId = "USR-002", role = "USER").copy(name = "Sara", username = "sara")
+
+        val vByAmine = voucher(ownerId = "USR-999", paymentStatus = "PAYE").copy(validatedBy = "Amine")
+        val vByAmineCity = voucher(ownerId = "USR-999", paymentStatus = "PAYE").copy(validatedBy = "amine (Rabat)")
+        val vBySara = voucher(ownerId = "USR-001", paymentStatus = "PAYE").copy(validatedBy = "Sara")
+        val vBlankValByOwned = voucher(ownerId = "USR-001", paymentStatus = "PAYE").copy(validatedBy = "")
+
+        assertTrue(vByAmine.isAttributedTo(amine))
+        assertTrue(vByAmine.canUserViewAmounts(amine))
+        assertTrue(vByAmineCity.isAttributedTo(amine))
+        assertFalse(vByAmine.isAttributedTo(sara))
+        assertFalse(vBySara.isAttributedTo(amine))
+        assertTrue(vBySara.isAttributedTo(sara))
+        assertTrue(vBlankValByOwned.isAttributedTo(amine))
+        assertFalse(vBlankValByOwned.isAttributedTo(sara))
+    }
 }
