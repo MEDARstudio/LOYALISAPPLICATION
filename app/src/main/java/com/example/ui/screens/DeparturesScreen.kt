@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import android.app.DatePickerDialog
+import android.content.Context
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -68,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,10 +96,85 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.VoucherViewModel
 import com.example.util.Formatters
+import java.util.Calendar
 import java.util.Locale
 
 private fun formatWeightKg(kg: Double): String {
     return if (kg % 1.0 == 0.0) "${kg.toInt()} kg" else String.format(Locale.US, "%.1f kg", kg)
+}
+
+private fun showIsoDatePicker(
+    context: Context,
+    initialIso: String,
+    onPicked: (String) -> Unit
+) {
+    val cal = Calendar.getInstance()
+    val parts = initialIso.trim().split("-")
+    if (parts.size == 3) {
+        val y = parts[0].toIntOrNull()
+        val m = parts[1].toIntOrNull()
+        val d = parts[2].toIntOrNull()
+        if (y != null && m != null && d != null && m in 1..12 && d in 1..31) {
+            cal.set(y, m - 1, d)
+        }
+    }
+    DatePickerDialog(
+        context,
+        { _, year, month, dayOfMonth ->
+            val iso = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+            onPicked(iso)
+        },
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH),
+        cal.get(Calendar.DAY_OF_MONTH)
+    ).show()
+}
+
+@Composable
+private fun DepartureDateField(
+    label: String,
+    isoDate: String,
+    accentColor: Color = SafetyOrange,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = ObsidianElevated,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    color = TextSecondary
+                )
+                Text(
+                    text = DepartureGroup.formatDisplayDate(isoDate.ifBlank { DepartureGroup.todayIso() }),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.DateRange,
+                contentDescription = label,
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,6 +192,7 @@ fun DeparturesScreen(
     var originFilter by remember { mutableStateOf("TOUS") } // TOUS | MAROC | FRANCE
     var showCreateDialog by remember { mutableStateOf(false) }
     var assignTargetDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
+    var editDatesDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var closeConfirmDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var deleteConfirmDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
@@ -275,6 +355,7 @@ fun DeparturesScreen(
                                 expandedId = if (isExpanded) null else dep.id
                             },
                             onAssignOldVouchers = { assignTargetDeparture = dep },
+                            onEditDates = { editDatesDeparture = dep },
                             onFinalize = { closeConfirmDeparture = dep },
                             onReopen = { viewModel.reopenDepartureGroup(dep.id) },
                             onDelete = { deleteConfirmDeparture = dep },
@@ -288,11 +369,29 @@ fun DeparturesScreen(
 
     if (showCreateDialog) {
         CreateDepartureDialog(
-            onConfirm = { origin ->
-                viewModel.createDepartureGroup(originCountry = origin)
+            onConfirm = { origin, startDate ->
+                viewModel.createDepartureGroup(originCountry = origin, startDate = startDate)
                 showCreateDialog = false
             },
             onDismiss = { showCreateDialog = false }
+        )
+    }
+
+    if (editDatesDeparture != null) {
+        val dep = editDatesDeparture!!
+        val assigned = remember(dep, allVouchers) { dep.resolveVouchers(allVouchers) }
+        EditDepartureDatesDialog(
+            departure = dep,
+            assignedVouchers = assigned,
+            onConfirm = { newStart, newEnd ->
+                viewModel.updateDepartureDates(
+                    departureId = dep.id,
+                    startDate = newStart,
+                    endDate = if (dep.isOpen) null else newEnd
+                )
+                editDatesDeparture = null
+            },
+            onDismiss = { editDatesDeparture = null }
         )
     }
 
@@ -316,10 +415,21 @@ fun DeparturesScreen(
 
     if (closeConfirmDeparture != null) {
         val dep = closeConfirmDeparture!!
+        val context = LocalContext.current
         val assigned = remember(dep, allVouchers) { dep.resolveVouchers(allVouchers) }
-        val startIso = dep.earliestStartDate(assigned)
-        val endIso = DepartureGroup.todayIso()
-        val futureName = DepartureGroup.buildDepartureName(dep.originCountry, startIso, endIso, isOpen = false)
+        val defaultStart = remember(dep.id, assigned) {
+            if (dep.startDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) dep.startDate
+            else dep.earliestStartDate(assigned)
+        }
+        var selectedStart by remember(dep.id) { mutableStateOf(defaultStart) }
+        var selectedEnd by remember(dep.id) { mutableStateOf(DepartureGroup.todayIso()) }
+        val effectiveEnd = if (selectedEnd < selectedStart) selectedStart else selectedEnd
+        val futureName = DepartureGroup.buildDepartureName(
+            dep.originCountry,
+            selectedStart,
+            effectiveEnd,
+            isOpen = false
+        )
         val transitionCount = assigned.count {
             !it.status.equals("LIVRE", ignoreCase = true) &&
                 !it.status.equals("ANNULE", ignoreCase = true) &&
@@ -332,24 +442,57 @@ fun DeparturesScreen(
                 Text("Clôturer ce départ ?", color = TextPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Le groupe va être renommé automatiquement en :",
-                        fontSize = 12.5.sp,
+                        text = "Vous pouvez ajuster les dates de début et de fin avant la clôture :",
+                        fontSize = 12.sp,
                         color = TextSecondary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DepartureDateField(
+                            label = "Début",
+                            isoDate = selectedStart,
+                            accentColor = EmeraldSuccess,
+                            testTag = "finalize_start_date_field",
+                            onClick = {
+                                showIsoDatePicker(context, selectedStart) { picked ->
+                                    selectedStart = picked
+                                    if (selectedEnd < picked) selectedEnd = picked
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        DepartureDateField(
+                            label = "Fin (départ)",
+                            isoDate = effectiveEnd,
+                            accentColor = FranceBlue,
+                            testTag = "finalize_end_date_field",
+                            onClick = {
+                                showIsoDatePicker(context, effectiveEnd) { picked ->
+                                    selectedEnd = if (picked < selectedStart) selectedStart else picked
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = FranceBlue.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, FranceBlue.copy(alpha = 0.5f))
+                        border = BorderStroke(1.dp, FranceBlue.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = futureName,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = FranceBlue,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                        )
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text("Nouveau nom du groupe :", fontSize = 10.sp, color = TextSecondary)
+                            Text(
+                                text = futureName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = FranceBlue
+                            )
+                        }
                     }
                     Text(
                         text = "$transitionCount bon(s) non livré(s) passeront automatiquement au statut EN TRANSIT.",
@@ -361,7 +504,11 @@ fun DeparturesScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.finalizeDepartureGroup(dep.id)
+                        viewModel.finalizeDepartureGroup(
+                            departureId = dep.id,
+                            startDate = selectedStart,
+                            endDate = effectiveEnd
+                        )
                         closeConfirmDeparture = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = FranceBlue),
@@ -371,7 +518,10 @@ fun DeparturesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { closeConfirmDeparture = null }) {
+                TextButton(
+                    onClick = { closeConfirmDeparture = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Annuler", color = TextSecondary)
                 }
             }
@@ -422,6 +572,7 @@ private fun DepartureCard(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onAssignOldVouchers: () -> Unit,
+    onEditDates: () -> Unit,
     onFinalize: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
@@ -490,9 +641,30 @@ private fun DepartureCard(
                         color = TextSecondary
                     )
                 }
-                if (canDelete) {
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Supprimer le départ", tint = RoseDanger, modifier = Modifier.size(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onEditDates,
+                        modifier = Modifier.testTag("departure_edit_dates_btn_${departure.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.DateRange,
+                            contentDescription = "Modifier les dates du départ",
+                            tint = originAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("departure_delete_btn_${departure.id}")
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = "Supprimer le départ",
+                                tint = RoseDanger,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -830,13 +1002,15 @@ fun ActiveDeparturesBanner(
 
 @Composable
 private fun CreateDepartureDialog(
-    onConfirm: (String) -> Unit,
+    onConfirm: (originCountry: String, startDate: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedOrigin by remember { mutableStateOf(DepartureGroup.ORIGIN_MAROC) }
+    var startDate by remember { mutableStateOf(DepartureGroup.todayIso()) }
     val previewName = DepartureGroup.buildDepartureName(
         originCountry = selectedOrigin,
-        startIso = DepartureGroup.todayIso(),
+        startIso = startDate,
         endIso = "",
         isOpen = true
     )
@@ -848,7 +1022,7 @@ private fun CreateDepartureDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Choisissez le pays de départ. Les prochains bons créés depuis ce pays seront classés automatiquement ici.",
+                    text = "Choisissez le pays de départ et la date de début. Les prochains bons créés depuis ce pays seront classés automatiquement ici.",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -880,6 +1054,17 @@ private fun CreateDepartureDialog(
                         }
                     }
                 }
+                DepartureDateField(
+                    label = "Date de début du départ",
+                    isoDate = startDate,
+                    accentColor = if (selectedOrigin == DepartureGroup.ORIGIN_FRANCE) FranceBlue else EmeraldSuccess,
+                    testTag = "create_departure_start_date_field",
+                    onClick = {
+                        showIsoDatePicker(context, startDate) { picked ->
+                            startDate = picked
+                        }
+                    }
+                )
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = ObsidianElevated,
@@ -894,7 +1079,7 @@ private fun CreateDepartureDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(selectedOrigin) },
+                onClick = { onConfirm(selectedOrigin, startDate) },
                 colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_create_departure_btn")
             ) {
@@ -902,7 +1087,117 @@ private fun CreateDepartureDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Annuler", color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditDepartureDatesDialog(
+    departure: DepartureGroup,
+    assignedVouchers: List<Voucher>,
+    onConfirm: (startDate: String, endDate: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val initialStart = remember(departure.id, assignedVouchers) {
+        if (departure.startDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) departure.startDate
+        else departure.earliestStartDate(assignedVouchers)
+    }
+    var startDate by remember(departure.id) { mutableStateOf(initialStart) }
+    var endDate by remember(departure.id) {
+        mutableStateOf(
+            if (departure.endDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) departure.endDate
+            else DepartureGroup.todayIso()
+        )
+    }
+    val effectiveEnd = if (endDate < startDate) startDate else endDate
+    val previewName = DepartureGroup.buildDepartureName(
+        originCountry = departure.originCountry,
+        startIso = startDate,
+        endIso = if (departure.isOpen) "" else effectiveEnd,
+        isOpen = departure.isOpen
+    )
+    val accent = if (departure.isFrance) FranceBlue else EmeraldSuccess
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianCard,
+        title = {
+            Text(
+                text = "Gérer les dates du départ",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (departure.isOpen) {
+                        "Modifiez la date de début. La date de fin sera définie lors du passage en « Chargé / En transit »."
+                    } else {
+                        "Modifiez les dates de début et de fin de ce départ (${departure.originLabel})."
+                    },
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+                DepartureDateField(
+                    label = "Date de début",
+                    isoDate = startDate,
+                    accentColor = accent,
+                    testTag = "edit_departure_start_date_field",
+                    onClick = {
+                        showIsoDatePicker(context, startDate) { picked ->
+                            startDate = picked
+                            if (endDate < picked) endDate = picked
+                        }
+                    }
+                )
+                if (!departure.isOpen) {
+                    DepartureDateField(
+                        label = "Date de fin (départ / transit)",
+                        isoDate = effectiveEnd,
+                        accentColor = FranceBlue,
+                        testTag = "edit_departure_end_date_field",
+                        onClick = {
+                            showIsoDatePicker(context, effectiveEnd) { picked ->
+                                endDate = if (picked < startDate) startDate else picked
+                            }
+                        }
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Nouveau nom affiché :", fontSize = 10.sp, color = TextSecondary)
+                        Text(previewName, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = accent)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(startDate, if (departure.isOpen) "" else effectiveEnd) },
+                colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_edit_departure_dates_btn")
+            ) {
+                Text("Enregistrer", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Annuler", color = TextSecondary)
             }
         }

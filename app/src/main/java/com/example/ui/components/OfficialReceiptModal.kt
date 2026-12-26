@@ -1220,7 +1220,7 @@ private fun NativeAppVoucherView(
                         )
                         Column {
                             Text(
-                                text = "RETRAIT DES COLIS (CIN)",
+                                text = "RETRAIT DES COLIS (CIN facultative)",
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Black,
                                 color = if (voucher.pickupCin.isNotBlank()) EmeraldSuccess else TextSecondary
@@ -1229,7 +1229,7 @@ private fun NativeAppVoucherView(
                                 text = if (voucher.pickupCin.isNotBlank()) {
                                     "CIN : ${voucher.pickupCin}"
                                 } else {
-                                    "Aucune CIN de retrait enregistrée"
+                                    "Aucune CIN renseignée (optionnel)"
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1249,7 +1249,7 @@ private fun NativeAppVoucherView(
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (voucher.pickupCin.isNotBlank()) "Modifier" else "Saisir CIN",
+                                text = if (voucher.pickupCin.isNotBlank()) "Modifier" else "Ajouter CIN",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (voucher.pickupCin.isNotBlank()) EmeraldSuccess else SafetyOrange,

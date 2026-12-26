@@ -345,6 +345,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             repository.initializeDefaults()
+            repository.seedCarriersFromVouchers(pushRemote = false)
+            repository.seedConfiguredDeparturesIfEmpty(pushRemote = false)
             repository.cleanupExpiredParcelPhotos(getApplication())
             updateManager.cleanupOldUpdateFiles()
             lastDepartureCity.value = repository.getLastDepartureCity()
@@ -1165,6 +1167,121 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateVoucherStatusAndPayment(
+        voucher: Voucher,
+        newStatus: String,
+        newPaymentStatus: String,
+        newAdvanceAmount: Double,
+        updatePayment: Boolean = true
+    ) {
+        if (!canEditVoucher(voucher)) {
+            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+            return
+        }
+        val statusChanged = !voucher.status.equals(newStatus, ignoreCase = true)
+        val canUpdatePay = updatePayment && canViewVoucherAmounts(voucher)
+        val normalizedPay = when (newPaymentStatus.uppercase(Locale.US)) {
+            "PAYE" -> "PAYE"
+            "AVANCE" -> "AVANCE"
+            else -> "NON_PAYE"
+        }
+        val safeAdvance = when (normalizedPay) {
+            "PAYE" -> voucher.totalPrice
+            "AVANCE" -> newAdvanceAmount.coerceIn(0.0, voucher.totalPrice)
+            else -> 0.0
+        }
+        val safeRemaining = Voucher.roundCurrency((voucher.totalPrice - safeAdvance).coerceAtLeast(0.0))
+        val effectivePaymentStatus = if (normalizedPay == "AVANCE" && safeAdvance >= voucher.totalPrice && voucher.totalPrice > 0.0) {
+            "PAYE"
+        } else if (normalizedPay == "AVANCE" && safeAdvance <= 0.0) {
+            "NON_PAYE"
+        } else {
+            normalizedPay
+        }
+        val paymentChanged = canUpdatePay && (
+            !voucher.paymentStatus.equals(effectivePaymentStatus, ignoreCase = true) ||
+                kotlin.math.abs(voucher.advanceAmount - safeAdvance) > 0.009
+            )
+
+        if (!statusChanged && !paymentChanged) return
+
+        viewModelScope.launch {
+            val targetLuggageStatus = when (newStatus) {
+                "LIVRE" -> "DELIVERED"
+                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
+                else -> "PENDING"
+            }
+            val updatedItems = if (statusChanged) {
+                voucher.parseItems().map { it.copy(status = targetLuggageStatus) }
+            } else {
+                voucher.parseItems()
+            }
+
+            val changeParts = mutableListOf<String>()
+            if (statusChanged) {
+                changeParts.add("Statut (${voucher.status} -> $newStatus)")
+            }
+            if (paymentChanged) {
+                val advNote = if (effectivePaymentStatus == "AVANCE") " (${Voucher.roundCurrency(safeAdvance)})" else ""
+                changeParts.add("Paiement (${voucher.paymentStatus} -> $effectivePaymentStatus$advNote)")
+            }
+            val changedLabel = changeParts.joinToString(", ")
+
+            val history = voucher.parseHistory().toMutableList()
+            history.add(
+                AuditEntry(
+                    authorName = currentAgent.value.name.ifBlank { "Agent" },
+                    actionType = if (statusChanged && paymentChanged) "STATUT_PAIEMENT_UPDATE" else if (paymentChanged) "PAIEMENT_UPDATE" else "STATUT_UPDATE",
+                    title = buildString {
+                        if (statusChanged) append("Statut: $newStatus")
+                        if (statusChanged && paymentChanged) append(" • ")
+                        if (paymentChanged) append("Paiement: $effectivePaymentStatus")
+                    },
+                    motif = "Modification rapide mobile",
+                    changes = changedLabel
+                )
+            )
+
+            val updated = voucher.copy(
+                status = if (statusChanged) newStatus else voucher.status,
+                paymentStatus = if (paymentChanged) effectivePaymentStatus else voucher.paymentStatus,
+                advanceAmount = if (paymentChanged) Voucher.roundCurrency(safeAdvance) else voucher.advanceAmount,
+                remainingAmount = if (paymentChanged) safeRemaining else voucher.remainingAmount,
+                itemsJson = Voucher.serializeItems(updatedItems),
+                historyJson = Voucher.serializeHistory(history),
+                updatedAt = System.currentTimeMillis()
+            )
+            val outcome = repository.updateAndSyncVoucher(
+                oldVoucher = voucher,
+                updatedVoucher = updated,
+                changedFields = changedLabel
+            )
+            val resultVoucher = when (outcome) {
+                is SyncOutcome.Confirmed -> outcome.voucher ?: updated
+                is SyncOutcome.QueuedOffline -> outcome.voucher ?: updated
+                else -> updated
+            }
+            activeVoucher.value = resultVoucher
+            if (scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = resultVoucher
+            }
+            if (newStatus == "LIVRE" && statusChanged) {
+                val updatedSelection = selectedVoucherIds.value - voucher.id
+                selectedVoucherIds.value = updatedSelection
+                if (updatedSelection.isEmpty()) isMultiSelectMode.value = false
+            }
+            if (newStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.Confirmed) {
+                val paySuffix = if (paymentChanged) " • Paiement: $effectivePaymentStatus" else ""
+                showToast("Bon #${voucher.trackingNumber} livré et archivé$paySuffix.")
+            } else if (newStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.QueuedOffline) {
+                val paySuffix = if (paymentChanged) " • Paiement: $effectivePaymentStatus" else ""
+                showToast("Bon #${voucher.trackingNumber} livré et archivé localement$paySuffix.")
+            } else {
+                handleSyncOutcome(outcome)
+            }
+        }
+    }
+
     fun confirmPickupWithCin(
         voucher: Voucher,
         pickupCin: String,
@@ -1351,6 +1468,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         totalWeightKgOverride: Double? = null,
         pickupCin: String = "",
         currency: String = Voucher.CURRENCY_EUR,
+        voucherDate: String? = null,
         onSuccess: (Voucher) -> Unit
     ) {
         viewModelScope.launch {
@@ -1367,7 +1485,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 Pair(gen.trackingNumber, gen.sequenceNumber)
             }
 
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val today = com.example.data.model.DepartureGroup.normalizeIsoDate(voucherDate)
+                .ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
             val totalColis = totalColisOverride ?: items.sumOf { it.quantity }.coerceAtLeast(1)
             val totalWeight = totalWeightKgOverride ?: items.sumOf { it.weightKg * it.quantity }
             val remaining = (totalPrice - advanceAmount).coerceAtLeast(0.0)
@@ -1496,6 +1615,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         totalWeightKgOverride: Double? = null,
         pickupCin: String? = null,
         currency: String? = null,
+        voucherDate: String? = null,
         onSuccess: (Voucher) -> Unit
     ) {
         viewModelScope.launch {
@@ -1531,9 +1651,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 repository.updateTrackingConfig(agencyConfig.value.trackingPrefix, newDigits + 1)
             }
 
+            val resolvedDate = com.example.data.model.DepartureGroup.normalizeIsoDate(voucherDate)
+                .ifBlank { oldVoucher.date }
+
             val updated = oldVoucher.copy(
                 trackingNumber = newTracking,
                 sequenceNumber = newSeq,
+                date = resolvedDate,
                 senderName = senderName.trim(),
                 senderCin = senderCin.trim(),
                 senderPhone = senderPhone.trim(),
@@ -2210,12 +2334,35 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun finalizeDepartureGroup(departureId: String) {
+    fun updateDepartureDates(
+        departureId: String,
+        startDate: String,
+        endDate: String? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repository.updateDepartureDates(
+                departureId = departureId,
+                startDate = startDate,
+                endDate = endDate
+            )
+            if (updated != null) {
+                showToast("Dates mises à jour : ${updated.name}")
+            }
+        }
+    }
+
+    fun finalizeDepartureGroup(
+        departureId: String,
+        startDate: String? = null,
+        endDate: String = DepartureGroup.todayIso()
+    ) {
         val session = _currentSession.value ?: return
         viewModelScope.launch {
             val (closed, movedCount) = repository.finalizeDepartureGroup(
                 departureId = departureId,
-                authorName = session.name.ifBlank { session.username }
+                authorName = session.name.ifBlank { session.username },
+                endDate = endDate,
+                startDate = startDate
             )
             if (closed != null) {
                 val extra = if (movedCount > 0) " • $movedCount bon(s) passés EN TRANSIT" else ""

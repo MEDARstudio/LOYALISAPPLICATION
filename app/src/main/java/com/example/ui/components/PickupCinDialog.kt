@@ -75,7 +75,6 @@ fun PickupCinDialog(
     var markDelivered by remember(voucher.id, defaultMarkDelivered) {
         mutableStateOf(defaultMarkDelivered || voucher.status != "LIVRE")
     }
-    var showEmptyHint by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -121,7 +120,7 @@ fun PickupCinDialog(
                         }
                         Column {
                             Text(
-                                text = "CIN au Retrait du Colis",
+                                text = "Livraison / Retrait du Colis",
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Black,
                                 color = TextPrimary,
@@ -192,7 +191,6 @@ fun PickupCinDialog(
                         selected = cinInput.trim().equals(voucher.senderCin.trim(), ignoreCase = true),
                         onClick = {
                             cinInput = voucher.senderCin.trim().uppercase()
-                            showEmptyHint = false
                         },
                         label = {
                             Text(
@@ -221,10 +219,16 @@ fun PickupCinDialog(
                     value = cinInput,
                     onValueChange = {
                         cinInput = it.uppercase()
-                        if (it.isNotBlank()) showEmptyHint = false
                     },
-                    label = { Text("N° CIN de la personne qui récupère") },
-                    placeholder = { Text("Ex : AB123456") },
+                    label = { Text("N° CIN (facultatif)") },
+                    placeholder = { Text("Optionnel — Ex : AB123456") },
+                    supportingText = {
+                        Text(
+                            text = "La livraison sans CIN est autorisée par défaut.",
+                            fontSize = 10.5.sp,
+                            color = TextSecondary
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Badge,
@@ -257,14 +261,6 @@ fun PickupCinDialog(
                         .testTag("pickup_cin_input")
                 )
 
-                if (showEmptyHint) {
-                    Text(
-                        text = "Saisissez le numéro de CIN avant de valider, ou utilisez « Livrer sans CIN ».",
-                        fontSize = 11.sp,
-                        color = SafetyOrange
-                    )
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -288,12 +284,7 @@ fun PickupCinDialog(
 
                 Button(
                     onClick = {
-                        val clean = cinInput.trim().uppercase()
-                        if (clean.isBlank()) {
-                            showEmptyHint = true
-                        } else {
-                            onConfirm(clean, markDelivered)
-                        }
+                        onConfirm(cinInput.trim().uppercase(), markDelivered)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
                     shape = RoundedCornerShape(10.dp),
@@ -305,7 +296,12 @@ fun PickupCinDialog(
                     Icon(Icons.Default.Check, contentDescription = null, tint = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (markDelivered) "Valider Retrait & Synchroniser" else "Enregistrer CIN & Synchroniser",
+                        text = when {
+                            markDelivered && cinInput.isBlank() -> "Confirmer la livraison (sans CIN)"
+                            markDelivered -> "Livrer & Enregistrer CIN"
+                            cinInput.isBlank() -> "Enregistrer"
+                            else -> "Enregistrer CIN"
+                        },
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -313,33 +309,14 @@ fun PickupCinDialog(
                     )
                 }
 
-                if (defaultMarkDelivered && voucher.status != "LIVRE") {
-                    OutlinedButton(
-                        onClick = { onConfirm(cinInput.trim().uppercase(), true) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("deliver_without_cin_button")
-                    ) {
-                        Text(
-                            text = "Marquer Livré sans saisir la CIN",
-                            fontSize = 12.sp,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Text("Annuler", color = TextPrimary)
-                    }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Annuler", color = TextPrimary)
                 }
             }
         }

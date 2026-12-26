@@ -2046,9 +2046,10 @@ class VoucherRepository(
                     )
 
                     // Synchronisation secondaire tolérante aux anciennes versions de Code.gs (v2.9.7)
-                    seedCarriersFromVouchers()
+                    seedCarriersFromVouchers(pushRemote = true)
                     syncCarriersFromServerInternal(url, session.token)
                     syncDeparturesFromServerInternal(url, session.token)
+                    seedConfiguredDeparturesIfEmpty(pushRemote = false)
                     val activeUser = refreshedUser ?: session
                     if (activeUser.canCreateGroup) {
                         syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
@@ -2508,7 +2509,7 @@ class VoucherRepository(
         return dao.observeAllCarriers()
     }
 
-    suspend fun seedCarriersFromVouchers() = withContext(Dispatchers.IO) {
+    suspend fun seedCarriersFromVouchers(pushRemote: Boolean = false) = withContext(Dispatchers.IO) {
         val dao = savedCarrierDao ?: return@withContext
         val existingKeys = dao.getAllCarriersSnapshot()
             .map { SavedCarrier.normalizeKey(it.name) }
@@ -2516,7 +2517,7 @@ class VoucherRepository(
         val vouchers = voucherDao.getVouchersSnapshot()
         val discovered = mutableListOf<SavedCarrier>()
         vouchers.forEach { v ->
-            val name = v.externalCarrierName.trim()
+            val name = v.externalCarrierName.trim().replace(Regex("\\s+"), " ")
             if (v.isExternalTransport && name.isNotBlank()) {
                 val key = SavedCarrier.normalizeKey(name)
                 if (existingKeys.add(key)) {
@@ -2530,8 +2531,32 @@ class VoucherRepository(
                 }
             }
         }
+        // S'assurer que le transporteur par défaut France est présent dans la liste
+        val defaultFrKey = SavedCarrier.normalizeKey(DepartureGroup.DEFAULT_FRANCE_CARRIER)
+        if (existingKeys.add(defaultFrKey)) {
+            discovered.add(
+                SavedCarrier(
+                    name = DepartureGroup.DEFAULT_FRANCE_CARRIER,
+                    phone = "",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
         if (discovered.isNotEmpty()) {
             dao.upsertAll(discovered)
+            if (pushRemote) {
+                val session = sessionManager?.getSession() ?: return@withContext
+                val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+                if (url.isNotBlank()) {
+                    discovered.forEach { c ->
+                        try {
+                            apiClient.saveCarrier(url, session.token, c.name, c.phone)
+                        } catch (_: Exception) {
+                            // Offline-safe
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2629,16 +2654,30 @@ class VoucherRepository(
             } else {
                 DepartureGroup.ORIGIN_MAROC
             }
-            val openDep = dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
-            if (openDep.containsVoucher(voucher)) return@withContext openDep
-            val updatedIds = openDep.parseVoucherIds() + voucher.id
-            val updatedTracks = openDep.parseTrackingNumbers() + voucher.trackingNumber
-            val effectiveStart = listOf(openDep.startDate, voucher.date.trim())
-                .filter { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }
-                .minOrNull() ?: openDep.startDate
-            val updated = openDep.copy(
+            val voucherIso = DepartureGroup.normalizeIsoDate(voucher.date)
+            val allDeps = dao.getAllDeparturesSnapshot()
+                .filter { it.originCountry.equals(targetOrigin, ignoreCase = true) }
+
+            // 1. Si la date du bon tombe dans un départ fermé existant, le placer dedans sans modifier ses dates
+            val closedMatch = if (voucherIso.isNotBlank()) {
+                allDeps.firstOrNull { !it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+            } else null
+
+            // 2. Sinon, le placer dans le départ ouvert du pays d'origine en préservant sa date de début
+            val targetDep = closedMatch ?: dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
+            if (targetDep.containsVoucher(voucher)) return@withContext targetDep
+            val updatedIds = targetDep.parseVoucherIds() + voucher.id
+            val updatedTracks = targetDep.parseTrackingNumbers() + voucher.trackingNumber
+            val effectiveStart = DepartureGroup.normalizeIsoDate(targetDep.startDate)
+                .ifBlank { voucherIso.ifBlank { DepartureGroup.todayIso() } }
+            val updated = targetDep.copy(
                 startDate = effectiveStart,
-                name = DepartureGroup.buildDepartureName(openDep.originCountry, effectiveStart, openDep.endDate, isOpen = true),
+                name = DepartureGroup.buildDepartureName(
+                    originCountry = targetDep.originCountry,
+                    startIso = effectiveStart,
+                    endIso = targetDep.endDate,
+                    isOpen = targetDep.isOpen
+                ),
                 voucherIdsJson = DeliveryGroup.serializeStringList(updatedIds),
                 trackingNumbersJson = DeliveryGroup.serializeStringList(updatedTracks),
                 updatedAt = System.currentTimeMillis()
@@ -2646,6 +2685,26 @@ class VoucherRepository(
             dao.upsertDeparture(updated)
             pushDepartureToServer(updated)
             updated
+        }
+
+    suspend fun seedConfiguredDeparturesIfEmpty(pushRemote: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            val dao = departureGroupDao ?: return@withContext
+            if (dao.getAllDeparturesSnapshot().isNotEmpty()) return@withContext
+            val vouchers = voucherDao.getVouchersSnapshot()
+            val seeds = DepartureGroup.configuredScheduleSeeds().map { seed ->
+                val matched = vouchers.filter { v ->
+                    seed.matchesOrigin(v) && DepartureGroup.matchesDateWindow(seed, v.date)
+                }
+                seed.copy(
+                    voucherIdsJson = DeliveryGroup.serializeStringList(matched.map { it.id }),
+                    trackingNumbersJson = DeliveryGroup.serializeStringList(matched.map { it.trackingNumber })
+                )
+            }
+            dao.upsertAll(seeds)
+            if (pushRemote) {
+                seeds.forEach { pushDepartureToServer(it) }
+            }
         }
 
     suspend fun assignVouchersToDeparture(
@@ -2666,7 +2725,8 @@ class VoucherRepository(
             trackingNumbersJson = DeliveryGroup.serializeStringList(mergedTracks)
         )
         val matchedVouchers = temp.resolveVouchers(allVouchers)
-        val effectiveStart = temp.earliestStartDate(matchedVouchers)
+        val effectiveStart = DepartureGroup.normalizeIsoDate(existing.startDate)
+            .ifBlank { temp.earliestStartDate(matchedVouchers) }
         val updated = temp.copy(
             startDate = effectiveStart,
             name = DepartureGroup.buildDepartureName(existing.originCountry, effectiveStart, existing.endDate, existing.isOpen),
@@ -2696,18 +2756,59 @@ class VoucherRepository(
         updated
     }
 
+    suspend fun updateDepartureDates(
+        departureId: String,
+        startDate: String,
+        endDate: String? = null
+    ): DepartureGroup? = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext null
+        val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        val cleanStart = startDate.trim().takeIf { it.matches(isoRegex) }
+            ?: existing.startDate.ifBlank { DepartureGroup.todayIso() }
+        val requestedEnd = endDate?.trim() ?: existing.endDate
+        val cleanEnd = when {
+            existing.isOpen && endDate == null -> ""
+            requestedEnd.matches(isoRegex) -> if (requestedEnd < cleanStart) cleanStart else requestedEnd
+            else -> ""
+        }
+        val effectiveOpen = if (existing.isOpen) true else false
+        val newName = DepartureGroup.buildDepartureName(
+            originCountry = existing.originCountry,
+            startIso = cleanStart,
+            endIso = cleanEnd,
+            isOpen = effectiveOpen
+        )
+        val updated = existing.copy(
+            startDate = cleanStart,
+            endDate = if (effectiveOpen) "" else cleanEnd,
+            name = newName,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertDeparture(updated)
+        pushDepartureToServer(updated)
+        updated
+    }
+
     suspend fun finalizeDepartureGroup(
         departureId: String,
         authorName: String,
-        endDate: String = DepartureGroup.todayIso()
+        endDate: String = DepartureGroup.todayIso(),
+        startDate: String? = null
     ): Pair<DepartureGroup?, Int> = withContext(Dispatchers.IO) {
         val dao = departureGroupDao ?: return@withContext null to 0
         val existing = dao.getDepartureById(departureId) ?: return@withContext null to 0
         val now = System.currentTimeMillis()
+        val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         val allVouchers = voucherDao.getVouchersSnapshot()
         val assigned = existing.resolveVouchers(allVouchers)
-        val startIso = existing.earliestStartDate(assigned)
-        val endIso = endDate.trim().ifBlank { DepartureGroup.todayIso(now) }
+        val startIso = when {
+            !startDate.isNullOrBlank() && startDate.trim().matches(isoRegex) -> startDate.trim()
+            existing.startDate.matches(isoRegex) -> existing.startDate
+            else -> existing.earliestStartDate(assigned)
+        }
+        val rawEnd = endDate.trim().takeIf { it.matches(isoRegex) } ?: DepartureGroup.todayIso(now)
+        val endIso = if (rawEnd < startIso) startIso else rawEnd
         val finalName = DepartureGroup.buildDepartureName(
             originCountry = existing.originCountry,
             startIso = startIso,
@@ -2788,14 +2889,26 @@ class VoucherRepository(
         val dao = departureGroupDao ?: return
         try {
             val res = apiClient.listDepartures(url, token)
-            if (res is ApiResponse.Success && res.data.isNotEmpty()) {
-                val localById = dao.getAllDeparturesSnapshot().associateBy { it.id }
-                val toUpsert = res.data.mapNotNull { srv ->
-                    val local = localById[srv.id]
-                    if (local == null || srv.updatedAt >= local.updatedAt) srv else null
-                }
-                if (toUpsert.isNotEmpty()) {
-                    dao.upsertAll(toUpsert)
+            if (res is ApiResponse.Success) {
+                if (res.data.isNotEmpty()) {
+                    // Toute modification faite sur Google Sheets = modification administrateur :
+                    // on applique toujours les données distantes (dates, statuts, noms, bons).
+                    val normalized = res.data.map { srv ->
+                        val startIso = DepartureGroup.normalizeIsoDate(srv.startDate)
+                            .ifBlank { DepartureGroup.todayIso() }
+                        val endIso = if (srv.isOpen) "" else DepartureGroup.normalizeIsoDate(srv.endDate)
+                        srv.copy(
+                            startDate = startIso,
+                            endDate = endIso,
+                            name = DepartureGroup.buildDepartureName(
+                                originCountry = srv.originCountry,
+                                startIso = startIso,
+                                endIso = endIso,
+                                isOpen = srv.isOpen
+                            )
+                        )
+                    }
+                    dao.upsertAll(normalized)
                 }
             }
         } catch (_: Exception) {

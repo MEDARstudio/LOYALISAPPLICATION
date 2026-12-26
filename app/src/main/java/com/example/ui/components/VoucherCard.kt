@@ -690,7 +690,7 @@ fun VoucherCard(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (hasPickupCin) "CIN Retrait : ${voucher.pickupCin}" else "CIN de récupération",
+                                    text = if (hasPickupCin) "CIN Retrait : ${voucher.pickupCin}" else "Livrer / CIN (facultatif)",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (hasPickupCin) EmeraldSuccess else TextPrimary,
@@ -699,7 +699,7 @@ fun VoucherCard(
                                 )
                             }
                             Text(
-                                text = if (hasPickupCin) "Modifier" else "Saisir",
+                                text = if (hasPickupCin) "Modifier" else "Optionnel",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = cinAccent

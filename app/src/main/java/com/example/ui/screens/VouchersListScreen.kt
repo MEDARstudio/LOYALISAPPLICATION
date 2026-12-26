@@ -25,10 +25,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -75,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1171,22 +1174,47 @@ fun VouchersListScreen(
         )
     }
 
-    // Single Voucher Status Modal
+    // Single Voucher Status & Payment Modal
     if (voucherForStatusModal != null) {
         val currentVoucher = voucherForStatusModal!!
+        val canManagePayment = viewModel.canViewVoucherAmounts(currentVoucher)
         StatusDialog(
             currentStatus = currentVoucher.status,
             title = "Statut du Bon #${currentVoucher.trackingNumber}",
-            subtitle = "Le statut sera appliqué au bon et à l'ensemble de ses ${currentVoucher.totalColis} colis.",
+            subtitle = "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis)" +
+                if (canManagePayment) " et le statut de paiement." else ".",
+            showPaymentSection = canManagePayment,
+            currentPaymentStatus = currentVoucher.paymentStatus,
+            currentAdvanceAmount = currentVoucher.advanceAmount,
+            totalPrice = currentVoucher.totalPrice,
+            currencyCode = currentVoucher.displayCurrency,
             onDismiss = { voucherForStatusModal = null },
             onSelect = { newStatus ->
-                if (newStatus == "LIVRE") {
-                    voucherForStatusModal = null
-                    voucherForPickupCin = currentVoucher
-                } else {
-                    viewModel.updateVoucherStatus(currentVoucher, newStatus)
-                    voucherForStatusModal = null
+                viewModel.updateVoucherStatus(currentVoucher, newStatus)
+                voucherForStatusModal = null
+            },
+            onSaveCombined = { newStatus, newPayStatus, newAdvance ->
+                viewModel.updateVoucherStatusAndPayment(
+                    voucher = currentVoucher,
+                    newStatus = newStatus,
+                    newPaymentStatus = newPayStatus,
+                    newAdvanceAmount = newAdvance,
+                    updatePayment = canManagePayment
+                )
+                voucherForStatusModal = null
+            },
+            onOpenPickupCin = { pendingPayStatus, pendingAdvance ->
+                if (canManagePayment) {
+                    viewModel.updateVoucherStatusAndPayment(
+                        voucher = currentVoucher,
+                        newStatus = currentVoucher.status,
+                        newPaymentStatus = pendingPayStatus,
+                        newAdvanceAmount = pendingAdvance,
+                        updatePayment = true
+                    )
                 }
+                voucherForStatusModal = null
+                voucherForPickupCin = currentVoucher
             }
         )
     }
@@ -1530,9 +1558,36 @@ private fun StatusDialog(
     currentStatus: String,
     title: String = "Mettre à jour le Statut",
     subtitle: String = "Cette action met à jour le statut du bon et de tous ses colis/bagages.",
+    showPaymentSection: Boolean = false,
+    currentPaymentStatus: String = "NON_PAYE",
+    currentAdvanceAmount: Double = 0.0,
+    totalPrice: Double = 0.0,
+    currencyCode: String = "EUR",
     onDismiss: () -> Unit,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    onSaveCombined: ((newStatus: String, newPaymentStatus: String, newAdvanceAmount: Double) -> Unit)? = null,
+    onOpenPickupCin: ((pendingPaymentStatus: String, pendingAdvanceAmount: Double) -> Unit)? = null
 ) {
+    val isCombinedMode = onSaveCombined != null
+    var selectedStatus by remember(currentStatus) { mutableStateOf(currentStatus) }
+    var selectedPayStatus by remember(currentPaymentStatus) {
+        mutableStateOf(
+            when (currentPaymentStatus.uppercase()) {
+                "PAYE" -> "PAYE"
+                "AVANCE" -> "AVANCE"
+                else -> "NON_PAYE"
+            }
+        )
+    }
+    var advanceInput by remember(currentAdvanceAmount, currentPaymentStatus) {
+        mutableStateOf(
+            if (currentAdvanceAmount > 0.0 && currentPaymentStatus.equals("AVANCE", ignoreCase = true)) {
+                if (currentAdvanceAmount % 1.0 == 0.0) currentAdvanceAmount.toInt().toString()
+                else currentAdvanceAmount.toString()
+            } else ""
+        )
+    }
+
     val options = listOf(
         Triple("EN_ATTENTE", "En attente (au guichet de départ)", AmberWarning),
         Triple("EN_TRANSIT", "En transit (chargé dans le véhicule)", SafetyOrange),
@@ -1540,6 +1595,10 @@ private fun StatusDialog(
         Triple("LIVRE", "Livré au client destinataire", EmeraldSuccess),
         Triple("ANNULE", "Annulé", RoseDanger)
     )
+
+    val parsedAdvance = advanceInput.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val clampedAdvance = parsedAdvance.coerceIn(0.0, totalPrice.coerceAtLeast(0.0))
+    val computedRemaining = (totalPrice - clampedAdvance).coerceAtLeast(0.0)
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1550,7 +1609,11 @@ private fun StatusDialog(
             color = ObsidianCard,
             border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(ObsidianSurface))
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     text = title,
                     fontWeight = FontWeight.Bold,
@@ -1563,14 +1626,28 @@ private fun StatusDialog(
                     fontSize = 11.5.sp,
                     color = TextSecondary
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = ObsidianSurface)
                 Spacer(modifier = Modifier.height(8.dp))
 
+                Text(
+                    text = "STATUT D'ACHEMINEMENT",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+
                 options.forEach { (statusKey, statusDesc, color) ->
-                    val isSelected = currentStatus == statusKey
+                    val isSelected = selectedStatus == statusKey
                     Surface(
-                        onClick = { onSelect(statusKey) },
+                        onClick = {
+                            if (isCombinedMode) {
+                                selectedStatus = statusKey
+                            } else {
+                                onSelect(statusKey)
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = if (isSelected) color.copy(alpha = 0.16f) else ObsidianDarkest,
                         border = androidx.compose.foundation.BorderStroke(
@@ -1579,18 +1656,20 @@ private fun StatusDialog(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 3.dp)
                             .testTag("status_option_${statusKey.lowercase()}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = isSelected,
-                                onClick = { onSelect(statusKey) }
+                                onClick = {
+                                    if (isCombinedMode) selectedStatus = statusKey else onSelect(statusKey)
+                                }
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Column {
@@ -1606,13 +1685,179 @@ private fun StatusDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Annuler", color = TextPrimary)
+                if (showPaymentSection && isCombinedMode) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = ObsidianSurface)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = null,
+                                tint = EmeraldSuccess,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "STATUT DE PAIEMENT",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = TextSecondary
+                            )
+                        }
+                        Text(
+                            text = "Total : ${com.example.util.Formatters.formatCurrency(totalPrice, currencyCode)}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            Triple("PAYE", "Payé", EmeraldSuccess),
+                            Triple("AVANCE", "Avance", AmberWarning),
+                            Triple("NON_PAYE", "Non payé", RoseDanger)
+                        ).forEach { (payKey, payLabel, payColor) ->
+                            val isActive = selectedPayStatus == payKey
+                            Surface(
+                                onClick = { selectedPayStatus = payKey },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isActive) payColor.copy(alpha = 0.2f) else ObsidianDarkest,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) payColor else ObsidianSurface
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("status_dialog_payment_${payKey.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                    Text(
+                                        text = payLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isActive) payColor else TextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedPayStatus == "AVANCE") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = advanceInput,
+                            onValueChange = { advanceInput = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                            label = { Text("Montant de l'avance ($currencyCode)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AmberWarning,
+                                focusedLabelColor = AmberWarning,
+                                cursorColor = AmberWarning,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("status_dialog_advance_input")
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Reste à payer : ${com.example.util.Formatters.formatCurrency(computedRemaining, currencyCode)}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (computedRemaining > 0.0) RoseDanger else EmeraldSuccess
+                        )
+                    }
+                }
+
+                if (isCombinedMode && selectedStatus == "LIVRE" && onOpenPickupCin != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onOpenPickupCin(selectedPayStatus, clampedAdvance) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("status_dialog_add_cin_optional_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Badge,
+                            contentDescription = null,
+                            tint = EmeraldSuccess,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Ajouter N° CIN (facultatif)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EmeraldSuccess
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                if (isCombinedMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Annuler", color = TextPrimary)
+                        }
+                        Button(
+                            onClick = {
+                                val effectiveAdv = when (selectedPayStatus) {
+                                    "PAYE" -> totalPrice
+                                    "AVANCE" -> clampedAdvance
+                                    else -> 0.0
+                                }
+                                onSaveCombined?.invoke(selectedStatus, selectedPayStatus, effectiveAdv)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .heightIn(min = 48.dp)
+                                .testTag("status_dialog_save_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Enregistrer", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Annuler", color = TextPrimary)
+                    }
                 }
             }
         }

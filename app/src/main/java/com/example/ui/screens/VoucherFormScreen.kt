@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.app.DatePickerDialog
 import android.graphics.Bitmap
 import android.net.Uri
+import com.example.data.model.DepartureGroup
+import java.util.Calendar
+import java.util.Locale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
@@ -195,6 +200,12 @@ fun VoucherFormScreen(
     // 1. Numéro de bon & Paramètres
     var isManualTracking by remember(editingVoucher) { mutableStateOf(isEditMode) }
     var manualTrackingNumber by remember(editingVoucher) { mutableStateOf(editingVoucher?.trackingNumber ?: "") }
+    var voucherDate by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null) DepartureGroup.normalizeIsoDate(editingVoucher!!.date)
+            else ""
+        )
+    }
     var showTrackingSettingsDialog by remember { mutableStateOf(false) }
     var dialogPrefix by remember(config) { mutableStateOf(config.trackingPrefix) }
     var dialogSequence by remember(config) { mutableStateOf(config.lastSequenceNumber.toString()) }
@@ -465,6 +476,7 @@ fun VoucherFormScreen(
         return listOf(
             isManualTracking.toString(),
             manualTrackingNumber,
+            voucherDate,
             departureCity,
             destinationCity,
             senderName,
@@ -569,6 +581,7 @@ fun VoucherFormScreen(
                 totalWeightKgOverride = totalWeight,
                 pickupCin = pickupCin,
                 currency = selectedCurrency,
+                voucherDate = voucherDate.ifBlank { null },
                 onSuccess = {
                     viewModel.clearEditingVoucher()
                     onNavigateBack()
@@ -604,6 +617,7 @@ fun VoucherFormScreen(
                 totalWeightKgOverride = totalWeight,
                 pickupCin = pickupCin,
                 currency = selectedCurrency,
+                voucherDate = voucherDate.ifBlank { null },
                 onSuccess = {
                     onNavigateBack()
                 }
@@ -784,6 +798,95 @@ fun VoucherFormScreen(
                             .fillMaxWidth()
                             .testTag("manual_tracking_input")
                     )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Date du bon (Facultatif — par défaut aujourd'hui)
+                Surface(
+                    onClick = {
+                        val baseIso = voucherDate.ifBlank { DepartureGroup.todayIso() }
+                        val cal = Calendar.getInstance()
+                        val parts = baseIso.split("-")
+                        if (parts.size == 3) {
+                            val y = parts[0].toIntOrNull()
+                            val m = parts[1].toIntOrNull()
+                            val d = parts[2].toIntOrNull()
+                            if (y != null && m != null && d != null && m in 1..12 && d in 1..31) {
+                                cal.set(y, m - 1, d)
+                            }
+                        }
+                        DatePickerDialog(
+                            context,
+                            { _, year, month, dayOfMonth ->
+                                voucherDate = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+                            },
+                            cal.get(Calendar.YEAR),
+                            cal.get(Calendar.MONTH),
+                            cal.get(Calendar.DAY_OF_MONTH)
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = ObsidianDarkest,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (voucherDate.isNotBlank()) SafetyOrange.copy(alpha = 0.6f) else ObsidianSurface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("voucher_form_date_picker")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DateRange,
+                                contentDescription = "Date du bon",
+                                tint = if (voucherDate.isNotBlank()) SafetyOrange else TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Date du bon (facultatif)",
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = if (voucherDate.isNotBlank()) {
+                                        DepartureGroup.formatDisplayDate(voucherDate)
+                                    } else {
+                                        "Aujourd'hui (${DepartureGroup.formatDisplayDate(DepartureGroup.todayIso())})"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+                        if (voucherDate.isNotBlank() && !isEditMode) {
+                            IconButton(
+                                onClick = { voucherDate = "" },
+                                modifier = Modifier.testTag("voucher_form_date_clear")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Réinitialiser la date",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2104,6 +2207,52 @@ fun VoucherFormScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    // Raccourci rapide : tarif sous-traitance 1 kg = 1 € et transporteur France par défaut
+                    if (totalWeight > 0.0 || selectedOriginCountry == Voucher.ORIGIN_FRANCE) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (selectedOriginCountry == Voucher.ORIGIN_FRANCE) {
+                                FilterChip(
+                                    selected = com.example.data.model.SavedCarrier.normalizeKey(externalCarrierName) ==
+                                        com.example.data.model.SavedCarrier.normalizeKey(DepartureGroup.DEFAULT_FRANCE_CARRIER),
+                                    onClick = {
+                                        externalCarrierName = DepartureGroup.DEFAULT_FRANCE_CARRIER
+                                        if (totalWeight > 0.0) {
+                                            val calc = Voucher.roundCurrency(totalWeight * DepartureGroup.DEFAULT_FRANCE_RATE_PER_KG)
+                                            externalCostStr = if (calc % 1.0 == 0.0) calc.toInt().toString() else calc.toString()
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Ali Oubaha (1 kg = 1 €)",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("chip_ali_oubaha_france")
+                                )
+                            }
+                            if (totalWeight > 0.0) {
+                                val suggestedCost = Voucher.roundCurrency(totalWeight * DepartureGroup.DEFAULT_FRANCE_RATE_PER_KG)
+                                val suggestedText = if (suggestedCost % 1.0 == 0.0) suggestedCost.toInt().toString() else suggestedCost.toString()
+                                FilterChip(
+                                    selected = externalCostStr == suggestedText,
+                                    onClick = { externalCostStr = suggestedText },
+                                    label = {
+                                        Text(
+                                            text = "Calculer 1 kg = 1 € ($suggestedText €)",
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("chip_rate_1kg_1eur")
+                                )
+                            }
+                        }
                     }
                 }
             }

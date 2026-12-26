@@ -8,7 +8,10 @@
  *   3. BONS_FRANCE  (38 colonnes — bons créés en France, 100% EUR)
  *   4. UTILISATEURS (14 colonnes — rôles ADMIN/SUPER_USER/USER + Code PIN 4 chiffres + PIN Version + Création de Groupe)
  *   5. HISTORIQUE   (11 colonnes)
- *   6. PARAMETRES   (Tableau de bord & paramètres généraux, 100% formules compatibles FR/EN)
+ *   6. PARAMETRES    (Tableau de bord & paramètres généraux, 100% formules compatibles FR/EN)
+ *   7. GROUPES       (11 colonnes — groupes de livraison personnels & partagés)
+ *   8. DEPARTS       (20 colonnes — groupes de départs Maroc/France & rentabilité)
+ *   9. TRANSPORTEURS (4 colonnes — répertoire des transporteurs externes)
  *
  * Sécurité :
  *   - Aucune clé secrète ni ID privé dans l'application mobile.
@@ -548,11 +551,22 @@ function applySheetColorFormatting_(ss) {
 
   // 6. En-têtes soignés + menu déroulant ACTIF/SUSPENDU sur UTILISATEURS et en-tête HISTORIQUE
   consolidateAndStyleUsersSheet_(ss);
+  try {
+    var uTab = ss.getSheetByName(SHEET_USERS);
+    if (uTab) uTab.setTabColor('#1E3A8A');
+  } catch (ignoredUsersTab) {}
   styleSimpleHeaderSheet_(ss, SHEET_HISTORY, HISTORY_HEADERS, '#334155');
   try {
     var histSheet = ss.getSheetByName(SHEET_HISTORY);
     if (histSheet) histSheet.setTabColor('#475569');
   } catch (ignoredHistTab) {}
+
+  // 7. Même identité visuelle pour les 3 nouveaux onglets (GROUPES, DEPARTS, TRANSPORTEURS)
+  syncCarriersFromBons_(ss);
+  ensureConfiguredScheduleAndFranceTransport_(ss, false);
+  styleGroupesSheet_(ss);
+  styleDepartsSheet_(ss);
+  styleTransporteursSheet_(ss);
 
   SpreadsheetApp.flush();
   return { formatted: true, styledRows: styledRows, columns: lastCol };
@@ -1312,12 +1326,127 @@ function onEdit(e) {
   try {
     if (!e || !e.range) return;
     var sheet = e.range.getSheet();
-    if (!sheet || sheet.getName() !== SHEET_USERS) return;
+    if (!sheet) return;
+    var sheetName = sheet.getName();
     var col = e.range.getColumn();
     var row = e.range.getRow();
-    if (row < 2) return;
-    if (col === 4 || col === 13) {
-      syncSheetPinEdits_(e.source || getSpreadsheet_());
+    var ss = e.source || getSpreadsheet_();
+
+    if (sheetName === SHEET_USERS) {
+      if (row < 2) return;
+      if (col === 4 || col === 13) {
+        syncSheetPinEdits_(ss);
+      }
+      return;
+    }
+
+    if (sheetName === SHEET_BONS) {
+      if (row < 2) return;
+      var layout = getBonsLayout_(sheet);
+      if ((layout.updatedAt >= 0 && col === layout.updatedAt + 1) ||
+          (layout.version >= 0 && col === layout.version + 1)) {
+        return;
+      }
+      if (layout.date >= 0 && col === layout.date + 1) {
+        var normDate = formatSheetDateIso_(e.range.getValue());
+        if (normDate) {
+          sheet.getRange(row, col).setNumberFormat('@').setValue(normDate);
+        }
+      }
+      if (layout.updatedAt >= 0) {
+        sheet.getRange(row, layout.updatedAt + 1).setValue(formatIsoNow_());
+      }
+      if (layout.version >= 0) {
+        var curVer = Number(sheet.getRange(row, layout.version + 1).getValue()) || 1;
+        sheet.getRange(row, layout.version + 1).setValue(curVer + 1);
+      }
+      if (layout.externalCarrierName >= 0 && col === layout.externalCarrierName + 1) {
+        var editedCarrier = String(e.range.getValue() || '').trim();
+        if (editedCarrier) {
+          ensureCarrierSaved_(ss, editedCarrier, '');
+        }
+      }
+      return;
+    }
+
+    if (sheetName === SHEET_BONS_MAROC || sheetName === SHEET_BONS_FRANCE) {
+      // Lignes 1-2 = bandeau & en-têtes
+      if (row < 3) return;
+      var trk = String(sheet.getRange(row, 1).getValue() || '').trim();
+      if (!trk) return;
+      var bonsSheet = ss.getSheetByName(SHEET_BONS);
+      if (!bonsSheet || bonsSheet.getLastRow() < 2) return;
+      var bLayout = getBonsLayout_(bonsSheet);
+      var bVals = bonsSheet.getDataRange().getValues();
+      var targetRow = -1;
+      var targetNorm = normalizeForMatch_(trk);
+      for (var bi = 1; bi < bVals.length; bi++) {
+        if (normalizeForMatch_(bVals[bi][bLayout.tracking]) === targetNorm) {
+          targetRow = bi + 1;
+          break;
+        }
+      }
+      if (targetRow > 0 && col <= BONS_HEADERS.length) {
+        var editedVal = e.range.getValue();
+        if (col === 2) {
+          var isoMirror = formatSheetDateIso_(editedVal);
+          if (isoMirror) {
+            e.range.setNumberFormat('@').setValue(isoMirror);
+            bonsSheet.getRange(targetRow, bLayout.date + 1).setNumberFormat('@').setValue(isoMirror);
+          }
+        } else {
+          var destCol = findBonsColumnForCanonicalIndex_(bLayout, col - 1);
+          if (destCol >= 0) {
+            bonsSheet.getRange(targetRow, destCol + 1).setValue(editedVal);
+          }
+        }
+        if (bLayout.updatedAt >= 0) {
+          bonsSheet.getRange(targetRow, bLayout.updatedAt + 1).setValue(formatIsoNow_());
+        }
+        if (bLayout.version >= 0) {
+          var vNum = Number(bonsSheet.getRange(targetRow, bLayout.version + 1).getValue()) || 1;
+          bonsSheet.getRange(targetRow, bLayout.version + 1).setValue(vNum + 1);
+        }
+      }
+      return;
+    }
+
+    if (sheetName === SHEET_DEPARTS) {
+      if (row < 2 || col === 19) return;
+      var depRow = sheet.getRange(row, 1, 1, DEPARTS_HEADERS.length).getValues()[0];
+      if (!String(depRow[0] || '').trim()) return;
+      var origin = String(depRow[2] || 'MAROC').trim().toUpperCase();
+      var startIso = formatSheetDateIso_(depRow[3]);
+      var endIso = formatSheetDateIso_(depRow[4]);
+      var status = String(depRow[5] || 'OUVERT').trim().toUpperCase();
+      var isOpen = (status === 'OUVERT');
+      if (startIso) {
+        sheet.getRange(row, 4).setNumberFormat('@').setValue(startIso);
+      }
+      if (endIso) {
+        sheet.getRange(row, 5).setNumberFormat('@').setValue(isOpen ? '' : endIso);
+      }
+      var newName = buildDepartureName_(origin, startIso, isOpen ? '' : endIso, isOpen);
+      sheet.getRange(row, 2).setValue(newName);
+      var depStats = computeDepartureStatsFromBons_(ss, String(depRow[14] || '[]'));
+      sheet.getRange(row, 7, 1, 8).setValues([[
+        depStats.count, depStats.colis, depStats.weight,
+        depStats.ca, depStats.collected, depStats.remaining, depStats.extCost, depStats.margin
+      ]]);
+      sheet.getRange(row, 19).setValue(Date.now());
+      return;
+    }
+
+    if (sheetName === SHEET_GROUPES) {
+      if (row < 2 || col === 10) return;
+      sheet.getRange(row, 10).setValue(Date.now());
+      return;
+    }
+
+    if (sheetName === SHEET_TRANSPORTEURS) {
+      if (row < 2 || col === 4) return;
+      sheet.getRange(row, 4).setValue(formatIsoNow_());
+      return;
     }
   } catch (err) {
     Logger.log('onEdit warning: ' + err);
@@ -1387,7 +1516,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.9.8',
+    version: '2.10.0',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1408,9 +1537,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.9.8',
+        version: '2.10.0',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.9.8 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.10.0 • PIN 4 chiffres)'
       });
     }
 
@@ -2883,7 +3012,7 @@ function rowToVoucher_(r, layout) {
 
   return {
     trackingNumber: formatCellString_(get(layout.tracking)),
-    date: formatCellString_(get(layout.date)),
+    date: formatSheetDateIso_(get(layout.date)),
     heureCreation: formatCellString_(get(layout.heureCreation)),
     departureCity: String(get(layout.departureCity) || ''),
     destinationCity: String(get(layout.destinationCity) || ''),
@@ -3278,6 +3407,63 @@ function formatCellString_(val) {
     return Utilities.formatDate(val, Session.getScriptTimeZone() || 'Africa/Casablanca', 'yyyy-MM-dd HH:mm:ss');
   }
   return String(val === null || val === undefined ? '' : val).trim();
+}
+
+function formatSheetDateIso_(val) {
+  if (val === null || val === undefined || val === '') return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, Session.getScriptTimeZone() || 'Africa/Casablanca', 'yyyy-MM-dd');
+  }
+  var s = String(val).trim();
+  if (!s) return '';
+  var isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return isoMatch[1] + '-' + isoMatch[2] + '-' + isoMatch[3];
+  var dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmyMatch) {
+    var dd = ('0' + dmyMatch[1]).slice(-2);
+    var mm = ('0' + dmyMatch[2]).slice(-2);
+    return dmyMatch[3] + '-' + mm + '-' + dd;
+  }
+  var parsed = new Date(s);
+  if (!isNaN(parsed.getTime())) {
+    return Utilities.formatDate(parsed, Session.getScriptTimeZone() || 'Africa/Casablanca', 'yyyy-MM-dd');
+  }
+  return '';
+}
+
+function formatDisplayDateFr_(isoStr) {
+  var iso = formatSheetDateIso_(isoStr);
+  if (!iso) return String(isoStr || '').trim();
+  var parts = iso.split('-');
+  if (parts.length !== 3) return iso;
+  return parts[2] + '/' + parts[1] + '/' + parts[0];
+}
+
+function buildDepartureName_(originCountry, startIso, endIso, isOpen) {
+  var label = String(originCountry || 'MAROC').trim().toUpperCase().indexOf('F') === 0 ? 'France' : 'Maroc';
+  var startDisp = formatDisplayDateFr_(startIso || formatSheetDateIso_(new Date()));
+  var cleanEnd = formatSheetDateIso_(endIso);
+  if (!isOpen && cleanEnd) {
+    return 'Départ ' + label + ' du ' + startDisp + ' au ' + formatDisplayDateFr_(cleanEnd);
+  }
+  return 'Départ ' + label + ' du ' + startDisp;
+}
+
+function findBonsColumnForCanonicalIndex_(layout, canonicalIdx) {
+  var keys = [
+    'tracking', 'date', 'heureCreation', 'departureCity', 'destinationCity',
+    'senderName', 'senderCin', 'senderPhone', 'senderAddress',
+    'recipientName', 'recipientPhone', 'recipientAddress',
+    'totalColis', 'totalWeightKg', 'totalPrice', 'advanceAmount', 'remainingAmount',
+    'currency', 'paymentStatus', 'paymentMethod', 'status',
+    'isValidated', 'validatedBy', 'remarks', 'retrievalCode', 'pickupCin',
+    'isExternalTransport', 'externalCarrierName', 'externalCarrierVoucherRef', 'externalCost',
+    'detailArticles', 'userId', 'createdAt', 'updatedAt', 'updatedByUserId', 'version',
+    'bonReelPhotoUri', 'casePhotosJson'
+  ];
+  if (canonicalIdx < 0 || canonicalIdx >= keys.length) return -1;
+  var prop = keys[canonicalIdx];
+  return (layout[prop] !== undefined && layout[prop] >= 0) ? layout[prop] : -1;
 }
 
 function formatIsoNow_() {
@@ -4465,12 +4651,234 @@ var TRANSPORTEURS_HEADERS = [
   'Modifié Le'
 ];
 
+function applyZebraAndAlignment_(sheet, numCols, centeredColIndexes) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+  var numDataRows = lastRow - 1;
+  var dataRange = sheet.getRange(2, 1, numDataRows, numCols);
+  var bgs = [];
+  var aligns = [];
+  var centerMap = {};
+  if (centeredColIndexes) {
+    for (var k = 0; k < centeredColIndexes.length; k++) {
+      centerMap[centeredColIndexes[k]] = true;
+    }
+  }
+  for (var r = 0; r < numDataRows; r++) {
+    var rowBg = (r % 2 === 0) ? '#FFFFFF' : '#F8FAFC';
+    var bgRow = [];
+    var alignRow = [];
+    for (var c = 0; c < numCols; c++) {
+      bgRow.push(rowBg);
+      alignRow.push(centerMap[c] ? 'center' : 'left');
+    }
+    bgs.push(bgRow);
+    aligns.push(alignRow);
+  }
+  dataRange
+    .setBackgrounds(bgs)
+    .setFontColor('#0F172A')
+    .setFontSize(10)
+    .setVerticalAlignment('middle')
+    .setHorizontalAlignments(aligns);
+}
+
+function applyFamilyHeader_(sheet, headers, colors, tabColor) {
+  var width = headers.length;
+  ensureSheetDimensions_(sheet, Math.max(sheet.getMaxRows(), 2), width);
+  sheet.getRange(1, 1, 1, width).setValues([headers]);
+  var fgs = [];
+  for (var i = 0; i < width; i++) fgs.push('#FFFFFF');
+  sheet.getRange(1, 1, 1, width)
+    .setBackgrounds([colors])
+    .setFontColors([fgs])
+    .setFontWeight('bold')
+    .setFontSize(10)
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  sheet.setRowHeight(1, 38);
+  sheet.setFrozenRows(1);
+  try {
+    if (!sheet.getFilter()) {
+      sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 1), width).createFilter();
+    }
+  } catch (ignoredFilter) {}
+  if (tabColor) {
+    try { sheet.setTabColor(tabColor); } catch (ignoredTab) {}
+  }
+}
+
+function styleGroupesSheet_(ss) {
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  var colors = [
+    '#1E3A8A', '#1D4ED8',             // ID / Nom
+    '#0F766E', '#0F766E', '#0F766E', '#0F766E', // Propriétaire & partage
+    '#334155', '#334155',             // JSON suivis / IDs
+    '#475569', '#475569', '#991B1B'   // Dates / Supprimé
+  ];
+  applyFamilyHeader_(sheet, GROUPES_HEADERS, colors, '#1D4ED8');
+  var widths = [175, 195, 128, 132, 128, 145, 240, 220, 135, 135, 96];
+  for (var w = 0; w < widths.length; w++) setColWidthSafe_(sheet, w, widths[w]);
+
+  applyZebraAndAlignment_(sheet, GROUPES_HEADERS.length, [2, 4, 8, 9, 10]);
+
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+  var yesNoRule = SpreadsheetApp.newDataValidation().requireValueInList(['OUI', 'NON'], true).setAllowInvalid(false).build();
+  try { sheet.getRange(2, 11, maxRows, 1).setDataValidation(yesNoRule).setHorizontalAlignment('center'); } catch (ignoredDv) {}
+
+  var sep = getFormulaSeparator_(ss);
+  var rules = [
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied(localizeFormula_('=UPPER(TRIM($K2))="OUI"', sep))
+      .setBackground('#FEE2E2')
+      .setFontColor('#991B1B')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 1, maxRows, GROUPES_HEADERS.length)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('NON')
+      .setBackground('#DCFCE7')
+      .setFontColor('#166534')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 11, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied(localizeFormula_('=LEN(TRIM($D2))>0', sep))
+      .setBackground('#E0F2FE')
+      .setFontColor('#0369A1')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 4, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied(localizeFormula_('=LEN(TRIM($F2))>0', sep))
+      .setBackground('#EDE9FE')
+      .setFontColor('#5B21B6')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 6, maxRows, 1)])
+      .build()
+  ];
+  try { sheet.setConditionalFormatRules(rules); } catch (ignoredCf) {}
+}
+
+function styleDepartsSheet_(ss) {
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  var colors = [
+    '#EA580C', '#EA580C', '#EA580C', // ID, Nom, Pays
+    '#1E293B', '#1E293B',            // Date Début, Date Fin
+    '#4338CA',                       // Statut
+    '#B45309', '#B45309', '#B45309', // Nb Bons, Nb Colis, Poids
+    '#15803D', '#15803D',            // CA, Encaissé
+    '#991B1B',                       // Reste
+    '#B91C1C',                       // Coût Sous-traitance
+    '#0F766E',                       // Marge Nette
+    '#334155', '#334155',            // JSON suivis / IDs
+    '#475569', '#475569', '#475569', '#475569' // Créé par / timestamps
+  ];
+  applyFamilyHeader_(sheet, DEPARTS_HEADERS, colors, '#0F766E');
+  var widths = [170, 250, 108, 108, 108, 120, 86, 86, 112, 112, 112, 112, 140, 116, 230, 210, 128, 135, 135, 135];
+  for (var w = 0; w < widths.length; w++) setColWidthSafe_(sheet, w, widths[w]);
+
+  applyZebraAndAlignment_(sheet, DEPARTS_HEADERS.length, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 18, 19]);
+
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+  if (sheet.getLastRow() >= 2) {
+    var numDataRows = sheet.getLastRow() - 1;
+    sheet.getRange(2, 4, numDataRows, 2).setNumberFormat('@');
+    sheet.getRange(2, 7, numDataRows, 2).setNumberFormat('0');
+    sheet.getRange(2, 9, numDataRows, 1).setNumberFormat('0.0');
+    sheet.getRange(2, 10, numDataRows, 5).setNumberFormat('#,##0.00" €"');
+  } else {
+    sheet.getRange(2, 4, maxRows, 2).setNumberFormat('@');
+    sheet.getRange(2, 7, maxRows, 2).setNumberFormat('0');
+    sheet.getRange(2, 9, maxRows, 1).setNumberFormat('0.0');
+    sheet.getRange(2, 10, maxRows, 5).setNumberFormat('#,##0.00" €"');
+  }
+
+  var originRule = SpreadsheetApp.newDataValidation().requireValueInList(['MAROC', 'FRANCE'], true).setAllowInvalid(false).build();
+  var statusRule = SpreadsheetApp.newDataValidation().requireValueInList(['OUVERT', 'EN_TRANSIT'], true).setAllowInvalid(false).build();
+  try {
+    sheet.getRange(2, 3, maxRows, 1).setDataValidation(originRule);
+    sheet.getRange(2, 6, maxRows, 1).setDataValidation(statusRule);
+  } catch (ignoredDv) {}
+
+  var rules = [
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('MAROC')
+      .setBackground('#D1FAE5')
+      .setFontColor('#065F46')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 3, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('FRANCE')
+      .setBackground('#DBEAFE')
+      .setFontColor('#1E40AF')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 3, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('OUVERT')
+      .setBackground('#FEF3C7')
+      .setFontColor('#92400E')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 6, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('EN_TRANSIT')
+      .setBackground('#FFEDD5')
+      .setFontColor('#C2410C')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 6, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberGreaterThan(0)
+      .setBackground('#FEE2E2')
+      .setFontColor('#991B1B')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 12, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberEqualTo(0)
+      .setBackground('#DCFCE7')
+      .setFontColor('#166534')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 12, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberGreaterThanOrEqualTo(0)
+      .setBackground('#DCFCE7')
+      .setFontColor('#166534')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 14, maxRows, 1)])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberLessThan(0)
+      .setBackground('#FEE2E2')
+      .setFontColor('#991B1B')
+      .setBold(true)
+      .setRanges([sheet.getRange(2, 14, maxRows, 1)])
+      .build()
+  ];
+  try { sheet.setConditionalFormatRules(rules); } catch (ignoredCf) {}
+}
+
+function styleTransporteursSheet_(ss) {
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
+  var colors = ['#0F766E', '#1E3A8A', '#475569', '#475569'];
+  applyFamilyHeader_(sheet, TRANSPORTEURS_HEADERS, colors, '#0D9488');
+  var widths = [235, 160, 152, 152];
+  for (var w = 0; w < widths.length; w++) setColWidthSafe_(sheet, w, widths[w]);
+  applyZebraAndAlignment_(sheet, TRANSPORTEURS_HEADERS.length, [1, 2, 3]);
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+  try { sheet.getRange(2, 2, maxRows, 1).setNumberFormat('@'); } catch (ignoredFmt) {}
+}
+
 function ensureCarrierSaved_(ss, rawName, rawPhone) {
   var name = String(rawName || '').trim().replace(/\s+/g, ' ');
   if (!name) return null;
   var phone = String(rawPhone || '').trim();
   var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
-  styleSimpleHeaderSheet_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS, '#0F766E');
   var values = sheet.getDataRange().getValues();
   var targetNorm = normalizeForMatch_(name);
   var nowIso = formatIsoNow_();
@@ -4480,16 +4888,66 @@ function ensureCarrierSaved_(ss, rawName, rawPhone) {
       var updatedPhone = phone || String(values[i][1] || '').trim();
       sheet.getRange(i + 1, 2).setValue(updatedPhone);
       sheet.getRange(i + 1, 4).setValue(nowIso);
+      styleTransporteursSheet_(ss);
       return { name: String(values[i][0] || name).trim(), phone: updatedPhone, updatedAt: nowIso };
     }
   }
 
   sheet.appendRow([name, phone, nowIso, nowIso]);
+  styleTransporteursSheet_(ss);
   return { name: name, phone: phone, updatedAt: nowIso };
+}
+
+function syncCarriersFromBons_(ss) {
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
+  var values = sheet.getDataRange().getValues();
+  var byKey = {};
+  for (var i = 1; i < values.length; i++) {
+    var existingName = String(values[i][0] || '').trim();
+    if (!existingName) continue;
+    byKey[normalizeForMatch_(existingName)] = true;
+  }
+
+  var nowIso = formatIsoNow_();
+  var toAppend = [];
+
+  // Toujours inclure le transporteur par défaut des départs France
+  var defaultFrCarrier = 'Ali Oubaha Transport';
+  var defaultFrKey = normalizeForMatch_(defaultFrCarrier);
+  if (!byKey[defaultFrKey]) {
+    byKey[defaultFrKey] = true;
+    toAppend.push([defaultFrCarrier, '', nowIso, nowIso]);
+  }
+
+  var bonsSheet = ss.getSheetByName(SHEET_BONS);
+  if (bonsSheet && bonsSheet.getLastRow() >= 2) {
+    var layout = getBonsLayout_(bonsSheet);
+    var bValues = bonsSheet.getDataRange().getValues();
+    for (var r = 1; r < bValues.length; r++) {
+      if (isVoucherRowDeleted_(bValues[r], layout)) continue;
+      var carrierName = layout.externalCarrierName >= 0
+        ? String(bValues[r][layout.externalCarrierName] || '').trim().replace(/\s+/g, ' ')
+        : '';
+      if (!carrierName) continue;
+      var cKey = normalizeForMatch_(carrierName);
+      if (byKey[cKey]) continue;
+      byKey[cKey] = true;
+      toAppend.push([carrierName, '', nowIso, nowIso]);
+    }
+  }
+
+  if (toAppend.length > 0) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, toAppend.length, TRANSPORTEURS_HEADERS.length).setValues(toAppend);
+  }
+  return toAppend.length;
 }
 
 function handleListCarriers_() {
   var ss = getSpreadsheet_();
+  var added = syncCarriersFromBons_(ss);
+  if (added > 0) {
+    styleTransporteursSheet_(ss);
+  }
   var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSPORTEURS, TRANSPORTEURS_HEADERS);
   var values = sheet.getDataRange().getValues();
   var byKey = {};
@@ -4507,25 +4965,6 @@ function handleListCarriers_() {
       updatedAt: String(values[i][3] || values[i][2] || '')
     });
   }
-
-  // Compléter automatiquement à partir de BONS si des transporteurs externes existent déjà
-  try {
-    var bonsSheet = ss.getSheetByName(SHEET_BONS);
-    if (bonsSheet && bonsSheet.getLastRow() >= 2) {
-      var layout = getBonsLayout_(bonsSheet);
-      var bValues = bonsSheet.getDataRange().getValues();
-      for (var r = 1; r < bValues.length; r++) {
-        if (isRowMarkedDeleted_(bValues[r], layout)) continue;
-        var carrierName = layout.externalCarrierName >= 0 ? String(bValues[r][layout.externalCarrierName] || '').trim() : '';
-        if (!carrierName) continue;
-        var cKey = normalizeForMatch_(carrierName);
-        if (byKey[cKey]) continue;
-        byKey[cKey] = true;
-        list.push({ name: carrierName, phone: '', updatedAt: formatIsoNow_() });
-        try { sheet.appendRow([carrierName, '', formatIsoNow_(), formatIsoNow_()]); } catch (ignoredAppend) {}
-      }
-    }
-  } catch (ignoredBons) {}
 
   return jsonResponse_({ success: true, carriers: list });
 }
@@ -4639,7 +5078,6 @@ function handleUpsertDeliveryGroup_(user, body) {
   }
   var ss = getSpreadsheet_();
   var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
-  styleSimpleHeaderSheet_(ss, SHEET_GROUPES, GROUPES_HEADERS, '#1D4ED8');
   var nowMs = Date.now();
   var obj = {
     id: id,
@@ -4655,6 +5093,7 @@ function handleUpsertDeliveryGroup_(user, body) {
     deleted: false
   };
   upsertGroupRow_(sheet, obj);
+  styleGroupesSheet_(ss);
   return jsonResponse_({ success: true, group: obj, message: 'Groupe synchronisé.' });
 }
 
@@ -4703,7 +5142,6 @@ function handleSendDeliveryGroup_(user, body) {
   }
 
   var groupesSheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
-  styleSimpleHeaderSheet_(ss, SHEET_GROUPES, GROUPES_HEADERS, '#1D4ED8');
   var nowMs = Date.now();
   var targetName = targetUser.name || targetUser.username || targetUser.userId;
 
@@ -4741,6 +5179,7 @@ function handleSendDeliveryGroup_(user, body) {
     };
     upsertGroupRow_(groupesSheet, senderGroup);
   }
+  styleGroupesSheet_(ss);
 
   appendHistory_(ss, {
     action: 'ENVOI_GROUPE',
@@ -4785,13 +5224,19 @@ function handleDeleteDeliveryGroup_(user, body) {
 }
 
 function rowToDepartureObj_(r) {
+  var origin = String(r[2] || 'MAROC').trim().toUpperCase();
+  var status = String(r[5] || 'OUVERT').trim().toUpperCase();
+  var isOpen = (status === 'OUVERT');
+  var startDate = formatSheetDateIso_(r[3]);
+  var endDate = isOpen ? '' : formatSheetDateIso_(r[4]);
+  var name = buildDepartureName_(origin, startDate, endDate, isOpen);
   return {
     id: String(r[0] || '').trim(),
-    name: String(r[1] || '').trim(),
-    originCountry: String(r[2] || 'MAROC').trim().toUpperCase(),
-    startDate: String(r[3] || '').trim(),
-    endDate: String(r[4] || '').trim(),
-    status: String(r[5] || 'OUVERT').trim().toUpperCase(),
+    name: name,
+    originCountry: origin,
+    startDate: startDate,
+    endDate: endDate,
+    status: isOpen ? 'OUVERT' : 'EN_TRANSIT',
     trackingNumbersJson: String(r[14] || '[]'),
     voucherIdsJson: String(r[15] || '[]'),
     createdBy: String(r[16] || '').trim(),
@@ -4803,6 +5248,7 @@ function rowToDepartureObj_(r) {
 
 function handleListDepartures_(user) {
   var ss = getSpreadsheet_();
+  ensureConfiguredScheduleAndFranceTransport_(ss, false);
   var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
   var values = sheet.getDataRange().getValues();
   var departures = [];
@@ -4829,8 +5275,8 @@ function computeDepartureStatsFromBons_(ss, trackingNumbersJson) {
     var values = bonsSheet.getDataRange().getValues();
     for (var i = 1; i < values.length; i++) {
       var r = values[i];
-      if (isRowMarkedDeleted_(r, layout)) continue;
-      var trk = layout.trackingNumber >= 0 ? String(r[layout.trackingNumber] || '').trim().toUpperCase() : '';
+      if (isVoucherRowDeleted_(r, layout)) continue;
+      var trk = layout.tracking >= 0 ? String(r[layout.tracking] || '').trim().toUpperCase() : '';
       if (!trk || !trackSet[trk]) continue;
       count++;
       colis += Number(layout.totalColis >= 0 ? r[layout.totalColis] : 0) || 0;
@@ -4866,7 +5312,13 @@ function handleUpsertDeparture_(user, body) {
   }
   var ss = getSpreadsheet_();
   var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
-  styleSimpleHeaderSheet_(ss, SHEET_DEPARTS, DEPARTS_HEADERS, '#EA580C');
+
+  var origin = String(raw.originCountry || 'MAROC').trim().toUpperCase();
+  var status = String(raw.status || 'OUVERT').trim().toUpperCase();
+  var isOpen = (status === 'OUVERT');
+  var startIso = formatSheetDateIso_(raw.startDate);
+  var endIso = isOpen ? '' : formatSheetDateIso_(raw.endDate);
+  var computedName = buildDepartureName_(origin, startIso, endIso, isOpen);
 
   var trackingJson = String(raw.trackingNumbersJson || '[]');
   var voucherIdsJson = String(raw.voucherIdsJson || '[]');
@@ -4874,11 +5326,11 @@ function handleUpsertDeparture_(user, body) {
   var nowMs = Date.now();
   var rowVals = [
     id,
-    String(raw.name || 'Départ').trim(),
-    String(raw.originCountry || 'MAROC').trim().toUpperCase(),
-    String(raw.startDate || '').trim(),
-    String(raw.endDate || '').trim(),
-    String(raw.status || 'OUVERT').trim().toUpperCase(),
+    computedName,
+    origin,
+    startIso,
+    endIso,
+    isOpen ? 'OUVERT' : 'EN_TRANSIT',
     stats.count,
     stats.colis,
     stats.weight,
@@ -4908,6 +5360,7 @@ function handleUpsertDeparture_(user, body) {
   } else {
     sheet.appendRow(rowVals);
   }
+  styleDepartsSheet_(ss);
 
   return jsonResponse_({
     success: true,
@@ -4915,6 +5368,181 @@ function handleUpsertDeparture_(user, body) {
     stats: stats,
     message: 'Départ synchronisé sur Google Sheets.'
   });
+}
+
+/**
+ * À exécuter UNE SEULE FOIS dans Apps Script (ou appelé automatiquement la première fois) :
+ * - Crée les 5 départs configurés (4 France + 1 Maroc)
+ * - Affecte les bons existants selon leur pays d'origine et leur date
+ * - Passe les bons des départs France en Transport Externe "Ali Oubaha Transport" (1 kg = 1 €)
+ * - Remplit automatiquement l'onglet TRANSPORTEURS avec tous les transporteurs externes de BONS
+ */
+function setupInitialDeparturesAndCarriers() {
+  var ss = getSpreadsheet_();
+  var result = ensureConfiguredScheduleAndFranceTransport_(ss, true);
+  styleGroupesSheet_(ss);
+  styleDepartsSheet_(ss);
+  styleTransporteursSheet_(ss);
+  safeRefreshDerivedSheets_(ss);
+  Logger.log(JSON.stringify(result));
+  return result;
+}
+
+function ensureConfiguredScheduleAndFranceTransport_(ss, forceRun) {
+  var props = PropertiesService.getScriptProperties();
+  if (!forceRun && props.getProperty('SCHEDULE_2026_V1_APPLIED') === '1') {
+    return { skipped: true };
+  }
+
+  var bonsSheet = ensureSheetWithHeaders_(ss, SHEET_BONS, BONS_HEADERS);
+  var layout = getBonsLayout_(bonsSheet);
+  var bValues = bonsSheet.getDataRange().getValues();
+
+  var schedule = [
+    { id: 'DEP-FR-20261119', origin: 'FRANCE', start: '2026-11-19', end: '2026-11-26', status: 'EN_TRANSIT' },
+    { id: 'DEP-FR-20261216', origin: 'FRANCE', start: '2026-12-16', end: '2026-12-18', status: 'EN_TRANSIT' },
+    { id: 'DEP-FR-20261221', origin: 'FRANCE', start: '2026-12-21', end: '2026-12-22', status: 'EN_TRANSIT' },
+    { id: 'DEP-FR-20261225', origin: 'FRANCE', start: '2026-12-25', end: '', status: 'OUVERT' },
+    { id: 'DEP-MA-20261221', origin: 'MAROC', start: '2026-12-21', end: '2026-12-24', status: 'EN_TRANSIT' }
+  ];
+
+  var buckets = {};
+  for (var s = 0; s < schedule.length; s++) {
+    buckets[schedule[s].id] = [];
+  }
+
+  var franceUpdated = 0;
+  var nowIso = formatIsoNow_();
+
+  for (var i = 1; i < bValues.length; i++) {
+    var row = bValues[i];
+    if (isVoucherRowDeleted_(row, layout)) continue;
+    var trk = layout.tracking >= 0 ? String(row[layout.tracking] || '').trim() : '';
+    if (!trk) continue;
+
+    var depCity = layout.departureCity >= 0 ? String(row[layout.departureCity] || '') : '';
+    var destCity = layout.destinationCity >= 0 ? String(row[layout.destinationCity] || '') : '';
+    var sPhone = layout.senderPhone >= 0 ? String(row[layout.senderPhone] || '') : '';
+    var sAddr = layout.senderAddress >= 0 ? String(row[layout.senderAddress] || '') : '';
+    var origin = resolveOriginCountry_(depCity, sPhone, sAddr, destCity);
+    var vDate = layout.date >= 0 ? formatSheetDateIso_(row[layout.date]) : '';
+    if (!vDate) continue;
+
+    var matchedDep = null;
+    for (var k = 0; k < schedule.length; k++) {
+      var spec = schedule[k];
+      if (spec.origin !== origin) continue;
+      if (spec.status === 'OUVERT' || !spec.end) {
+        if (vDate >= spec.start) { matchedDep = spec; break; }
+      } else if (vDate >= spec.start && vDate <= spec.end) {
+        matchedDep = spec;
+        break;
+      }
+    }
+
+    if (matchedDep) {
+      buckets[matchedDep.id].push(trk);
+
+      // Tous les départs de France : Transport externe Ali Oubaha Transport, 1 kg = 1 €
+      if (origin === 'FRANCE') {
+        var existingCarrier = layout.externalCarrierName >= 0 ? String(row[layout.externalCarrierName] || '').trim() : '';
+        var existingExtCost = layout.externalCost >= 0 ? parseMoneySafe_(row[layout.externalCost]) : 0;
+        var weightKg = layout.totalWeightKg >= 0 ? parseMoneySafe_(row[layout.totalWeightKg]) : 0;
+        var changedRow = false;
+
+        if (!existingCarrier || normalizeForMatch_(existingCarrier) === normalizeForMatch_('Ali Oubaha Transport')) {
+          if (layout.isExternalTransport >= 0 && !toBool_(row[layout.isExternalTransport])) {
+            bonsSheet.getRange(i + 1, layout.isExternalTransport + 1).setValue('OUI');
+            changedRow = true;
+          }
+          if (layout.externalCarrierName >= 0 && !existingCarrier) {
+            bonsSheet.getRange(i + 1, layout.externalCarrierName + 1).setValue('Ali Oubaha Transport');
+            changedRow = true;
+          }
+          if (layout.externalCost >= 0 && existingExtCost <= 0 && weightKg > 0) {
+            var computedCost = Math.round(weightKg * 100) / 100;
+            bonsSheet.getRange(i + 1, layout.externalCost + 1).setValue(computedCost);
+            changedRow = true;
+          }
+          if (changedRow) {
+            if (layout.updatedAt >= 0) bonsSheet.getRange(i + 1, layout.updatedAt + 1).setValue(nowIso);
+            if (layout.version >= 0) {
+              var oldV = Number(row[layout.version]) || 1;
+              bonsSheet.getRange(i + 1, layout.version + 1).setValue(oldV + 1);
+            }
+            franceUpdated++;
+          }
+        }
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  // Upsert des 5 départs dans DEPARTS
+  var depSheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  var depValues = depSheet.getDataRange().getValues();
+  var existingDepRowById = {};
+  for (var di = 1; di < depValues.length; di++) {
+    var dId = String(depValues[di][0] || '').trim();
+    if (dId) existingDepRowById[dId] = di + 1;
+  }
+
+  var nowMs = Date.now();
+  var createdDeps = 0;
+  for (var j = 0; j < schedule.length; j++) {
+    var sp = schedule[j];
+    var isOpen = (sp.status === 'OUVERT');
+    var trkList = buckets[sp.id] || [];
+    var trkJson = JSON.stringify(trkList);
+    var stats = computeDepartureStatsFromBons_(ss, trkJson);
+    var depRowVals = [
+      sp.id,
+      buildDepartureName_(sp.origin, sp.start, sp.end, isOpen),
+      sp.origin,
+      sp.start,
+      isOpen ? '' : sp.end,
+      sp.status,
+      stats.count,
+      stats.colis,
+      stats.weight,
+      stats.ca,
+      stats.collected,
+      stats.remaining,
+      stats.extCost,
+      stats.margin,
+      trkJson,
+      '[]',
+      'Configuration',
+      nowMs - (schedule.length - j) * 1000,
+      nowMs,
+      isOpen ? 0 : nowMs
+    ];
+    if (existingDepRowById[sp.id]) {
+      if (forceRun) {
+        depSheet.getRange(existingDepRowById[sp.id], 1, 1, DEPARTS_HEADERS.length).setValues([depRowVals]);
+      }
+    } else {
+      depSheet.appendRow(depRowVals);
+      createdDeps++;
+    }
+  }
+
+  var carriersAdded = syncCarriersFromBons_(ss);
+  props.setProperty('SCHEDULE_2026_V1_APPLIED', '1');
+
+  return {
+    createdDeps: createdDeps,
+    franceVouchersUpdated: franceUpdated,
+    carriersAdded: carriersAdded,
+    buckets: {
+      frNov19: buckets['DEP-FR-20261119'].length,
+      frDec16: buckets['DEP-FR-20261216'].length,
+      frDec21: buckets['DEP-FR-20261221'].length,
+      frDec25: buckets['DEP-FR-20261225'].length,
+      maDec21: buckets['DEP-MA-20261221'].length
+    }
+  };
 }
 
 function handleDeleteDeparture_(user, body) {

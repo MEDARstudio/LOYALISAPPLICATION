@@ -64,7 +64,11 @@ data class DepartureGroup(
     }
 
     fun computeDisplayName(assignedVouchers: List<Voucher> = emptyList()): String {
-        val effectiveStart = earliestStartDate(assignedVouchers)
+        val effectiveStart = if (startDate.matches(ISO_DATE_REGEX)) {
+            startDate
+        } else {
+            earliestStartDate(assignedVouchers)
+        }
         return buildDepartureName(originCountry, effectiveStart, endDate, isOpen)
     }
 
@@ -82,10 +86,85 @@ data class DepartureGroup(
         const val STATUS_OPEN = "OUVERT"
         const val STATUS_IN_TRANSIT = "EN_TRANSIT"
 
+        const val DEFAULT_FRANCE_CARRIER = "Ali Oubaha Transport"
+        const val DEFAULT_FRANCE_RATE_PER_KG = 1.0
+
         private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val ISO_PREFIX_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})")
+        private val DMY_REGEX = Regex("^(\\d{1,2})[/\\-](\\d{1,2})[/\\-](\\d{4})")
 
         fun normalizeOrigin(raw: String?): String {
             return if (raw.orEmpty().trim().uppercase().startsWith("F")) ORIGIN_FRANCE else ORIGIN_MAROC
+        }
+
+        fun normalizeIsoDate(raw: String?): String {
+            val clean = raw.orEmpty().trim()
+            if (clean.isBlank()) return ""
+            ISO_PREFIX_REGEX.find(clean)?.let { return it.groupValues[1] }
+            DMY_REGEX.find(clean)?.let { m ->
+                val day = m.groupValues[1].toIntOrNull()
+                val month = m.groupValues[2].toIntOrNull()
+                val year = m.groupValues[3].toIntOrNull()
+                if (day != null && month != null && year != null && month in 1..12 && day in 1..31) {
+                    return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+                }
+            }
+            val parsedFormats = listOf(
+                "EEE MMM dd HH:mm:ss zzz yyyy",
+                "EEE MMM dd yyyy HH:mm:ss",
+                "yyyy/MM/dd"
+            )
+            for (pattern in parsedFormats) {
+                try {
+                    val parsed = SimpleDateFormat(pattern, Locale.US).parse(clean)
+                    if (parsed != null) {
+                        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(parsed)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return ""
+        }
+
+        fun configuredScheduleSeeds(createdBy: String = "Système"): List<DepartureGroup> {
+            val now = System.currentTimeMillis()
+            val specs = listOf(
+                Triple("DEP-FR-20261119", ORIGIN_FRANCE, Triple("2026-11-19", "2026-11-26", STATUS_IN_TRANSIT)),
+                Triple("DEP-FR-20261216", ORIGIN_FRANCE, Triple("2026-12-16", "2026-12-18", STATUS_IN_TRANSIT)),
+                Triple("DEP-FR-20261221", ORIGIN_FRANCE, Triple("2026-12-21", "2026-12-22", STATUS_IN_TRANSIT)),
+                Triple("DEP-FR-20261225", ORIGIN_FRANCE, Triple("2026-12-25", "", STATUS_OPEN)),
+                Triple("DEP-MA-20261221", ORIGIN_MAROC, Triple("2026-12-21", "2026-12-24", STATUS_IN_TRANSIT))
+            )
+            return specs.mapIndexed { idx, (id, origin, range) ->
+                val (start, end, status) = range
+                val isOpen = status == STATUS_OPEN
+                DepartureGroup(
+                    id = id,
+                    name = buildDepartureName(origin, start, end, isOpen),
+                    originCountry = origin,
+                    startDate = start,
+                    endDate = end,
+                    status = status,
+                    voucherIdsJson = "[]",
+                    trackingNumbersJson = "[]",
+                    createdBy = createdBy,
+                    createdAt = now - (specs.size - idx) * 1000L,
+                    updatedAt = now,
+                    closedAt = if (isOpen) 0L else now
+                )
+            }
+        }
+
+        fun matchesDateWindow(departure: DepartureGroup, voucherDate: String): Boolean {
+            val d = normalizeIsoDate(voucherDate)
+            val start = normalizeIsoDate(departure.startDate)
+            val end = normalizeIsoDate(departure.endDate)
+            if (d.isBlank() || start.isBlank()) return false
+            return if (departure.isOpen || end.isBlank()) {
+                d >= start
+            } else {
+                d >= start && d <= end
+            }
         }
 
         fun todayIso(nowMs: Long = System.currentTimeMillis()): String {
@@ -93,7 +172,7 @@ data class DepartureGroup(
         }
 
         fun formatDisplayDate(isoDate: String): String {
-            val clean = isoDate.trim()
+            val clean = normalizeIsoDate(isoDate).ifBlank { isoDate.trim() }
             return try {
                 val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(clean) ?: return clean
                 SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE).format(parsed)
@@ -109,9 +188,11 @@ data class DepartureGroup(
             isOpen: Boolean
         ): String {
             val countryLabel = if (normalizeOrigin(originCountry) == ORIGIN_FRANCE) "France" else "Maroc"
-            val startDisplay = formatDisplayDate(startIso.ifBlank { todayIso() })
-            return if (!isOpen && endIso.isNotBlank()) {
-                val endDisplay = formatDisplayDate(endIso)
+            val normStart = normalizeIsoDate(startIso).ifBlank { todayIso() }
+            val normEnd = normalizeIsoDate(endIso)
+            val startDisplay = formatDisplayDate(normStart)
+            return if (!isOpen && normEnd.isNotBlank()) {
+                val endDisplay = formatDisplayDate(normEnd)
                 "Départ $countryLabel du $startDisplay au $endDisplay"
             } else {
                 "Départ $countryLabel du $startDisplay"

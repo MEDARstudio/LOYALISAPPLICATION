@@ -584,7 +584,9 @@ class GoogleSheetsApiClient(
             id = deterministicId,
             trackingNumber = tracking,
             sequenceNumber = seqNum,
-            date = obj.optString("date", existingLocal?.date ?: ""),
+            date = com.example.data.model.DepartureGroup.normalizeIsoDate(
+                obj.optString("date", "")
+            ).ifBlank { obj.optString("date", existingLocal?.date ?: "") },
             createdAt = createdEpoch,
             updatedAt = System.currentTimeMillis(),
             senderName = obj.optString("senderName", existingLocal?.senderName ?: ""),
@@ -926,15 +928,28 @@ class GoogleSheetsApiClient(
     }
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
+        val origin = com.example.data.model.DepartureGroup.normalizeOrigin(
+            obj.optString("originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
+        )
+        val status = obj.optString("status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase()
+        val isOpen = status == com.example.data.model.DepartureGroup.STATUS_OPEN
+        val startDate = com.example.data.model.DepartureGroup.normalizeIsoDate(
+            obj.optString("startDate", "")
+        ).ifBlank { com.example.data.model.DepartureGroup.todayIso() }
+        val endDate = if (isOpen) "" else com.example.data.model.DepartureGroup.normalizeIsoDate(
+            obj.optString("endDate", "")
+        )
+        val rawName = obj.optString("name", "").trim()
+        val finalName = rawName.ifBlank {
+            com.example.data.model.DepartureGroup.buildDepartureName(origin, startDate, endDate, isOpen)
+        }
         return com.example.data.model.DepartureGroup(
             id = obj.optString("id", UUID.randomUUID().toString()).trim(),
-            name = obj.optString("name", "Départ").trim(),
-            originCountry = com.example.data.model.DepartureGroup.normalizeOrigin(
-                obj.optString("originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
-            ),
-            startDate = obj.optString("startDate", com.example.data.model.DepartureGroup.todayIso()).trim(),
-            endDate = obj.optString("endDate", "").trim(),
-            status = obj.optString("status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase(),
+            name = finalName,
+            originCountry = origin,
+            startDate = startDate,
+            endDate = endDate,
+            status = if (isOpen) com.example.data.model.DepartureGroup.STATUS_OPEN else com.example.data.model.DepartureGroup.STATUS_IN_TRANSIT,
             voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
             trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
             createdBy = obj.optString("createdBy", "").trim(),
