@@ -90,4 +90,51 @@ class DepartureAndCarrierTest {
             DepartureGroup.buildDepartureName("FRANCE", "25/12/2026", "", isOpen = true)
         )
     }
+
+    @Test
+    fun sortForApp_pinsOpenFirstThenMostRecentDateDescending() {
+        val oldClosed = DepartureGroup(id = "d1", originCountry = "FRANCE", startDate = "2026-11-19", endDate = "2026-11-26", status = "EN_TRANSIT")
+        val newClosed = DepartureGroup(id = "d2", originCountry = "FRANCE", startDate = "2026-12-21", endDate = "2026-12-22", status = "EN_TRANSIT")
+        val oldOpen = DepartureGroup(id = "d3", originCountry = "MAROC", startDate = "2026-12-01", endDate = "", status = "OUVERT")
+        val newOpen = DepartureGroup(id = "d4", originCountry = "FRANCE", startDate = "2026-12-25", endDate = "", status = "OUVERT")
+
+        val sorted = DepartureGroup.sortForApp(listOf(oldClosed, newClosed, oldOpen, newOpen))
+        assertEquals(listOf("d4", "d3", "d2", "d1"), sorted.map { it.id })
+    }
+
+    @Test
+    fun resolveEffectiveStatus_returnsLivreWhenClosedAndAllVouchersDelivered() {
+        val closedDep = DepartureGroup(id = "c1", status = DepartureGroup.STATUS_IN_TRANSIT)
+        val openDep = DepartureGroup(id = "o1", status = DepartureGroup.STATUS_OPEN)
+        val vDelivered1 = com.example.data.model.Voucher(
+            id = "v1", trackingNumber = "LT-1", date = "2026-12-20",
+            senderName = "A", senderPhone = "0600000001",
+            recipientName = "B", recipientDestination = "Casa", recipientPhone = "0600000002",
+            status = "LIVRE"
+        )
+        val vDelivered2 = vDelivered1.copy(id = "v2", trackingNumber = "LT-2", status = "LIVRE")
+        val vTransit = vDelivered1.copy(id = "v3", trackingNumber = "LT-3", status = "EN_TRANSIT")
+
+        assertEquals(DepartureGroup.STATUS_DELIVERED, closedDep.resolveEffectiveStatus(listOf(vDelivered1, vDelivered2)))
+        assertEquals(DepartureGroup.STATUS_IN_TRANSIT, closedDep.resolveEffectiveStatus(listOf(vDelivered1, vTransit)))
+        assertEquals(DepartureGroup.STATUS_IN_TRANSIT, closedDep.resolveEffectiveStatus(emptyList()))
+        assertEquals(DepartureGroup.STATUS_OPEN, openDep.resolveEffectiveStatus(listOf(vDelivered1)))
+    }
+
+    @Test
+    fun userSession_isMarocOnlyAgency_scopesSofianeAndCasablancaUsers() {
+        val sofiane = com.example.data.remote.UserSession(
+            token = "t", expiresAt = 0L, userId = "USR-S", username = "sofiane",
+            name = "Sofiane", role = "SUPER_USER", agencyCity = "Casablanca",
+            canDelete = false, canValidate = true
+        )
+        val adminCasa = sofiane.copy(userId = "USR-A", username = "amine", name = "Amine", role = "ADMIN")
+        val userCasa = sofiane.copy(userId = "USR-U", username = "karim", name = "Karim", role = "USER")
+        val superFrance = sofiane.copy(userId = "USR-F", username = "brahim", name = "Brahim", role = "SUPER_USER", agencyCity = "Paris")
+
+        assertTrue(sofiane.isMarocOnlyAgency)
+        assertTrue(userCasa.isMarocOnlyAgency)
+        assertFalse(adminCasa.isMarocOnlyAgency)
+        assertFalse(superFrance.isMarocOnlyAgency)
+    }
 }

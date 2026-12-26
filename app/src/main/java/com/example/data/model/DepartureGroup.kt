@@ -30,6 +30,17 @@ data class DepartureGroup(
     val isOpen: Boolean
         get() = status.equals(STATUS_OPEN, ignoreCase = true)
 
+    val isDelivered: Boolean
+        get() = status.equals(STATUS_DELIVERED, ignoreCase = true)
+
+    fun resolveEffectiveStatus(assignedVouchers: List<Voucher>): String {
+        if (isOpen) return STATUS_OPEN
+        if (assignedVouchers.isNotEmpty() && assignedVouchers.all { it.status.equals("LIVRE", ignoreCase = true) }) {
+            return STATUS_DELIVERED
+        }
+        return STATUS_IN_TRANSIT
+    }
+
     val isMaroc: Boolean
         get() = originCountry.equals(ORIGIN_MAROC, ignoreCase = true)
 
@@ -85,6 +96,7 @@ data class DepartureGroup(
         const val ORIGIN_FRANCE = "FRANCE"
         const val STATUS_OPEN = "OUVERT"
         const val STATUS_IN_TRANSIT = "EN_TRANSIT"
+        const val STATUS_DELIVERED = "LIVRE"
 
         const val DEFAULT_FRANCE_CARRIER = "Ali Oubaha Transport"
         const val DEFAULT_FRANCE_RATE_PER_KG = 1.0
@@ -165,6 +177,20 @@ data class DepartureGroup(
             } else {
                 d >= start && d <= end
             }
+        }
+
+        /**
+         * Tri dans l'application :
+         * - Les départs OUVERTS sont toujours épinglés en haut.
+         * - Ensuite par date décroissante (la plus récente en haut).
+         */
+        fun sortForApp(groups: List<DepartureGroup>): List<DepartureGroup> {
+            return groups.sortedWith(
+                compareBy<DepartureGroup> { if (it.isOpen) 0 else 1 }
+                    .thenByDescending { normalizeIsoDate(it.startDate).ifBlank { "0000-00-00" } }
+                    .thenByDescending { normalizeIsoDate(it.endDate) }
+                    .thenByDescending { it.createdAt }
+            )
         }
 
         fun todayIso(nowMs: Long = System.currentTimeMillis()): String {

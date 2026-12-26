@@ -187,6 +187,7 @@ fun DeparturesScreen(
     val allVouchers by viewModel.rawVouchers.collectAsState()
     val currentSession by viewModel.currentSession.collectAsState()
     val isRegularUser = currentSession?.isRegularUser == true
+    val isMarocOnly = currentSession?.isMarocOnlyAgency == true
     val canDeleteDeparture = currentSession?.isAdmin == true || currentSession?.isSuperUser == true
 
     var originFilter by remember { mutableStateOf("TOUS") } // TOUS | MAROC | FRANCE
@@ -197,12 +198,15 @@ fun DeparturesScreen(
     var deleteConfirmDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
 
-    val filteredDepartures = remember(departures, originFilter) {
-        when (originFilter) {
-            DepartureGroup.ORIGIN_MAROC -> departures.filter { it.isMaroc }
-            DepartureGroup.ORIGIN_FRANCE -> departures.filter { it.isFrance }
-            else -> departures
+    val filteredDepartures = remember(departures, originFilter, isMarocOnly) {
+        val scoped = if (isMarocOnly) departures.filter { it.isMaroc } else departures
+        val filtered = when {
+            isMarocOnly -> scoped
+            originFilter == DepartureGroup.ORIGIN_MAROC -> scoped.filter { it.isMaroc }
+            originFilter == DepartureGroup.ORIGIN_FRANCE -> scoped.filter { it.isFrance }
+            else -> scoped
         }
+        DepartureGroup.sortForApp(filtered)
     }
 
     Scaffold(
@@ -247,37 +251,62 @@ fun DeparturesScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Filtre pays d'origine
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ObsidianCard)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "TOUS" to "Tous (${departures.size})",
-                    DepartureGroup.ORIGIN_MAROC to "Maroc (${departures.count { it.isMaroc }})",
-                    DepartureGroup.ORIGIN_FRANCE to "France (${departures.count { it.isFrance }})"
-                ).forEach { (key, label) ->
-                    val selected = originFilter == key
-                    val chipColor = when (key) {
-                        DepartureGroup.ORIGIN_FRANCE -> FranceBlue
-                        DepartureGroup.ORIGIN_MAROC -> EmeraldSuccess
-                        else -> SafetyOrange
+            // Filtre pays d'origine (masqué pour agence Maroc uniquement comme Sofiane / Casablanca)
+            if (isMarocOnly) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianCard)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = EmeraldSuccess.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = "AGENCE MAROC • ${filteredDepartures.size} départ(s)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldSuccess,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { originFilter = key },
-                        label = { Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = ObsidianDarkest,
-                            labelColor = TextSecondary,
-                            selectedContainerColor = chipColor,
-                            selectedLabelColor = Color.White
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("departure_filter_$key")
-                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianCard)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "TOUS" to "Tous (${departures.size})",
+                        DepartureGroup.ORIGIN_MAROC to "Maroc (${departures.count { it.isMaroc }})",
+                        DepartureGroup.ORIGIN_FRANCE to "France (${departures.count { it.isFrance }})"
+                    ).forEach { (key, label) ->
+                        val selected = originFilter == key
+                        val chipColor = when (key) {
+                            DepartureGroup.ORIGIN_FRANCE -> FranceBlue
+                            DepartureGroup.ORIGIN_MAROC -> EmeraldSuccess
+                            else -> SafetyOrange
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { originFilter = key },
+                            label = { Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianDarkest,
+                                labelColor = TextSecondary,
+                                selectedContainerColor = chipColor,
+                                selectedLabelColor = Color.White
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("departure_filter_$key")
+                        )
+                    }
                 }
             }
 
@@ -348,7 +377,7 @@ fun DeparturesScreen(
                             assignedVouchers = assignedVouchers,
                             physicalStats = physicalStats,
                             financialStats = financialStats,
-                            isPersonalFinancialOnly = isRegularUser,
+                            hideStats = isRegularUser,
                             canDelete = canDeleteDeparture,
                             isExpanded = isExpanded,
                             onToggleExpand = {
@@ -369,6 +398,7 @@ fun DeparturesScreen(
 
     if (showCreateDialog) {
         CreateDepartureDialog(
+            lockToMaroc = isMarocOnly,
             onConfirm = { origin, startDate ->
                 viewModel.createDepartureGroup(originCountry = origin, startDate = startDate)
                 showCreateDialog = false
@@ -567,7 +597,7 @@ private fun DepartureCard(
     assignedVouchers: List<Voucher>,
     physicalStats: DepartureStats,
     financialStats: DepartureStats,
-    isPersonalFinancialOnly: Boolean,
+    hideStats: Boolean,
     canDelete: Boolean,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
@@ -579,8 +609,31 @@ private fun DepartureCard(
     onRemoveVoucher: (Voucher) -> Unit
 ) {
     val originAccent = if (departure.isFrance) FranceBlue else EmeraldSuccess
-    val statusColor = if (departure.isOpen) AmberWarning else FranceBlue
+    val effectiveStatus = remember(departure, assignedVouchers) {
+        departure.resolveEffectiveStatus(assignedVouchers)
+    }
+    val isEffectivelyDelivered = effectiveStatus == DepartureGroup.STATUS_DELIVERED
+    val statusColor = when {
+        departure.isOpen -> AmberWarning
+        isEffectivelyDelivered -> EmeraldSuccess
+        else -> FranceBlue
+    }
+    val statusLabel = when {
+        departure.isOpen -> "OUVERT (auto)"
+        isEffectivelyDelivered -> "LIVRÉ"
+        else -> "CHARGÉ / EN TRANSIT"
+    }
     val displayTitle = departure.computeDisplayName(assignedVouchers)
+    var voucherSearch by remember(departure.id) { mutableStateOf("") }
+    val displayedVouchers = remember(assignedVouchers, voucherSearch) {
+        if (voucherSearch.isBlank()) assignedVouchers
+        else assignedVouchers.filter {
+            it.trackingNumber.contains(voucherSearch, ignoreCase = true) ||
+                it.senderName.contains(voucherSearch, ignoreCase = true) ||
+                it.recipientName.contains(voucherSearch, ignoreCase = true) ||
+                it.destinationCity.contains(voucherSearch, ignoreCase = true)
+        }
+    }
 
     Card(
         modifier = Modifier
@@ -588,7 +641,7 @@ private fun DepartureCard(
             .testTag("departure_card_${departure.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = ObsidianCard),
-        border = BorderStroke(1.dp, if (departure.isOpen) originAccent.copy(alpha = 0.55f) else ObsidianSurface)
+        border = BorderStroke(1.dp, if (departure.isOpen) AmberWarning.copy(alpha = 0.65f) else if (isEffectivelyDelivered) EmeraldSuccess.copy(alpha = 0.4f) else ObsidianSurface)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -621,7 +674,7 @@ private fun DepartureCard(
                             border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
                         ) {
                             Text(
-                                text = if (departure.isOpen) "OUVERT (auto)" else "CHARGÉ / EN TRANSIT",
+                                text = statusLabel,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = statusColor,
@@ -669,41 +722,36 @@ private fun DepartureCard(
                 }
             }
 
-            // Stats grille
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(ObsidianElevated)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (isPersonalFinancialOnly) {
-                    Text(
-                        text = "Finances affichées : vos bons personnels uniquement",
-                        fontSize = 10.sp,
-                        color = TextSecondary
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DepartureMetricBox("CA Total", Formatters.formatEuro(financialStats.totalRevenueEur), EmeraldSuccess, Modifier.weight(1f))
-                    DepartureMetricBox("Encaissé", Formatters.formatEuro(financialStats.totalCollectedEur), FranceBlue, Modifier.weight(1f))
-                    DepartureMetricBox("Reste", Formatters.formatEuro(financialStats.totalRemainingEur), AmberWarning, Modifier.weight(1f))
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DepartureMetricBox("Sous-traitance", Formatters.formatEuro(financialStats.totalExternalCostEur), RoseDanger, Modifier.weight(1f))
-                    DepartureMetricBox(
-                        "Marge nette",
-                        Formatters.formatEuro(financialStats.netMarginEur),
-                        if (financialStats.netMarginEur >= 0) EmeraldSuccess else RoseDanger,
-                        Modifier.weight(1f)
-                    )
-                    DepartureMetricBox(
-                        "Livrés / Transit",
-                        "${physicalStats.deliveredCount} / ${physicalStats.inTransitCount}",
-                        TextPrimary,
-                        Modifier.weight(1f)
-                    )
+            // Stats grille (masquée pour le profil USER : accès simple aux regroupements et recherche)
+            if (!hideStats) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianElevated)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DepartureMetricBox("CA Total", Formatters.formatEuro(financialStats.totalRevenueEur), EmeraldSuccess, Modifier.weight(1f))
+                        DepartureMetricBox("Encaissé", Formatters.formatEuro(financialStats.totalCollectedEur), FranceBlue, Modifier.weight(1f))
+                        DepartureMetricBox("Reste", Formatters.formatEuro(financialStats.totalRemainingEur), AmberWarning, Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DepartureMetricBox("Sous-traitance", Formatters.formatEuro(financialStats.totalExternalCostEur), RoseDanger, Modifier.weight(1f))
+                        DepartureMetricBox(
+                            "Marge nette",
+                            Formatters.formatEuro(financialStats.netMarginEur),
+                            if (financialStats.netMarginEur >= 0) EmeraldSuccess else RoseDanger,
+                            Modifier.weight(1f)
+                        )
+                        DepartureMetricBox(
+                            "Livrés / Transit",
+                            "${physicalStats.deliveredCount} / ${physicalStats.inTransitCount}",
+                            TextPrimary,
+                            Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -719,7 +767,7 @@ private fun DepartureCard(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = originAccent)
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Anciens bons", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = originAccent, maxLines = 1)
+                    Text("Ajouter", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = originAccent, maxLines = 1)
                 }
 
                 if (departure.isOpen) {
@@ -782,7 +830,41 @@ private fun DepartureCard(
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
                     } else {
-                        assignedVouchers.forEach { v ->
+                        if (assignedVouchers.size > 3 || voucherSearch.isNotBlank()) {
+                            OutlinedTextField(
+                                value = voucherSearch,
+                                onValueChange = { voucherSearch = it },
+                                placeholder = { Text("Rechercher un bon dans ce départ...", fontSize = 11.5.sp, color = TextSecondary) },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(17.dp)) },
+                                trailingIcon = {
+                                    if (voucherSearch.isNotBlank()) {
+                                        IconButton(onClick = { voucherSearch = "" }) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Effacer", tint = TextSecondary, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = ObsidianDarkest,
+                                    unfocusedContainerColor = ObsidianDarkest,
+                                    focusedBorderColor = SafetyOrange,
+                                    unfocusedBorderColor = ObsidianSurface,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary
+                                )
+                            )
+                        }
+                        if (displayedVouchers.isEmpty()) {
+                            Text(
+                                text = "Aucun bon trouvé pour « $voucherSearch ».",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                        displayedVouchers.forEach { v ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -876,8 +958,9 @@ fun ActiveDeparturesBanner(
     modifier: Modifier = Modifier
 ) {
     val openDepartures = remember(departures) {
-        val opens = departures.filter { it.isOpen }
-        if (opens.isNotEmpty()) opens else departures.take(2)
+        val sorted = DepartureGroup.sortForApp(departures)
+        val opens = sorted.filter { it.isOpen }
+        if (opens.isNotEmpty()) opens else sorted.take(2)
     }
     if (openDepartures.isEmpty()) return
 
@@ -942,6 +1025,7 @@ fun ActiveDeparturesBanner(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        val effectiveSt = dep.resolveEffectiveStatus(assigned)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -961,7 +1045,13 @@ fun ActiveDeparturesBanner(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (dep.isOpen) AmberWarning else FranceBlue)
+                                    .background(
+                                        when {
+                                            dep.isOpen -> AmberWarning
+                                            effectiveSt == DepartureGroup.STATUS_DELIVERED -> EmeraldSuccess
+                                            else -> FranceBlue
+                                        }
+                                    )
                             )
                         }
                         Text(
@@ -970,28 +1060,30 @@ fun ActiveDeparturesBanner(
                             color = TextSecondary,
                             maxLines = 1
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "CA: ${Formatters.formatEuro(finStats.totalRevenueEur)}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = EmeraldSuccess
-                            )
-                            Text(
-                                text = "ST: ${Formatters.formatEuro(finStats.totalExternalCostEur)}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = RoseDanger
-                            )
-                            Text(
-                                text = "Net: ${Formatters.formatEuro(finStats.netMarginEur)}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (finStats.netMarginEur >= 0) FranceBlue else RoseDanger
-                            )
+                        if (!isRegularUser) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "CA: ${Formatters.formatEuro(finStats.totalRevenueEur)}",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldSuccess
+                                )
+                                Text(
+                                    text = "ST: ${Formatters.formatEuro(finStats.totalExternalCostEur)}",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RoseDanger
+                                )
+                                Text(
+                                    text = "Net: ${Formatters.formatEuro(finStats.netMarginEur)}",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (finStats.netMarginEur >= 0) FranceBlue else RoseDanger
+                                )
+                            }
                         }
                     }
                 }
@@ -1002,14 +1094,16 @@ fun ActiveDeparturesBanner(
 
 @Composable
 private fun CreateDepartureDialog(
+    lockToMaroc: Boolean = false,
     onConfirm: (originCountry: String, startDate: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var selectedOrigin by remember { mutableStateOf(DepartureGroup.ORIGIN_MAROC) }
     var startDate by remember { mutableStateOf(DepartureGroup.todayIso()) }
+    val effectiveOrigin = if (lockToMaroc) DepartureGroup.ORIGIN_MAROC else selectedOrigin
     val previewName = DepartureGroup.buildDepartureName(
-        originCountry = selectedOrigin,
+        originCountry = effectiveOrigin,
         startIso = startDate,
         endIso = "",
         isOpen = true
@@ -1022,34 +1116,40 @@ private fun CreateDepartureDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Choisissez le pays de départ et la date de début. Les prochains bons créés depuis ce pays seront classés automatiquement ici.",
+                    text = if (lockToMaroc) {
+                        "Choisissez la date de début pour ce départ Maroc. Vos prochains bons seront classés automatiquement ici."
+                    } else {
+                        "Choisissez le pays de départ et la date de début. Les prochains bons créés depuis ce pays seront classés automatiquement ici."
+                    },
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        DepartureGroup.ORIGIN_MAROC to "MAROC",
-                        DepartureGroup.ORIGIN_FRANCE to "FRANCE"
-                    ).forEach { (origin, label) ->
-                        val active = selectedOrigin == origin
-                        val color = if (origin == DepartureGroup.ORIGIN_FRANCE) FranceBlue else EmeraldSuccess
-                        Surface(
-                            onClick = { selectedOrigin = origin },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) color.copy(alpha = 0.2f) else ObsidianElevated,
-                            border = BorderStroke(if (active) 2.dp else 1.dp, if (active) color else ObsidianSurface),
-                            modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("pick_departure_origin_$origin")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = label,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp,
-                                    color = if (active) color else TextPrimary
-                                )
+                if (!lockToMaroc) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            DepartureGroup.ORIGIN_MAROC to "MAROC",
+                            DepartureGroup.ORIGIN_FRANCE to "FRANCE"
+                        ).forEach { (origin, label) ->
+                            val active = selectedOrigin == origin
+                            val color = if (origin == DepartureGroup.ORIGIN_FRANCE) FranceBlue else EmeraldSuccess
+                            Surface(
+                                onClick = { selectedOrigin = origin },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) color.copy(alpha = 0.2f) else ObsidianElevated,
+                                border = BorderStroke(if (active) 2.dp else 1.dp, if (active) color else ObsidianSurface),
+                                modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("pick_departure_origin_$origin")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp,
+                                        color = if (active) color else TextPrimary
+                                    )
+                                }
                             }
                         }
                     }
@@ -1079,7 +1179,7 @@ private fun CreateDepartureDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(selectedOrigin, startDate) },
+                onClick = { onConfirm(effectiveOrigin, startDate) },
                 colors = ButtonDefaults.buttonColors(containerColor = SafetyOrange),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_create_departure_btn")
             ) {
@@ -1246,7 +1346,7 @@ private fun AssignVouchersToDepartureDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Ajouter anciens bons (${departure.originLabel})", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text("Ajouter des bons (${departure.originLabel})", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                         Text(departure.name, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = onDismiss) {

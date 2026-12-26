@@ -106,6 +106,8 @@ fun DeliveryGroupsQuickStrip(
     allVouchers: List<Voucher>,
     onOpenGroup: (DeliveryGroup) -> Unit,
     onCreateNewGroup: () -> Unit,
+    canCreateGroup: Boolean = true,
+    currentUserId: String = "",
     modifier: Modifier = Modifier
 ) {
     if (groups.isEmpty()) return
@@ -131,14 +133,16 @@ fun DeliveryGroupsQuickStrip(
                     color = TextPrimary
                 )
             }
-            TextButton(
-                onClick = onCreateNewGroup,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("quick_strip_new_group_btn")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, tint = FranceBlue, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(3.dp))
-                Text("Nouveau", fontSize = 11.sp, color = FranceBlue, fontWeight = FontWeight.Bold)
+            if (canCreateGroup) {
+                TextButton(
+                    onClick = onCreateNewGroup,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("quick_strip_new_group_btn")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = FranceBlue, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Nouveau", fontSize = 11.sp, color = FranceBlue, fontWeight = FontWeight.Bold)
+                }
             }
         }
         Row(
@@ -201,14 +205,16 @@ fun DeliveryGroupsQuickStrip(
                             color = if (done) EmeraldSuccess else FranceBlue,
                             trackColor = ObsidianSurface
                         )
+                        val isRecipient = currentUserId.isNotBlank() && group.sharedToUserId.equals(currentUserId, ignoreCase = true)
                         Text(
                             text = buildString {
                                 append("$delivered livré(s) / $total bon(s)")
-                                if (group.sentByName.isNotBlank()) append(" • De ${group.sentByName}")
-                                else if (group.sharedToName.isNotBlank()) append(" • Vers ${group.sharedToName}")
+                                if (isRecipient && group.sentByName.isNotBlank()) append(" • De ${group.sentByName}")
+                                else if (!isRecipient && group.sharedToName.isNotBlank()) append(" • Vers ${group.sharedToName}")
+                                else if (group.sentByName.isNotBlank()) append(" • De ${group.sentByName}")
                             },
                             fontSize = 10.sp,
-                            color = if (group.sentByName.isNotBlank()) FranceBlue else TextSecondary,
+                            color = if (isRecipient && group.sentByName.isNotBlank()) FranceBlue else TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -440,6 +446,8 @@ fun DeliveryGroupsListDialog(
     onCreateNewGroup: () -> Unit,
     onDeleteGroup: (DeliveryGroup) -> Unit,
     onDismiss: () -> Unit,
+    canCreateGroup: Boolean = true,
+    currentUserId: String = "",
     canSendGroup: Boolean = false,
     eligibleAccounts: List<PublicAccount> = emptyList(),
     isLoadingEligibleAccounts: Boolean = false,
@@ -478,15 +486,17 @@ fun DeliveryGroupsListDialog(
                     }
                 }
 
-                Button(
-                    onClick = onCreateNewGroup,
-                    colors = ButtonDefaults.buttonColors(containerColor = FranceBlue),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("groups_dialog_new_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Créer un nouveau groupe", fontWeight = FontWeight.Bold, color = Color.White)
+                if (canCreateGroup) {
+                    Button(
+                        onClick = onCreateNewGroup,
+                        colors = ButtonDefaults.buttonColors(containerColor = FranceBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("groups_dialog_new_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Créer un nouveau groupe", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
                 }
 
                 if (groups.isEmpty()) {
@@ -541,16 +551,19 @@ fun DeliveryGroupsListDialog(
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (done) EmeraldSuccess else TextSecondary
                                         )
+                                        val isRecipient = currentUserId.isNotBlank() && group.sharedToUserId.equals(currentUserId, ignoreCase = true)
                                         if (group.sentByName.isNotBlank() || group.sharedToName.isNotBlank()) {
                                             Text(
-                                                text = if (group.sentByName.isNotBlank()) {
-                                                    "Envoyé par ${group.sentByName}"
-                                                } else {
+                                                text = if (isRecipient && group.sentByName.isNotBlank()) {
+                                                    "Reçu de ${group.sentByName}"
+                                                } else if (!isRecipient && group.sharedToName.isNotBlank()) {
                                                     "Envoyé à ${group.sharedToName}"
+                                                } else {
+                                                    "Envoyé par ${group.sentByName}"
                                                 },
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (group.sentByName.isNotBlank()) FranceBlue else EmeraldSuccess,
+                                                color = if (isRecipient) FranceBlue else EmeraldSuccess,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -613,6 +626,7 @@ fun DeliveryGroupDetailDialog(
     onRemoveVoucher: (Voucher) -> Unit,
     onRenameGroup: (String) -> Unit,
     onDeleteGroup: () -> Unit,
+    currentUserId: String = "",
     canSendGroup: Boolean = false,
     eligibleAccounts: List<PublicAccount> = emptyList(),
     isLoadingEligibleAccounts: Boolean = false,
@@ -687,16 +701,19 @@ fun DeliveryGroupDetailDialog(
                                 color = if (totalCount > 0 && remainingCount == 0) EmeraldSuccess else SafetyOrange,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val isRecipient = currentUserId.isNotBlank() && group.sharedToUserId.equals(currentUserId, ignoreCase = true)
                             if (group.sentByName.isNotBlank() || group.sharedToName.isNotBlank()) {
                                 Text(
-                                    text = if (group.sentByName.isNotBlank()) {
-                                        "Envoyé par ${group.sentByName}"
-                                    } else {
+                                    text = if (isRecipient && group.sentByName.isNotBlank()) {
+                                        "Reçu de ${group.sentByName}"
+                                    } else if (!isRecipient && group.sharedToName.isNotBlank()) {
                                         "Envoyé à ${group.sharedToName}"
+                                    } else {
+                                        "Envoyé par ${group.sentByName}"
                                     },
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (group.sentByName.isNotBlank()) FranceBlue else EmeraldSuccess,
+                                    color = if (isRecipient) FranceBlue else EmeraldSuccess,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1127,7 +1144,7 @@ fun SendDeliveryGroupDialog(
                 }
 
                 Text(
-                    text = "Choisissez un compte actif autorisé à créer des groupes sur Google Sheets :",
+                    text = "Choisissez le compte actif qui recevra ce groupe pour le gérer :",
                     fontSize = 11.5.sp,
                     color = TextSecondary
                 )
@@ -1162,9 +1179,9 @@ fun SendDeliveryGroupDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("Aucun autre compte éligible trouvé", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 13.sp)
+                            Text("Aucun autre compte actif trouvé", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 13.sp)
                             Text(
-                                "Activez « Création de Groupe » sur la feuille UTILISATEURS pour le compte destinataire.",
+                                "Vérifiez que le compte destinataire est bien au statut ACTIF sur Google Sheets.",
                                 fontSize = 11.5.sp,
                                 color = TextSecondary
                             )

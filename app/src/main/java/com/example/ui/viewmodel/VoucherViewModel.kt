@@ -96,15 +96,15 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         .map { it?.canCreateGroup == true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    // Seuls ADMIN et SUPER_USER (avec création de groupe active) peuvent envoyer un groupe à un autre compte éligible
+    // Tout compte avec la création de groupe activée (ou ADMIN/SUPER_USER) peut envoyer un groupe à n'importe quel compte actif
     val canSendGroup: StateFlow<Boolean> = _currentSession
-        .map { it != null && it.canCreateGroup && (it.isAdmin || it.isSuperUser) }
+        .map { it != null && (it.canCreateGroup || it.isAdmin || it.isSuperUser) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val deliveryGroups: StateFlow<List<DeliveryGroup>> = _currentSession
         .flatMapLatest { session ->
-            if (session == null || !session.canCreateGroup || session.userId.isBlank()) {
+            if (session == null || session.userId.isBlank()) {
                 flowOf(emptyList())
             } else {
                 repository.observeDeliveryGroups(session.userId)
@@ -121,10 +121,15 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     val savedCarriers: StateFlow<List<SavedCarrier>> = repository.observeSavedCarriers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Groupes de départs (MAROC / FRANCE)
+    // Groupes de départs (MAROC / FRANCE) — épinglés OUVERT en haut, puis dates décroissantes
+    // Un compte agence Maroc (ex: Sofiane à Casablanca) ne voit que les départs du Maroc
     val departureGroups: StateFlow<List<DepartureGroup>> = _currentSession
         .flatMapLatest { session ->
-            if (session == null) flowOf(emptyList()) else repository.observeDepartureGroups()
+            if (session == null) flowOf(emptyList())
+            else repository.observeDepartureGroups().map { list ->
+                val scoped = if (session.isMarocOnlyAgency) list.filter { it.isMaroc } else list
+                DepartureGroup.sortForApp(scoped)
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -2228,7 +2233,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     fun loadGroupEligibleAccounts() {
         val session = _currentSession.value
-        if (session == null || !(session.isAdmin || session.isSuperUser) || !session.canCreateGroup) {
+        if (session == null || !(session.canCreateGroup || session.isAdmin || session.isSuperUser)) {
             groupEligibleAccounts.value = emptyList()
             return
         }
@@ -2257,8 +2262,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         onComplete: (Boolean) -> Unit = {}
     ) {
         val session = _currentSession.value
-        if (session == null || !(session.isAdmin || session.isSuperUser) || !session.canCreateGroup) {
-            showToast("Action réservée aux comptes ADMIN / SUPER_USER avec création de groupe active.")
+        if (session == null || !(session.canCreateGroup || session.isAdmin || session.isSuperUser)) {
+            showToast("Activez la création de groupe sur votre compte pour envoyer un groupe.")
             onComplete(false)
             return
         }
@@ -2304,9 +2309,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         onCreated: ((DepartureGroup) -> Unit)? = null
     ) {
         val session = _currentSession.value ?: return
+        val allowedOrigin = if (session.isMarocOnlyAgency) DepartureGroup.ORIGIN_MAROC else originCountry
         viewModelScope.launch {
             val dep = repository.createDepartureGroup(
-                originCountry = originCountry,
+                originCountry = allowedOrigin,
                 createdBy = session.name.ifBlank { session.username },
                 startDate = startDate
             )

@@ -29,6 +29,30 @@ data class UserSession(
     val isRegularUser: Boolean
         get() = normalizedRole == ROLE_USER
 
+    val isMarocOnlyAgency: Boolean
+        get() {
+            if (isAdmin) return false
+            val u = username.trim().lowercase(java.util.Locale.ROOT)
+            val n = name.trim().lowercase(java.util.Locale.ROOT)
+            if (u.contains("sofiane") || n.contains("sofiane")) return true
+            val city = agencyCity.trim().lowercase(java.util.Locale.ROOT)
+            val isMoroccanCity = city.isNotBlank() && (
+                city.contains("maroc") || city.contains("morocco") ||
+                    city.contains("casablanca") || city.contains("casa") ||
+                    city.contains("rabat") || city.contains("marrakech") ||
+                    city.contains("agadir") || city.contains("tanger") ||
+                    city.contains("fes") || city.contains("fès") ||
+                    city.contains("meknes") || city.contains("meknès") ||
+                    city.contains("oujda") || city.contains("kenitra") ||
+                    city.contains("kénitra") || city.contains("tetouan") ||
+                    city.contains("tétouan") || city.contains("nador") ||
+                    city.contains("safi") || city.contains("el jadida") ||
+                    city.contains("taroudant") || city.contains("guelmim") ||
+                    city.contains("tiznit") || city.contains("laayoune")
+                )
+            return isRegularUser && isMoroccanCity
+        }
+
     val isExpired: Boolean
         get() = expiresAt > 0L && System.currentTimeMillis() >= expiresAt
 

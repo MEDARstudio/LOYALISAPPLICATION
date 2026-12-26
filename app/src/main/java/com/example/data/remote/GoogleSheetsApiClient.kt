@@ -943,13 +943,18 @@ class GoogleSheetsApiClient(
         val finalName = rawName.ifBlank {
             com.example.data.model.DepartureGroup.buildDepartureName(origin, startDate, endDate, isOpen)
         }
+        val normalizedStatus = when (status) {
+            com.example.data.model.DepartureGroup.STATUS_OPEN -> com.example.data.model.DepartureGroup.STATUS_OPEN
+            com.example.data.model.DepartureGroup.STATUS_DELIVERED -> com.example.data.model.DepartureGroup.STATUS_DELIVERED
+            else -> com.example.data.model.DepartureGroup.STATUS_IN_TRANSIT
+        }
         return com.example.data.model.DepartureGroup(
             id = obj.optString("id", UUID.randomUUID().toString()).trim(),
             name = finalName,
             originCountry = origin,
             startDate = startDate,
             endDate = endDate,
-            status = if (isOpen) com.example.data.model.DepartureGroup.STATUS_OPEN else com.example.data.model.DepartureGroup.STATUS_IN_TRANSIT,
+            status = normalizedStatus,
             voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
             trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
             createdBy = obj.optString("createdBy", "").trim(),

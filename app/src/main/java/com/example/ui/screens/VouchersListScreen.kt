@@ -868,7 +868,7 @@ fun VouchersListScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (canCreateGroup) {
+                    if (canCreateGroup || deliveryGroups.isNotEmpty()) {
                         Surface(
                             onClick = { showGroupsListDialog = true },
                             shape = RoundedCornerShape(10.dp),
@@ -975,7 +975,7 @@ fun VouchersListScreen(
                             onOpenDeparturesTab = onNavigateToDepartures
                         )
                     }
-                    if (canCreateGroup && deliveryGroups.isNotEmpty()) {
+                    if (deliveryGroups.isNotEmpty()) {
                         DeliveryGroupsQuickStrip(
                             groups = deliveryGroups,
                             allVouchers = rawVouchers,
@@ -983,7 +983,9 @@ fun VouchersListScreen(
                             onCreateNewGroup = {
                                 preselectedForGroup = emptyList()
                                 showCreateGroupDialog = true
-                            }
+                            },
+                            canCreateGroup = canCreateGroup,
+                            currentUserId = currentSession?.userId.orEmpty()
                         )
                     }
                     }
@@ -1486,7 +1488,7 @@ fun VouchersListScreen(
     }
 
     // ---------- Dialogues Groupes de Livraison (si activé sur Google Sheets) ----------
-    if (canCreateGroup && showGroupsListDialog) {
+    if ((canCreateGroup || deliveryGroups.isNotEmpty()) && showGroupsListDialog) {
         DeliveryGroupsListDialog(
             groups = deliveryGroups,
             allVouchers = rawVouchers,
@@ -1501,6 +1503,8 @@ fun VouchersListScreen(
             },
             onDeleteGroup = { group -> viewModel.deleteDeliveryGroup(group.id) },
             onDismiss = { showGroupsListDialog = false },
+            canCreateGroup = canCreateGroup,
+            currentUserId = currentSession?.userId.orEmpty(),
             canSendGroup = canSendGroup,
             eligibleAccounts = groupEligibleAccounts,
             isLoadingEligibleAccounts = isLoadingEligibleAccounts,
@@ -1527,7 +1531,7 @@ fun VouchersListScreen(
     val activeGroup = remember(activeDeliveryGroupId, deliveryGroups) {
         activeDeliveryGroupId?.let { id -> deliveryGroups.firstOrNull { it.id == id } }
     }
-    if (canCreateGroup && activeGroup != null) {
+    if (activeGroup != null) {
         DeliveryGroupDetailDialog(
             group = activeGroup,
             allVouchers = rawVouchers,
@@ -1543,6 +1547,7 @@ fun VouchersListScreen(
             onRemoveVoucher = { voucher -> viewModel.removeVoucherFromGroup(activeGroup.id, voucher) },
             onRenameGroup = { newName -> viewModel.renameDeliveryGroup(activeGroup.id, newName) },
             onDeleteGroup = { viewModel.deleteDeliveryGroup(activeGroup.id) },
+            currentUserId = currentSession?.userId.orEmpty(),
             canSendGroup = canSendGroup,
             eligibleAccounts = groupEligibleAccounts,
             isLoadingEligibleAccounts = isLoadingEligibleAccounts,

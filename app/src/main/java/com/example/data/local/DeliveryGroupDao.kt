@@ -11,10 +11,10 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface DeliveryGroupDao {
 
-    @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId OR sharedToUserId = :ownerUserId ORDER BY updatedAt DESC")
     fun observeGroupsForUser(ownerUserId: String): Flow<List<DeliveryGroup>>
 
-    @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM delivery_groups WHERE ownerUserId = :ownerUserId OR sharedToUserId = :ownerUserId ORDER BY updatedAt DESC")
     suspend fun getGroupsForUserSnapshot(ownerUserId: String): List<DeliveryGroup>
 
     @Query("SELECT * FROM delivery_groups WHERE id = :id LIMIT 1")

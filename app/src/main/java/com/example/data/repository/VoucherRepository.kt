@@ -810,6 +810,7 @@ class VoucherRepository(
                 if (outcome is SyncOutcome.Confirmed) syncedCount++
             }
         }
+        refreshDepartureStatusesFromVouchers(pushRemote = true)
         syncedCount
     }
 
@@ -1438,7 +1439,10 @@ class VoucherRepository(
         if (localVoucher.isExternalTransport && localVoucher.externalCarrierName.isNotBlank()) {
             saveCarrierIfNeeded(localVoucher.externalCarrierName, localVoucher.externalCarrierPhone)
         }
-        autoAssignVoucherToOpenDeparture(localVoucher)
+        autoAssignVoucherToOpenDeparture(
+            voucher = localVoucher,
+            forceOriginCountry = if (session?.isMarocOnlyAgency == true) DepartureGroup.ORIGIN_MAROC else null
+        )
 
         val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
         if (session == null || url.isBlank()) {
@@ -1551,6 +1555,9 @@ class VoucherRepository(
         setLastDepartureCity(localUpdated.departureCity)
         if (localUpdated.isExternalTransport && localUpdated.externalCarrierName.isNotBlank()) {
             saveCarrierIfNeeded(localUpdated.externalCarrierName, localUpdated.externalCarrierPhone)
+        }
+        if (!oldVoucher.status.equals(localUpdated.status, ignoreCase = true)) {
+            refreshDepartureStatusesFromVouchers(pushRemote = true)
         }
 
         pushVoucherChangeToServer(
@@ -2050,10 +2057,9 @@ class VoucherRepository(
                     syncCarriersFromServerInternal(url, session.token)
                     syncDeparturesFromServerInternal(url, session.token)
                     seedConfiguredDeparturesIfEmpty(pushRemote = false)
+                    refreshDepartureStatusesFromVouchers(pushRemote = false)
                     val activeUser = refreshedUser ?: session
-                    if (activeUser.canCreateGroup) {
-                        syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
-                    }
+                    syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
 
                     val summaryMsg = when {
                         errors > 0 || conflicts > 0 -> {
@@ -2455,10 +2461,16 @@ class VoucherRepository(
     private suspend fun mergeServerDeliveryGroups(ownerUserId: String, serverGroups: List<DeliveryGroup>) {
         val dao = deliveryGroupDao ?: return
         if (serverGroups.isEmpty()) return
+        val serverIds = serverGroups.map { it.id }.toSet()
+        // Ignorer les anciennes lignes dupliquées `<baseId>_to_<userId>` si la ligne unique `<baseId>` existe
+        val deduplicated = serverGroups.filterNot { srv ->
+            val idx = srv.id.indexOf("_to_")
+            idx > 0 && serverIds.contains(srv.id.substring(0, idx))
+        }
         val localById = dao.getGroupsForUserSnapshot(ownerUserId).associateBy { it.id }
-        val toUpsert = serverGroups.mapNotNull { srv ->
+        val toUpsert = deduplicated.mapNotNull { srv ->
             val local = localById[srv.id]
-            if (local == null || srv.updatedAt >= local.updatedAt || srv.sentByName.isNotBlank()) srv else null
+            if (local == null || srv.updatedAt >= local.updatedAt || srv.sharedToUserId.isNotBlank()) srv else null
         }
         if (toUpsert.isNotEmpty()) {
             dao.upsertAll(toUpsert)
@@ -2490,7 +2502,9 @@ class VoucherRepository(
         when (val res = apiClient.sendDeliveryGroup(url, session.token, group, targetUserId)) {
             is ApiResponse.Success -> {
                 val targetName = res.data.ifBlank { targetNameFallback.ifBlank { targetUserId } }
+                val senderLabel = session.name.ifBlank { session.username.ifBlank { session.userId } }
                 val updated = group.copy(
+                    sentByName = group.sentByName.ifBlank { senderLabel },
                     sharedToUserId = targetUserId,
                     sharedToName = targetName,
                     updatedAt = System.currentTimeMillis()
@@ -2646,10 +2660,15 @@ class VoucherRepository(
         group
     }
 
-    suspend fun autoAssignVoucherToOpenDeparture(voucher: Voucher): DepartureGroup? =
+    suspend fun autoAssignVoucherToOpenDeparture(
+        voucher: Voucher,
+        forceOriginCountry: String? = null
+    ): DepartureGroup? =
         withContext(Dispatchers.IO) {
             val dao = departureGroupDao ?: return@withContext null
-            val targetOrigin = if (voucher.isCreatedInFrance) {
+            val targetOrigin = if (!forceOriginCountry.isNullOrBlank()) {
+                DepartureGroup.normalizeOrigin(forceOriginCountry)
+            } else if (voucher.isCreatedInFrance) {
                 DepartureGroup.ORIGIN_FRANCE
             } else {
                 DepartureGroup.ORIGIN_MAROC
@@ -2727,8 +2746,10 @@ class VoucherRepository(
         val matchedVouchers = temp.resolveVouchers(allVouchers)
         val effectiveStart = DepartureGroup.normalizeIsoDate(existing.startDate)
             .ifBlank { temp.earliestStartDate(matchedVouchers) }
+        val newStatus = if (existing.isOpen) DepartureGroup.STATUS_OPEN else temp.resolveEffectiveStatus(matchedVouchers)
         val updated = temp.copy(
             startDate = effectiveStart,
+            status = newStatus,
             name = DepartureGroup.buildDepartureName(existing.originCountry, effectiveStart, existing.endDate, existing.isOpen),
             updatedAt = System.currentTimeMillis()
         )
@@ -2746,15 +2767,43 @@ class VoucherRepository(
         val trackNorm = voucher.trackingNumber.trim().lowercase()
         val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
         val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
-        val updated = existing.copy(
+        val temp = existing.copy(
             voucherIdsJson = DeliveryGroup.serializeStringList(remainingIds),
-            trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks)
+        )
+        val matchedVouchers = temp.resolveVouchers(voucherDao.getVouchersSnapshot())
+        val updated = temp.copy(
+            status = if (existing.isOpen) DepartureGroup.STATUS_OPEN else temp.resolveEffectiveStatus(matchedVouchers),
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertDeparture(updated)
         pushDepartureToServer(updated)
         updated
     }
+
+    /**
+     * Met automatiquement à jour le statut des départs fermés :
+     * - Si tous les bons du départ (non vide) sont LIVRÉ -> statut LIVRE
+     * - Sinon -> statut EN_TRANSIT
+     */
+    suspend fun refreshDepartureStatusesFromVouchers(pushRemote: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            val dao = departureGroupDao ?: return@withContext
+            val deps = dao.getAllDeparturesSnapshot()
+            if (deps.isEmpty()) return@withContext
+            val vouchers = voucherDao.getVouchersSnapshot()
+            val now = System.currentTimeMillis()
+            deps.forEach { dep ->
+                if (dep.isOpen) return@forEach
+                val assigned = dep.resolveVouchers(vouchers)
+                val targetStatus = dep.resolveEffectiveStatus(assigned)
+                if (!dep.status.equals(targetStatus, ignoreCase = true)) {
+                    val updated = dep.copy(status = targetStatus, updatedAt = now)
+                    dao.upsertDeparture(updated)
+                    if (pushRemote) pushDepartureToServer(updated)
+                }
+            }
+        }
 
     suspend fun updateDepartureDates(
         departureId: String,
@@ -2815,11 +2864,12 @@ class VoucherRepository(
             endIso = endIso,
             isOpen = false
         )
+        val allDelivered = assigned.isNotEmpty() && assigned.all { it.status.equals("LIVRE", ignoreCase = true) }
         val closed = existing.copy(
             startDate = startIso,
             endDate = endIso,
             name = finalName,
-            status = DepartureGroup.STATUS_IN_TRANSIT,
+            status = if (allDelivered) DepartureGroup.STATUS_DELIVERED else DepartureGroup.STATUS_IN_TRANSIT,
             closedAt = now,
             updatedAt = now
         )

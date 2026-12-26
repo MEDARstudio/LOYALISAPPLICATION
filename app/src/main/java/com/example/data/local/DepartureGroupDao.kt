@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface DepartureGroupDao {
 
-    @Query("SELECT * FROM departure_groups ORDER BY CASE WHEN status = 'OUVERT' THEN 0 ELSE 1 END, updatedAt DESC")
+    @Query("SELECT * FROM departure_groups ORDER BY CASE WHEN status = 'OUVERT' THEN 0 ELSE 1 END, startDate DESC, endDate DESC, createdAt DESC")
     fun observeAllDepartures(): Flow<List<DepartureGroup>>
 
     @Query("SELECT * FROM departure_groups ORDER BY updatedAt DESC")
