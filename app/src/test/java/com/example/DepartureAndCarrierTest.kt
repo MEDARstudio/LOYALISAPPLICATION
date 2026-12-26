@@ -55,6 +55,9 @@ class DepartureAndCarrierTest {
         assertEquals("2026-12-21", dec21Ma.startDate)
         assertEquals("2026-12-24", dec21Ma.endDate)
         assertFalse(dec21Ma.isOpen)
+        assertEquals("", dec21Ma.carrierName)
+
+        assertTrue(fr.all { it.carrierName == DepartureGroup.DEFAULT_FRANCE_CARRIER })
     }
 
     @Test

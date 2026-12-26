@@ -925,6 +925,7 @@ class GoogleSheetsApiClient(
             .put("createdAt", d.createdAt)
             .put("updatedAt", d.updatedAt)
             .put("closedAt", d.closedAt)
+            .put("carrierName", d.carrierName)
     }
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
@@ -960,7 +961,8 @@ class GoogleSheetsApiClient(
             createdBy = obj.optString("createdBy", "").trim(),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
-            closedAt = obj.optLong("closedAt", 0L)
+            closedAt = obj.optLong("closedAt", 0L),
+            carrierName = obj.optString("carrierName", "").trim()
         )
     }
 }

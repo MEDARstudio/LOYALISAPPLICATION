@@ -2499,20 +2499,35 @@ class VoucherRepository(
         if (url.isBlank()) {
             return@withContext ApiResponse.Error("MISSING_URL", "URL Apps Script non configurée.")
         }
-        when (val res = apiClient.sendDeliveryGroup(url, session.token, group, targetUserId)) {
+        val senderLabel = session.name.ifBlank { session.username.ifBlank { session.userId } }
+        val fallbackLabel = targetNameFallback.ifBlank { targetUserId }
+        val optimistic = group.copy(
+            sentByName = group.sentByName.ifBlank { senderLabel },
+            sharedToUserId = targetUserId,
+            sharedToName = fallbackLabel,
+            updatedAt = System.currentTimeMillis()
+        )
+        // Mise à jour locale instantanée pour une réactivité immédiate
+        deliveryGroupDao?.updateGroup(optimistic)
+
+        when (val res = apiClient.sendDeliveryGroup(url, session.token, optimistic, targetUserId)) {
             is ApiResponse.Success -> {
-                val targetName = res.data.ifBlank { targetNameFallback.ifBlank { targetUserId } }
-                val senderLabel = session.name.ifBlank { session.username.ifBlank { session.userId } }
-                val updated = group.copy(
-                    sentByName = group.sentByName.ifBlank { senderLabel },
-                    sharedToUserId = targetUserId,
-                    sharedToName = targetName,
-                    updatedAt = System.currentTimeMillis()
-                )
-                deliveryGroupDao?.updateGroup(updated)
+                val targetName = res.data.ifBlank { fallbackLabel }
+                if (targetName != fallbackLabel) {
+                    deliveryGroupDao?.updateGroup(
+                        optimistic.copy(
+                            sharedToName = targetName,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
                 ApiResponse.Success(targetName, res.message)
             }
-            is ApiResponse.Error -> res
+            is ApiResponse.Error -> {
+                // Annuler la mise à jour optimiste si le serveur a refusé
+                deliveryGroupDao?.updateGroup(group)
+                res
+            }
         }
     }
 
@@ -2843,7 +2858,8 @@ class VoucherRepository(
         departureId: String,
         authorName: String,
         endDate: String = DepartureGroup.todayIso(),
-        startDate: String? = null
+        startDate: String? = null,
+        carrierName: String = ""
     ): Pair<DepartureGroup?, Int> = withContext(Dispatchers.IO) {
         val dao = departureGroupDao ?: return@withContext null to 0
         val existing = dao.getDepartureById(departureId) ?: return@withContext null to 0
@@ -2851,6 +2867,7 @@ class VoucherRepository(
         val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         val allVouchers = voucherDao.getVouchersSnapshot()
         val assigned = existing.resolveVouchers(allVouchers)
+        val cleanCarrier = carrierName.trim().replace(Regex("\\s+"), " ")
         val startIso = when {
             !startDate.isNullOrBlank() && startDate.trim().matches(isoRegex) -> startDate.trim()
             existing.startDate.matches(isoRegex) -> existing.startDate
@@ -2871,23 +2888,83 @@ class VoucherRepository(
             name = finalName,
             status = if (allDelivered) DepartureGroup.STATUS_DELIVERED else DepartureGroup.STATUS_IN_TRANSIT,
             closedAt = now,
-            updatedAt = now
+            updatedAt = now,
+            carrierName = cleanCarrier
         )
         dao.upsertDeparture(closed)
+        if (cleanCarrier.isNotBlank()) {
+            saveCarrierIfNeeded(cleanCarrier, "", pushRemote = true)
+        }
         pushDepartureToServer(closed)
 
-        val toTransition = assigned.filter { v ->
-            !v.status.equals("LIVRE", ignoreCase = true) &&
+        var transitionedCount = 0
+        assigned.forEach { v ->
+            val shouldTransition = !v.status.equals("LIVRE", ignoreCase = true) &&
                 !v.status.equals("ANNULE", ignoreCase = true) &&
                 !v.status.equals("EN_TRANSIT", ignoreCase = true)
+            val newStatus = if (shouldTransition) "EN_TRANSIT" else v.status
+            val newIsExternal = if (cleanCarrier.isNotBlank()) true else v.isExternalTransport
+            val newCarrier = if (cleanCarrier.isNotBlank()) cleanCarrier else v.externalCarrierName
+            val computedExtCost = when {
+                cleanCarrier.isBlank() -> v.externalCost
+                v.externalCost > 0.0 -> v.externalCost
+                existing.isFrance && v.totalWeightKg > 0.0 -> {
+                    val eurCost = Voucher.roundCurrency(v.totalWeightKg * DepartureGroup.DEFAULT_FRANCE_RATE_PER_KG)
+                    if (v.isLegacyDh) Voucher.roundCurrency(eurCost * Voucher.DH_PER_EURO) else eurCost
+                }
+                else -> v.externalCost
+            }
+            val carrierChanged = cleanCarrier.isNotBlank() && (
+                !v.isExternalTransport ||
+                    !v.externalCarrierName.trim().equals(cleanCarrier, ignoreCase = true) ||
+                    kotlin.math.abs(computedExtCost - v.externalCost) > 0.009
+                )
+
+            if (!shouldTransition && !carrierChanged) return@forEach
+
+            val updatedItems = if (shouldTransition) {
+                v.parseItems().map { it.copy(status = "LOADED") }
+            } else {
+                v.parseItems()
+            }
+            val changeParts = mutableListOf<String>()
+            if (shouldTransition) {
+                changeParts.add("Statut (${v.status} -> EN_TRANSIT)")
+                transitionedCount++
+            }
+            if (carrierChanged) {
+                changeParts.add("Transporteur externe -> $cleanCarrier")
+            }
+            val changedLabel = changeParts.joinToString(", ")
+
+            val currentHistory = v.parseHistory().toMutableList()
+            currentHistory.add(
+                AuditEntry(
+                    timestamp = System.currentTimeMillis(),
+                    authorName = authorName,
+                    actionType = "DEPART_TRANSIT",
+                    title = if (shouldTransition) "Départ chargé / En transit" else "Transporteur départ assigné",
+                    motif = finalName,
+                    changes = changedLabel
+                )
+            )
+            val updated = v.copy(
+                status = newStatus,
+                isExternalTransport = newIsExternal,
+                externalCarrierName = newCarrier,
+                externalCost = computedExtCost,
+                itemsJson = Voucher.serializeItems(updatedItems),
+                historyJson = Voucher.serializeHistory(currentHistory),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = nextPendingSyncStatus(v),
+                pendingRequestId = UUID.randomUUID().toString(),
+                syncError = ""
+            )
+            voucherDao.updateVoucher(updated)
+            pushVoucherChangeToServer(v, updated, changedLabel)
         }
-        val ids = toTransition.map { it.id }
-        val updatedCount = if (ids.isNotEmpty()) {
-            batchUpdateStatus(ids, "EN_TRANSIT", authorName)
-        } else {
-            0
-        }
-        closed to (if (ids.isNotEmpty()) ids.size else updatedCount)
+        refreshDepartureStatusesFromVouchers(pushRemote = true)
+        closed to transitionedCount
     }
 
     suspend fun reopenDepartureGroup(departureId: String): DepartureGroup? =

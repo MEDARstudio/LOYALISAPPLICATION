@@ -1184,7 +1184,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val statusChanged = !voucher.status.equals(newStatus, ignoreCase = true)
-        val canUpdatePay = updatePayment && canViewVoucherAmounts(voucher)
+        val isAlreadyPaid = voucher.paymentStatus.equals("PAYE", ignoreCase = true)
+        val canUpdatePay = updatePayment && !isAlreadyPaid
         val normalizedPay = when (newPaymentStatus.uppercase(Locale.US)) {
             "PAYE" -> "PAYE"
             "AVANCE" -> "AVANCE"
@@ -2238,7 +2239,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            isLoadingEligibleAccounts.value = true
+            val hasCache = groupEligibleAccounts.value.isNotEmpty()
+            if (!hasCache) {
+                isLoadingEligibleAccounts.value = true
+            }
             groupEligibleAccountsError.value = null
             when (val res = repository.fetchGroupEligibleAccounts()) {
                 is ApiResponse.Success -> {
@@ -2247,7 +2251,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 is ApiResponse.Error -> {
                     if (res.isUnauthorized) {
                         clearSessionState(res.message)
-                    } else {
+                    } else if (!hasCache) {
                         groupEligibleAccountsError.value = res.message
                     }
                 }
@@ -2268,13 +2272,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            when (
-                val res = repository.sendDeliveryGroupToAccount(
-                    group = group,
-                    targetUserId = targetAccount.userId,
-                    targetNameFallback = targetAccount.fullName
-                )
-            ) {
+            val res = repository.sendDeliveryGroupToAccount(
+                group = group,
+                targetUserId = targetAccount.userId,
+                targetNameFallback = targetAccount.fullName
+            )
+            when (res) {
                 is ApiResponse.Success -> {
                     showToast("Groupe « ${group.name} » envoyé à ${res.data} !")
                     onComplete(true)
@@ -2360,7 +2363,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     fun finalizeDepartureGroup(
         departureId: String,
         startDate: String? = null,
-        endDate: String = DepartureGroup.todayIso()
+        endDate: String = DepartureGroup.todayIso(),
+        carrierName: String = ""
     ) {
         val session = _currentSession.value ?: return
         viewModelScope.launch {
@@ -2368,11 +2372,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 departureId = departureId,
                 authorName = session.name.ifBlank { session.username },
                 endDate = endDate,
-                startDate = startDate
+                startDate = startDate,
+                carrierName = carrierName
             )
             if (closed != null) {
-                val extra = if (movedCount > 0) " • $movedCount bon(s) passés EN TRANSIT" else ""
-                showToast("Clôturé : ${closed.name}$extra")
+                val extra = if (movedCount > 0) " • $movedCount bon(s) EN TRANSIT" else ""
+                val carrierNote = if (closed.carrierName.isNotBlank()) " • ${closed.carrierName}" else ""
+                showToast("Clôturé : ${closed.name}$carrierNote$extra")
             }
         }
     }

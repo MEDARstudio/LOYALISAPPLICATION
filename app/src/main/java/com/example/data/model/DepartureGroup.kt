@@ -25,7 +25,8 @@ data class DepartureGroup(
     val createdBy: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val closedAt: Long = 0L
+    val closedAt: Long = 0L,
+    val carrierName: String = ""
 ) {
     val isOpen: Boolean
         get() = status.equals(STATUS_OPEN, ignoreCase = true)
@@ -162,7 +163,8 @@ data class DepartureGroup(
                     createdBy = createdBy,
                     createdAt = now - (specs.size - idx) * 1000L,
                     updatedAt = now,
-                    closedAt = if (isOpen) 0L else now
+                    closedAt = if (isOpen) 0L else now,
+                    carrierName = if (origin == ORIGIN_FRANCE) DEFAULT_FRANCE_CARRIER else ""
                 )
             }
         }

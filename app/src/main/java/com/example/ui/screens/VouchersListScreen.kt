@@ -1179,13 +1179,19 @@ fun VouchersListScreen(
     // Single Voucher Status & Payment Modal
     if (voucherForStatusModal != null) {
         val currentVoucher = voucherForStatusModal!!
-        val canManagePayment = viewModel.canViewVoucherAmounts(currentVoucher)
+        val isPaid = currentVoucher.paymentStatus.equals("PAYE", ignoreCase = true)
+        val canManagePayment = !isPaid
+        val canSeeAmountsForModal = viewModel.canViewVoucherAmounts(currentVoucher)
         StatusDialog(
             currentStatus = currentVoucher.status,
             title = "Statut du Bon #${currentVoucher.trackingNumber}",
-            subtitle = "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis)" +
-                if (canManagePayment) " et le statut de paiement." else ".",
+            subtitle = if (canManagePayment) {
+                "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis) et le statut de paiement."
+            } else {
+                "Bon déjà payé — modifiez uniquement le statut d'acheminement (${currentVoucher.totalColis} colis)."
+            },
             showPaymentSection = canManagePayment,
+            showPaymentAmounts = canSeeAmountsForModal,
             currentPaymentStatus = currentVoucher.paymentStatus,
             currentAdvanceAmount = currentVoucher.advanceAmount,
             totalPrice = currentVoucher.totalPrice,
@@ -1564,6 +1570,7 @@ private fun StatusDialog(
     title: String = "Mettre à jour le Statut",
     subtitle: String = "Cette action met à jour le statut du bon et de tous ses colis/bagages.",
     showPaymentSection: Boolean = false,
+    showPaymentAmounts: Boolean = true,
     currentPaymentStatus: String = "NON_PAYE",
     currentAdvanceAmount: Double = 0.0,
     totalPrice: Double = 0.0,
@@ -1717,12 +1724,14 @@ private fun StatusDialog(
                                 color = TextSecondary
                             )
                         }
-                        Text(
-                            text = "Total : ${com.example.util.Formatters.formatCurrency(totalPrice, currencyCode)}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
+                        if (showPaymentAmounts) {
+                            Text(
+                                text = "Total : ${com.example.util.Formatters.formatCurrency(totalPrice, currencyCode)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1762,7 +1771,7 @@ private fun StatusDialog(
                         }
                     }
 
-                    if (selectedPayStatus == "AVANCE") {
+                    if (selectedPayStatus == "AVANCE" && showPaymentAmounts) {
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = advanceInput,

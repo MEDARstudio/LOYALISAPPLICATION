@@ -953,6 +953,52 @@ fun TrackingScannerScreen(
                             )
                         }
 
+                        if (!voucher.paymentStatus.equals("PAYE", ignoreCase = true) && viewModel.canEditVoucher(voucher)) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Mettre à jour le Paiement (bon non payé) :",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldSuccess
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StatusQuickButton(
+                                    label = "Payé",
+                                    isActive = false,
+                                    activeColor = EmeraldSuccess,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        viewModel.updateVoucherStatusAndPayment(
+                                            voucher = voucher,
+                                            newStatus = voucher.status,
+                                            newPaymentStatus = "PAYE",
+                                            newAdvanceAmount = voucher.totalPrice,
+                                            updatePayment = true
+                                        )
+                                    }
+                                )
+                                StatusQuickButton(
+                                    label = "Non payé",
+                                    isActive = voucher.paymentStatus.equals("NON_PAYE", ignoreCase = true),
+                                    activeColor = RoseDanger,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        viewModel.updateVoucherStatusAndPayment(
+                                            voucher = voucher,
+                                            newStatus = voucher.status,
+                                            newPaymentStatus = "NON_PAYE",
+                                            newAdvanceAmount = 0.0,
+                                            updatePayment = true
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // CIN au retrait (affichage + saisie / modification directe)

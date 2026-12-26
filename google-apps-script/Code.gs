@@ -1523,7 +1523,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.11.0',
+    version: '2.12.0',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1544,9 +1544,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.11.0',
+        version: '2.12.0',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.11.0 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.12.0 • PIN 4 chiffres)'
       });
     }
 
@@ -4658,7 +4658,8 @@ var DEPARTS_HEADERS = [
   'Créé Par',
   'Créé Le',
   'Modifié Le',
-  'Clôturé Le'
+  'Clôturé Le',
+  'Transporteur'
 ];
 
 var TRANSPORTEURS_HEADERS = [
@@ -4868,8 +4869,9 @@ function ensureDepartsStatusValidation_(sheet) {
 }
 
 function refreshDepartsStatsAndStatuses_(ss) {
-  var sheet = ss.getSheetByName(SHEET_DEPARTS);
-  if (!sheet || sheet.getLastRow() < 2) return 0;
+  var existingSheet = ss.getSheetByName(SHEET_DEPARTS);
+  if (!existingSheet || existingSheet.getLastRow() < 2) return 0;
+  var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
   ensureDepartsStatusValidation_(sheet);
   var numRows = sheet.getLastRow() - 1;
   var range = sheet.getRange(2, 1, numRows, DEPARTS_HEADERS.length);
@@ -4900,6 +4902,7 @@ function refreshDepartsStatsAndStatuses_(ss) {
     r[11] = stats.remaining;
     r[12] = stats.extCost;
     r[13] = stats.margin;
+    r[20] = String(r[20] || '').trim();
     updated++;
   }
   range.setValues(rows);
@@ -4921,10 +4924,11 @@ function styleDepartsSheet_(ss) {
     '#B91C1C',                       // Coût Sous-traitance
     '#0F766E',                       // Marge Nette
     '#334155', '#334155',            // JSON suivis / IDs
-    '#475569', '#475569', '#475569', '#475569' // Créé par / timestamps
+    '#475569', '#475569', '#475569', '#475569', // Créé par / timestamps
+    '#0D9488'                        // Transporteur
   ];
   applyFamilyHeader_(sheet, DEPARTS_HEADERS, colors, '#0F766E');
-  var widths = [170, 260, 108, 108, 108, 120, 86, 86, 112, 112, 112, 112, 140, 116, 230, 210, 128, 135, 135, 135];
+  var widths = [170, 260, 108, 108, 108, 120, 86, 86, 112, 112, 112, 112, 140, 116, 230, 210, 128, 135, 135, 135, 195];
   for (var w = 0; w < widths.length; w++) setColWidthSafe_(sheet, w, widths[w]);
 
   applyZebraAndAlignment_(sheet, DEPARTS_HEADERS.length, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 18, 19]);
@@ -5356,12 +5360,18 @@ function handleUpsertDeliveryGroup_(user, body) {
     return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'ID du groupe requis.' });
   }
   var ss = getSpreadsheet_();
-  var sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  var sheet = ss.getSheetByName(SHEET_GROUPES);
+  var isNewSheet = !sheet;
+  if (!sheet) {
+    sheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  }
   var values = sheet.getDataRange().getValues();
   var existing = null;
+  var targetRow = -1;
   for (var i = 1; i < values.length; i++) {
     if (String(values[i][0] || '').trim() === id) {
       existing = rowToGroupObj_(values[i]);
+      targetRow = i + 1;
       break;
     }
   }
@@ -5388,8 +5398,19 @@ function handleUpsertDeliveryGroup_(user, body) {
     updatedAt: Number(raw.updatedAt) || nowMs,
     deleted: false
   };
-  upsertGroupRow_(sheet, obj);
-  styleGroupesSheet_(ss);
+  var rowVals = [
+    obj.id, obj.name, obj.ownerUserId, obj.sentByName || '', obj.sharedToUserId || '', obj.sharedToName || '',
+    obj.trackingNumbersJson || '[]', obj.voucherIdsJson || '[]',
+    Number(obj.createdAt) || nowMs, Number(obj.updatedAt) || nowMs, 'NON'
+  ];
+  if (targetRow > 0) {
+    sheet.getRange(targetRow, 1, 1, GROUPES_HEADERS.length).setValues([rowVals]);
+  } else {
+    sheet.appendRow(rowVals);
+  }
+  if (isNewSheet) {
+    styleGroupesSheet_(ss);
+  }
   return jsonResponse_({ success: true, group: obj, message: 'Groupe synchronisé.' });
 }
 
@@ -5408,13 +5429,14 @@ function handleSendDeliveryGroup_(user, body) {
   }
 
   var ss = getSpreadsheet_();
-  var usersSheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
+  var usersSheet = ss.getSheetByName(SHEET_USERS) || ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
   var uValues = usersSheet.getDataRange().getValues();
   var headers = uValues.length > 0 ? uValues[0] : USERS_HEADERS;
   var targetUser = null;
+  var targetNorm = targetUserId.toLowerCase();
   for (var i = 1; i < uValues.length; i++) {
     var candidate = rowToUser_(uValues[i], headers);
-    if (candidate.userId.toLowerCase() === targetUserId.toLowerCase()) {
+    if (candidate.userId.toLowerCase() === targetNorm) {
       targetUser = candidate;
       break;
     }
@@ -5423,13 +5445,17 @@ function handleSendDeliveryGroup_(user, body) {
     return jsonResponse_({ success: false, code: 'NOT_FOUND', message: 'Compte destinataire introuvable ou inactif.' });
   }
 
-  var groupesSheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  var groupesSheet = ss.getSheetByName(SHEET_GROUPES);
+  var isNewSheet = !groupesSheet;
+  if (!groupesSheet) {
+    groupesSheet = ensureSheetWithHeaders_(ss, SHEET_GROUPES, GROUPES_HEADERS);
+  }
   var nowMs = Date.now();
   var targetName = targetUser.name || targetUser.username || targetUser.userId;
   var senderName = String(user.name || user.username || user.userId);
   var groupId = String(raw.id || Utilities.getUuid()).trim();
 
-  // UNE SEULE LIGNE pour les deux comptes (propriétaire + destinataire)
+  // UNE SEULE LIGNE pour les deux comptes (lecture unique + écriture directe rapide)
   var singleGroup = {
     id: groupId,
     name: String(raw.name || 'Groupe').trim(),
@@ -5443,33 +5469,39 @@ function handleSendDeliveryGroup_(user, body) {
     updatedAt: nowMs,
     deleted: false
   };
-  upsertGroupRow_(groupesSheet, singleGroup);
+  var rowVals = [
+    singleGroup.id, singleGroup.name, singleGroup.ownerUserId, singleGroup.sentByName,
+    singleGroup.sharedToUserId, singleGroup.sharedToName,
+    singleGroup.trackingNumbersJson, singleGroup.voucherIdsJson,
+    Number(singleGroup.createdAt) || nowMs, nowMs, 'NON'
+  ];
 
-  // Supprimer toute éventuelle ancienne ligne dupliquée `<id>_to_<...>`
   var gValues = groupesSheet.getDataRange().getValues();
+  var targetRow = -1;
   var dupRows = [];
+  var dupPrefix = groupId + '_to_';
   for (var gi = 1; gi < gValues.length; gi++) {
     var curGid = String(gValues[gi][0] || '').trim();
-    if (curGid.indexOf(groupId + '_to_') === 0) {
+    if (curGid === groupId && targetRow === -1) {
+      targetRow = gi + 1;
+    } else if (curGid.indexOf(dupPrefix) === 0) {
       dupRows.push(gi + 1);
     }
   }
-  dupRows.sort(function(a, b) { return b - a; });
-  for (var dr = 0; dr < dupRows.length; dr++) {
-    groupesSheet.deleteRow(dupRows[dr]);
+  if (targetRow > 0) {
+    groupesSheet.getRange(targetRow, 1, 1, GROUPES_HEADERS.length).setValues([rowVals]);
+  } else {
+    groupesSheet.appendRow(rowVals);
   }
-  styleGroupesSheet_(ss);
-
-  appendHistory_(ss, {
-    action: 'ENVOI_GROUPE',
-    trackingNumber: singleGroup.name,
-    user: user,
-    oldVersion: 1,
-    newVersion: 1,
-    changedFields: 'Groupe envoyé à ' + targetName + ' (' + targetUser.userId + ')',
-    details: 'N° suivis: ' + singleGroup.trackingNumbersJson,
-    requestId: String(body.requestId || '')
-  });
+  if (dupRows.length > 0) {
+    dupRows.sort(function(a, b) { return b - a; });
+    for (var dr = 0; dr < dupRows.length; dr++) {
+      groupesSheet.deleteRow(dupRows[dr]);
+    }
+  }
+  if (isNewSheet) {
+    styleGroupesSheet_(ss);
+  }
 
   return jsonResponse_({
     success: true,
@@ -5522,7 +5554,8 @@ function rowToDepartureObj_(r) {
     createdBy: String(r[16] || '').trim(),
     createdAt: Number(r[17]) || Date.now(),
     updatedAt: Number(r[18]) || Date.now(),
-    closedAt: Number(r[19]) || 0
+    closedAt: Number(r[19]) || 0,
+    carrierName: String(r[20] || '').trim()
   };
 }
 
@@ -5611,6 +5644,18 @@ function handleUpsertDeparture_(user, body) {
   var stats = computeDepartureStatsFromBons_(ss, trackingJson);
   var effectiveStatus = resolveEffectiveDepartureStatus_(rawStatus, stats);
   var nowMs = Date.now();
+  var values = sheet.getDataRange().getValues();
+  var targetRow = -1;
+  var existingCarrier = '';
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === id) {
+      targetRow = i + 1;
+      existingCarrier = String(values[i][20] || '').trim();
+      break;
+    }
+  }
+  var hasCarrierKey = Object.prototype.hasOwnProperty.call(raw, 'carrierName');
+  var carrierName = hasCarrierKey ? String(raw.carrierName || '').trim().replace(/\s+/g, ' ') : existingCarrier;
   var rowVals = [
     id,
     computedName,
@@ -5631,17 +5676,10 @@ function handleUpsertDeparture_(user, body) {
     String(raw.createdBy || user.name || user.userId),
     Number(raw.createdAt) || nowMs,
     Number(raw.updatedAt) || nowMs,
-    Number(raw.closedAt) || 0
+    Number(raw.closedAt) || 0,
+    carrierName
   ];
 
-  var values = sheet.getDataRange().getValues();
-  var targetRow = -1;
-  for (var i = 1; i < values.length; i++) {
-    if (String(values[i][0] || '').trim() === id) {
-      targetRow = i + 1;
-      break;
-    }
-  }
   if (targetRow > 0) {
     sheet.getRange(targetRow, 1, 1, DEPARTS_HEADERS.length).setValues([rowVals]);
   } else {
@@ -5805,7 +5843,8 @@ function ensureConfiguredScheduleAndFranceTransport_(ss, forceRun) {
       'Configuration',
       nowMs - (schedule.length - j) * 1000,
       nowMs,
-      isOpen ? 0 : nowMs
+      isOpen ? 0 : nowMs,
+      (sp.origin === 'FRANCE') ? 'Ali Oubaha Transport' : ''
     ];
     if (existingDepRowById[sp.id]) {
       if (forceRun) {

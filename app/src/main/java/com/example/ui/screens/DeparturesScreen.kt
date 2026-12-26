@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -185,10 +186,27 @@ fun DeparturesScreen(
 ) {
     val departures by viewModel.departureGroups.collectAsState()
     val allVouchers by viewModel.rawVouchers.collectAsState()
+    val savedCarriers by viewModel.savedCarriers.collectAsState()
     val currentSession by viewModel.currentSession.collectAsState()
     val isRegularUser = currentSession?.isRegularUser == true
     val isMarocOnly = currentSession?.isMarocOnlyAgency == true
     val canDeleteDeparture = currentSession?.isAdmin == true || currentSession?.isSuperUser == true
+
+    val carrierSuggestions = remember(savedCarriers, allVouchers) {
+        val seen = LinkedHashSet<String>()
+        savedCarriers.forEach { c ->
+            val n = c.name.trim()
+            if (n.isNotBlank()) seen.add(n)
+        }
+        allVouchers.forEach { v ->
+            val n = v.externalCarrierName.trim()
+            if (v.isExternalTransport && n.isNotBlank()) seen.add(n)
+        }
+        if (seen.none { it.equals(DepartureGroup.DEFAULT_FRANCE_CARRIER, ignoreCase = true) }) {
+            seen.add(DepartureGroup.DEFAULT_FRANCE_CARRIER)
+        }
+        seen.toList().sortedBy { it.lowercase(Locale.FRANCE) }
+    }
 
     var originFilter by remember { mutableStateOf("TOUS") } // TOUS | MAROC | FRANCE
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -451,8 +469,20 @@ fun DeparturesScreen(
             if (dep.startDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) dep.startDate
             else dep.earliestStartDate(assigned)
         }
+        val defaultCarrier = remember(dep.id, dep.carrierName, dep.originCountry) {
+            dep.carrierName.trim().ifBlank {
+                if (dep.isFrance) DepartureGroup.DEFAULT_FRANCE_CARRIER else ""
+            }
+        }
         var selectedStart by remember(dep.id) { mutableStateOf(defaultStart) }
         var selectedEnd by remember(dep.id) { mutableStateOf(DepartureGroup.todayIso()) }
+        var selectedCarrier by remember(dep.id) { mutableStateOf(defaultCarrier) }
+        val filteredCarriers = remember(carrierSuggestions, selectedCarrier) {
+            val q = selectedCarrier.trim()
+            if (q.isBlank()) carrierSuggestions
+            else carrierSuggestions.filter { it.contains(q, ignoreCase = true) }
+                .ifEmpty { carrierSuggestions }
+        }
         val effectiveEnd = if (selectedEnd < selectedStart) selectedStart else selectedEnd
         val futureName = DepartureGroup.buildDepartureName(
             dep.originCountry,
@@ -472,9 +502,12 @@ fun DeparturesScreen(
                 Text("Clôturer ce départ ?", color = TextPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = "Vous pouvez ajuster les dates de début et de fin avant la clôture :",
+                        text = "Ajustez les dates et choisissez le transporteur avant la clôture :",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
@@ -508,6 +541,91 @@ fun DeparturesScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    // Sélection / saisie du transporteur externe
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = selectedCarrier,
+                            onValueChange = { selectedCarrier = it },
+                            label = { Text("Transporteur externe", fontSize = 12.sp) },
+                            placeholder = { Text("Choisir ou saisir un nom...", fontSize = 12.sp, color = TextSecondary) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.LocalShipping,
+                                    contentDescription = null,
+                                    tint = EmeraldSuccess,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (selectedCarrier.isNotBlank()) {
+                                    IconButton(onClick = { selectedCarrier = "" }) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Effacer", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldSuccess,
+                                unfocusedBorderColor = ObsidianSurface,
+                                focusedLabelColor = EmeraldSuccess,
+                                cursorColor = EmeraldSuccess,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("finalize_carrier_input")
+                        )
+                        if (filteredCarriers.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                filteredCarriers.forEach { name ->
+                                    val isChosen = selectedCarrier.trim().equals(name, ignoreCase = true)
+                                    FilterChip(
+                                        selected = isChosen,
+                                        onClick = { selectedCarrier = name },
+                                        label = {
+                                            Text(
+                                                text = name,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = ObsidianElevated,
+                                            labelColor = TextPrimary,
+                                            selectedContainerColor = EmeraldSuccess.copy(alpha = 0.24f),
+                                            selectedLabelColor = EmeraldSuccess
+                                        ),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isChosen) EmeraldSuccess else ObsidianSurface
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("finalize_carrier_chip_${name.lowercase(Locale.US).replace(" ", "_")}")
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (selectedCarrier.isNotBlank()) {
+                                "Tous les ${assigned.size} bon(s) de ce départ seront marqués en transport externe avec « ${selectedCarrier.trim()} »."
+                            } else {
+                                "Laissez vide si transport interne. Si renseigné, tous les bons du départ seront liés à ce transporteur."
+                            },
+                            fontSize = 11.sp,
+                            color = if (selectedCarrier.isNotBlank()) EmeraldSuccess else TextSecondary
+                        )
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = FranceBlue.copy(alpha = 0.14f),
@@ -537,7 +655,8 @@ fun DeparturesScreen(
                         viewModel.finalizeDepartureGroup(
                             departureId = dep.id,
                             startDate = selectedStart,
-                            endDate = effectiveEnd
+                            endDate = effectiveEnd,
+                            carrierName = selectedCarrier.trim()
                         )
                         closeConfirmDeparture = null
                     },
@@ -693,6 +812,35 @@ private fun DepartureCard(
                         fontSize = 11.5.sp,
                         color = TextSecondary
                     )
+                    if (departure.carrierName.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ObsidianElevated,
+                            border = BorderStroke(1.dp, originAccent.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("departure_carrier_badge_${departure.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocalShipping,
+                                    contentDescription = "Transporteur",
+                                    tint = originAccent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Transporteur : ${departure.carrierName}",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -1060,6 +1208,16 @@ fun ActiveDeparturesBanner(
                             color = TextSecondary,
                             maxLines = 1
                         )
+                        if (dep.carrierName.isNotBlank()) {
+                            Text(
+                                text = "Transporteur : ${dep.carrierName}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (!isRegularUser) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
