@@ -4852,9 +4852,25 @@ function sortDepartsRowsChronologically_(sheet) {
   range.setValues(rows);
 }
 
+function ensureDepartsStatusValidation_(sheet) {
+  if (!sheet) return;
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+  try {
+    var statusRange = sheet.getRange(2, 6, maxRows, 1);
+    statusRange.clearDataValidations();
+    var statusRule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(['OUVERT', 'EN_TRANSIT', 'LIVRE'], true)
+      .setAllowInvalid(false)
+      .build();
+    statusRange.setDataValidation(statusRule);
+    SpreadsheetApp.flush();
+  } catch (ignoredDv) {}
+}
+
 function refreshDepartsStatsAndStatuses_(ss) {
   var sheet = ss.getSheetByName(SHEET_DEPARTS);
   if (!sheet || sheet.getLastRow() < 2) return 0;
+  ensureDepartsStatusValidation_(sheet);
   var numRows = sheet.getLastRow() - 1;
   var range = sheet.getRange(2, 1, numRows, DEPARTS_HEADERS.length);
   var rows = range.getValues();
@@ -4941,11 +4957,10 @@ function styleDepartsSheet_(ss) {
 
   var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
   var originRule = SpreadsheetApp.newDataValidation().requireValueInList(['MAROC', 'FRANCE'], true).setAllowInvalid(false).build();
-  var statusRule = SpreadsheetApp.newDataValidation().requireValueInList(['OUVERT', 'EN_TRANSIT', 'LIVRE'], true).setAllowInvalid(false).build();
   try {
     sheet.getRange(2, 3, maxRows, 1).setDataValidation(originRule);
-    sheet.getRange(2, 6, maxRows, 1).setDataValidation(statusRule);
   } catch (ignoredDv) {}
+  ensureDepartsStatusValidation_(sheet);
 
   var sep = getFormulaSeparator_(ss);
   var rules = [
@@ -5582,6 +5597,7 @@ function handleUpsertDeparture_(user, body) {
   }
   var ss = getSpreadsheet_();
   var sheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  ensureDepartsStatusValidation_(sheet);
 
   var origin = String(raw.originCountry || 'MAROC').trim().toUpperCase();
   var rawStatus = String(raw.status || 'OUVERT').trim().toUpperCase();
@@ -5752,6 +5768,7 @@ function ensureConfiguredScheduleAndFranceTransport_(ss, forceRun) {
 
   // Upsert des 5 départs dans DEPARTS
   var depSheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  ensureDepartsStatusValidation_(depSheet);
   var depValues = depSheet.getDataRange().getValues();
   var existingDepRowById = {};
   for (var di = 1; di < depValues.length; di++) {
