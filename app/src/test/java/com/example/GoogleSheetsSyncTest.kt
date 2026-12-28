@@ -8,6 +8,9 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.model.AgencyConfig
+import com.example.data.model.DeliveryGroup
+import com.example.data.model.DepartureGroup
+import com.example.data.model.SavedCarrier
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.data.remote.ApiResponse
@@ -1105,15 +1108,20 @@ class GoogleSheetsSyncTest {
             assertEquals(Voucher.SYNC_STATUS_SYNCED, createdVoucher.syncStatus)
             assertTrue(backend.voucherRows.any { it.optString("trackingNumber") == createdVoucher.trackingNumber })
 
-            // 3. Conflit de version sur une mise à jour en file d'attente -> résolu automatiquement
+            // 3. Conflit de version sur une mise à jour en file d'attente -> Google Sheets prévaut (modif admin)
             val idx5001 = backend.voucherRows.indexOfFirst { it.optString("trackingNumber") == "LT-005001" }
             backend.voucherRows[idx5001] = JSONObject(backend.voucherRows[idx5001].toString())
                 .put("version", 3L)
+                .put("remarks", "Modif Sheet Admin")
+                .put("isExternalTransport", false)
+                .put("externalCarrierName", "")
                 .put("updatedAt", "2026-12-20 11:00:00")
             val current5001 = repo.getVouchersSnapshot().first { it.trackingNumber == "LT-005001" }
             db.voucherDao().updateVoucher(
                 current5001.copy(
                     remarks = "Mise à jour auto",
+                    isExternalTransport = true,
+                    externalCarrierName = "Ali Oubaha Transport",
                     version = 1L,
                     updatedAt = System.currentTimeMillis(),
                     syncStatus = Voucher.SYNC_STATUS_PENDING_UPDATE
@@ -1122,8 +1130,15 @@ class GoogleSheetsSyncTest {
             val summary3 = repo.syncAllWithGoogleSheets()
             assertEquals(0, summary3.conflictCount)
             assertEquals(0, summary3.errorCount)
-            assertEquals("Mise à jour auto", backend.voucherRows[idx5001].optString("remarks"))
-            assertEquals(4L, backend.voucherRows[idx5001].optLong("version"))
+            // Google Sheets n'est pas écrasé et l'application adopte la version Sheet
+            assertEquals("Modif Sheet Admin", backend.voucherRows[idx5001].optString("remarks"))
+            assertEquals(3L, backend.voucherRows[idx5001].optLong("version"))
+            val syncedLocal5001 = repo.getVouchersSnapshot().first { it.trackingNumber == "LT-005001" }
+            assertEquals("Modif Sheet Admin", syncedLocal5001.remarks)
+            assertFalse(syncedLocal5001.isExternalTransport)
+            assertEquals("", syncedLocal5001.externalCarrierName)
+            assertEquals(3L, syncedLocal5001.version)
+            assertEquals(Voucher.SYNC_STATUS_SYNCED, syncedLocal5001.syncStatus)
         } finally {
             sessionManager.clearSession()
             db.close()
@@ -1194,6 +1209,341 @@ class GoogleSheetsSyncTest {
             assertEquals(60.0, updated.parseItems()[0].price, 0.001)
             assertEquals(40.0, updated.parseItems()[1].price, 0.001)
             assertEquals(Voucher.SYNC_STATUS_PENDING_UPDATE, updated.syncStatus)
+        } finally {
+            sessionManager.clearSession()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `sheet edit disabling external transport clears carrier fields and wins on sync`() {
+        val client = GoogleSheetsApiClient()
+        val existingLocal = Voucher(
+            id = "local-ext-1",
+            trackingNumber = "LT-009500",
+            date = "2026-12-26",
+            senderName = "Nadia",
+            senderPhone = "0600000001",
+            recipientName = "Omar",
+            recipientDestination = "Casablanca",
+            recipientPhone = "0600000002",
+            isExternalTransport = true,
+            externalCarrierName = "Ali Oubaha Transport",
+            externalCarrierPhone = "+33612345678",
+            externalCarrierVoucherRef = "REF-99",
+            externalCost = 35.0,
+            externalPaymentStatus = "PAID",
+            version = 2L,
+            syncStatus = Voucher.SYNC_STATUS_SYNCED
+        )
+
+        val sheetClearedFalse = JSONObject()
+            .put("trackingNumber", "LT-009500")
+            .put("date", "2026-12-26")
+            .put("departureCity", "Paris")
+            .put("destinationCity", "Casablanca")
+            .put("status", "EN_ATTENTE")
+            .put("isExternalTransport", false)
+            .put("externalCarrierName", "")
+            .put("externalCarrierVoucherRef", JSONObject.NULL)
+            .put("externalCost", 35.0)
+            .put("version", 3L)
+
+        val parsedFalse = client.parseVoucherFromJson(sheetClearedFalse, existingLocal)
+        assertFalse(parsedFalse.isExternalTransport)
+        assertEquals("", parsedFalse.externalCarrierName)
+        assertEquals("", parsedFalse.externalCarrierPhone)
+        assertEquals("", parsedFalse.externalCarrierVoucherRef)
+        assertEquals(0.0, parsedFalse.externalCost, 0.001)
+        assertEquals("UNPAID", parsedFalse.externalPaymentStatus)
+        assertEquals(3L, parsedFalse.version)
+
+        val sheetClearedNon = JSONObject(sheetClearedFalse.toString())
+            .put("isExternalTransport", "NON")
+            .put("externalCarrierName", "Ali Oubaha Transport")
+        val parsedNon = client.parseVoucherFromJson(sheetClearedNon, existingLocal)
+        assertFalse(parsedNon.isExternalTransport)
+        assertEquals("", parsedNon.externalCarrierName)
+        assertEquals(0.0, parsedNon.externalCost, 0.001)
+
+        // Vérifier aussi que l'effacement d'un texte seul (ex: transporteur ou remarque) est appliqué
+        val sheetClearedNameOnly = JSONObject()
+            .put("trackingNumber", "LT-009500")
+            .put("date", "2026-12-26")
+            .put("isExternalTransport", true)
+            .put("externalCarrierName", "")
+            .put("remarks", JSONObject.NULL)
+            .put("version", 4L)
+        val parsedNameOnly = client.parseVoucherFromJson(sheetClearedNameOnly, existingLocal)
+        assertTrue(parsedNameOnly.isExternalTransport)
+        assertEquals("", parsedNameOnly.externalCarrierName)
+        assertEquals("", parsedNameOnly.remarks)
+    }
+
+    @Test
+    fun `sheet edits clearing or changing any voucher field including items and remote photos always win`() {
+        val client = GoogleSheetsApiClient()
+        val existingLocal = Voucher(
+            id = "local-full-1",
+            trackingNumber = "LT-009900",
+            date = "2026-12-26",
+            departureCity = "Paris",
+            destinationCity = "Casablanca",
+            senderName = "Nadia",
+            senderCin = "AB123456",
+            senderPhone = "+33600000001",
+            senderAddress = "10 Rue de Paris",
+            recipientName = "Omar",
+            recipientDestination = "Casablanca",
+            recipientPhone = "0600000002",
+            recipientAddress = "Maarif",
+            itemsJson = Voucher.serializeItems(listOf(VoucherItem(nature = "Valise", weightKg = 20.0, quantity = 1, price = 40.0))),
+            totalColis = 3,
+            totalWeightKg = 20.0,
+            totalPrice = 40.0,
+            advanceAmount = 15.0,
+            remainingAmount = 25.0,
+            paymentStatus = "AVANCE",
+            paymentMethod = "VIREMENT",
+            status = "EN_TRANSIT",
+            isValidated = true,
+            validatedBy = "Amine",
+            validatedAt = 123456L,
+            validationNotes = "OK",
+            bonReelPhotoUri = "https://drive.google.com/uc?id=old-bon",
+            casePhotosJson = "[\"https://drive.google.com/uc?id=old-case-1\"]",
+            isExternalTransport = true,
+            externalCarrierName = "Ali Oubaha Transport",
+            externalCarrierVoucherRef = "REF-1",
+            externalCost = 20.0,
+            retrievalCode = "9988",
+            pickupCin = "CD999",
+            remarks = "Ancienne remarque",
+            version = 2L,
+            syncStatus = Voucher.SYNC_STATUS_SYNCED
+        )
+
+        val sheetUpdated = JSONObject()
+            .put("trackingNumber", "LT-009900")
+            .put("date", "")
+            .put("departureCity", "Lyon")
+            .put("destinationCity", "Tanger")
+            .put("senderName", "Nadia Modifiée")
+            .put("senderCin", JSONObject.NULL)
+            .put("senderPhone", "")
+            .put("senderAddress", "")
+            .put("recipientName", "Omar Modifié")
+            .put("recipientPhone", "")
+            .put("recipientAddress", JSONObject.NULL)
+            .put("detailArticles", "")
+            .put("totalColis", 1)
+            .put("totalWeightKg", 0.0)
+            .put("totalPrice", 0.0)
+            .put("advanceAmount", 0.0)
+            .put("remainingAmount", 0.0)
+            .put("paymentStatus", "NON_PAYE")
+            .put("paymentMethod", "ESPECES")
+            .put("status", "EN_ATTENTE")
+            .put("isValidated", "NON")
+            .put("validatedBy", "")
+            .put("bonReelPhotoUri", "")
+            .put("casePhotosJson", "[]")
+            .put("isExternalTransport", "NON")
+            .put("externalCarrierName", "")
+            .put("externalCarrierVoucherRef", "")
+            .put("externalCost", 0.0)
+            .put("retrievalCode", "")
+            .put("pickupCin", JSONObject.NULL)
+            .put("remarks", "")
+            .put("version", 3L)
+
+        val parsed = client.parseVoucherFromJson(sheetUpdated, existingLocal)
+        assertEquals("", parsed.date)
+        assertEquals("Lyon", parsed.departureCity)
+        assertEquals("Tanger", parsed.destinationCity)
+        assertEquals("Nadia Modifiée", parsed.senderName)
+        assertEquals("", parsed.senderCin)
+        assertEquals("", parsed.senderPhone)
+        assertEquals("", parsed.senderAddress)
+        assertEquals("Omar Modifié", parsed.recipientName)
+        assertEquals("", parsed.recipientPhone)
+        assertEquals("", parsed.recipientAddress)
+        assertEquals("[]", parsed.itemsJson)
+        assertEquals(1, parsed.totalColis)
+        assertEquals(0.0, parsed.totalWeightKg, 0.001)
+        assertEquals(0.0, parsed.totalPrice, 0.001)
+        assertEquals(0.0, parsed.advanceAmount, 0.001)
+        assertEquals(0.0, parsed.remainingAmount, 0.001)
+        assertEquals("NON_PAYE", parsed.paymentStatus)
+        assertEquals("ESPECES", parsed.paymentMethod)
+        assertEquals("EN_ATTENTE", parsed.status)
+        assertFalse(parsed.isValidated)
+        assertEquals("", parsed.validatedBy)
+        assertNull(parsed.validatedAt)
+        assertEquals("", parsed.validationNotes)
+        assertNull(parsed.bonReelPhotoUri)
+        assertEquals("[]", parsed.casePhotosJson)
+        assertFalse(parsed.isExternalTransport)
+        assertEquals("", parsed.externalCarrierName)
+        assertEquals("", parsed.externalCarrierVoucherRef)
+        assertEquals(0.0, parsed.externalCost, 0.001)
+        assertEquals("", parsed.retrievalCode)
+        assertEquals("", parsed.pickupCin)
+        assertEquals("", parsed.remarks)
+        assertEquals(3L, parsed.version)
+    }
+
+    @Test
+    fun `sheet edits and deletions on groupes transporteurs and departs always win locally`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val sessionManager = SessionManager(context)
+
+        val secondaryInterceptor = Interceptor { chain ->
+            val buf = Buffer()
+            chain.request().body?.writeTo(buf)
+            val action = JSONObject(buf.readUtf8()).optString("action")
+            val json = when (action) {
+                "listCarriers" -> JSONObject()
+                    .put("success", true)
+                    .put(
+                        "carriers",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("name", "Ali Oubaha Transport")
+                                .put("phone", "")
+                        )
+                    )
+                "listDepartures" -> JSONObject()
+                    .put("success", true)
+                    .put(
+                        "departures",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "DEP-FR-20261225")
+                                .put("originCountry", "FRANCE")
+                                .put("startDate", "2026-12-26")
+                                .put("endDate", "2026-12-29")
+                                .put("status", "EN_TRANSIT")
+                                .put("carrierName", "Nouveau Transporteur")
+                                .put("trackingNumbersJson", "[\"LT-100\"]")
+                                .put("voucherIdsJson", "[]")
+                                .put("createdAt", 100L)
+                                .put("updatedAt", 100L)
+                        )
+                    )
+                else -> JSONObject().put("success", false).put("message", "unknown")
+            }
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(json.toString().toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val client = GoogleSheetsApiClient(OkHttpClient.Builder().addInterceptor(secondaryInterceptor).build())
+        val repo = VoucherRepository(
+            voucherDao = db.voucherDao(),
+            agentProfileDao = db.agentProfileDao(),
+            agencyConfigDao = db.agencyConfigDao(),
+            savedCityDao = db.savedCityDao(),
+            deliveryGroupDao = db.deliveryGroupDao(),
+            savedCarrierDao = db.savedCarrierDao(),
+            departureGroupDao = db.departureGroupDao(),
+            apiClient = client,
+            sessionManager = sessionManager
+        )
+
+        try {
+            // 1. GROUPES : modif Sheet avec updatedAt plus ancien + partage vidé + groupe supprimé
+            db.deliveryGroupDao().upsertAll(
+                listOf(
+                    DeliveryGroup(
+                        id = "GRP-1",
+                        name = "Ancien Nom",
+                        ownerUserId = "USR-001",
+                        sentByName = "Amine",
+                        sharedToUserId = "USR-002",
+                        sharedToName = "Brahim",
+                        updatedAt = 999999L
+                    ),
+                    DeliveryGroup(
+                        id = "GRP-DELETED",
+                        name = "Supprimé sur Sheet",
+                        ownerUserId = "USR-001",
+                        updatedAt = 999999L
+                    )
+                )
+            )
+            repo.mergeServerDeliveryGroups(
+                "USR-001",
+                listOf(
+                    DeliveryGroup(
+                        id = "GRP-1",
+                        name = "Nom Sheet Admin",
+                        ownerUserId = "USR-001",
+                        sentByName = "Amine",
+                        sharedToUserId = "",
+                        sharedToName = "",
+                        updatedAt = 100L
+                    )
+                )
+            )
+            val groups = db.deliveryGroupDao().getGroupsForUserSnapshot("USR-001")
+            assertEquals(1, groups.size)
+            assertEquals("Nom Sheet Admin", groups[0].name)
+            assertEquals("", groups[0].sharedToUserId)
+            assertEquals("", groups[0].sharedToName)
+
+            // 2. TRANSPORTEURS : téléphone vidé + transporteur supprimé sur Sheet
+            db.savedCarrierDao().upsertAll(
+                listOf(
+                    SavedCarrier(name = "Ali Oubaha Transport", phone = "+33611111111", updatedAt = 999999L),
+                    SavedCarrier(name = "Transporteur Supprimé", phone = "0622222222", updatedAt = 999999L)
+                )
+            )
+            assertTrue(repo.syncCarriersFromServerInternal("https://example.com/exec", "tok"))
+            val carriers = db.savedCarrierDao().getAllCarriersSnapshot()
+            assertEquals(1, carriers.size)
+            assertEquals("Ali Oubaha Transport", carriers[0].name)
+            assertEquals("", carriers[0].phone)
+
+            // 3. DEPARTS : date/statut/transporteur modifiés + départ supprimé sur Sheet
+            db.departureGroupDao().upsertAll(
+                listOf(
+                    DepartureGroup(
+                        id = "DEP-FR-20261225",
+                        name = "Ancien",
+                        originCountry = "FRANCE",
+                        startDate = "2026-12-25",
+                        endDate = "",
+                        status = DepartureGroup.STATUS_OPEN,
+                        carrierName = "Ali Oubaha Transport",
+                        updatedAt = 999999L
+                    ),
+                    DepartureGroup(
+                        id = "DEP-DELETED",
+                        name = "Supprimé",
+                        originCountry = "MAROC",
+                        startDate = "2026-12-01",
+                        endDate = "2026-12-02",
+                        status = DepartureGroup.STATUS_IN_TRANSIT,
+                        updatedAt = 999999L
+                    )
+                )
+            )
+            assertTrue(repo.syncDeparturesFromServerInternal("https://example.com/exec", "tok"))
+            val deps = db.departureGroupDao().getAllDeparturesSnapshot()
+            assertEquals(1, deps.size)
+            assertEquals("DEP-FR-20261225", deps[0].id)
+            assertEquals("2026-12-26", deps[0].startDate)
+            assertEquals("2026-12-29", deps[0].endDate)
+            assertEquals(DepartureGroup.STATUS_IN_TRANSIT, deps[0].status)
+            assertEquals("Nouveau Transporteur", deps[0].carrierName)
         } finally {
             sessionManager.clearSession()
             db.close()

@@ -1341,118 +1341,231 @@ function onEdit(e) {
     }
 
     if (sheetName === SHEET_BONS) {
-      if (row < 2) return;
       var layout = getBonsLayout_(sheet);
-      if ((layout.updatedAt >= 0 && col === layout.updatedAt + 1) ||
-          (layout.version >= 0 && col === layout.version + 1)) {
-        return;
-      }
-      if (layout.date >= 0 && col === layout.date + 1) {
-        var normDate = formatSheetDateIso_(e.range.getValue());
-        if (normDate) {
-          sheet.getRange(row, col).setNumberFormat('@').setValue(normDate);
+      var startRow = e.range.getRow();
+      var startCol = e.range.getColumn();
+      var numRows = e.range.getNumRows();
+      var numCols = e.range.getNumColumns();
+      var rangeValues = e.range.getValues();
+      var editedCarriers = [];
+      var nowIso = formatIsoNow_();
+      var anyRowTouched = false;
+
+      for (var ro = 0; ro < numRows; ro++) {
+        var r = startRow + ro;
+        if (r < 2) continue;
+        var rowUpdated = false;
+        for (var co = 0; co < numCols; co++) {
+          var c = startCol + co;
+          if ((layout.updatedAt >= 0 && c === layout.updatedAt + 1) ||
+              (layout.version >= 0 && c === layout.version + 1)) {
+            continue;
+          }
+          var cellVal = rangeValues[ro][co];
+          rowUpdated = true;
+          if (layout.date >= 0 && c === layout.date + 1) {
+            var normDate = formatSheetDateIso_(cellVal);
+            if (normDate) {
+              sheet.getRange(r, c).setNumberFormat('@').setValue(normDate);
+            }
+          }
+          if (layout.isExternalTransport >= 0 && c === layout.isExternalTransport + 1) {
+            if (!toBool_(cellVal)) {
+              if (layout.externalCarrierName >= 0) sheet.getRange(r, layout.externalCarrierName + 1).setValue('');
+              if (layout.externalCarrierVoucherRef >= 0) sheet.getRange(r, layout.externalCarrierVoucherRef + 1).setValue('');
+              if (layout.externalCost >= 0) sheet.getRange(r, layout.externalCost + 1).setValue(0);
+            }
+          }
+          if (layout.isValidated >= 0 && c === layout.isValidated + 1) {
+            if (!toBool_(cellVal) && layout.validatedBy >= 0) {
+              sheet.getRange(r, layout.validatedBy + 1).setValue('');
+            }
+          }
+          if (layout.externalCarrierName >= 0 && c === layout.externalCarrierName + 1) {
+            var editedCarrier = String(cellVal || '').trim();
+            if (editedCarrier) {
+              editedCarriers.push(editedCarrier);
+            }
+          }
+        }
+        if (rowUpdated) {
+          anyRowTouched = true;
+          if (layout.updatedAt >= 0) {
+            sheet.getRange(r, layout.updatedAt + 1).setValue(nowIso);
+          }
+          if (layout.version >= 0) {
+            var curVer = Number(sheet.getRange(r, layout.version + 1).getValue()) || 1;
+            sheet.getRange(r, layout.version + 1).setValue(curVer + 1);
+          }
         }
       }
-      if (layout.updatedAt >= 0) {
-        sheet.getRange(row, layout.updatedAt + 1).setValue(formatIsoNow_());
-      }
-      if (layout.version >= 0) {
-        var curVer = Number(sheet.getRange(row, layout.version + 1).getValue()) || 1;
-        sheet.getRange(row, layout.version + 1).setValue(curVer + 1);
-      }
-      if (layout.externalCarrierName >= 0 && col === layout.externalCarrierName + 1) {
-        var editedCarrier = String(e.range.getValue() || '').trim();
-        if (editedCarrier) {
-          ensureCarrierSaved_(ss, editedCarrier, '');
+      if (anyRowTouched) {
+        for (var ci = 0; ci < editedCarriers.length; ci++) {
+          try { ensureCarrierSaved_(ss, editedCarriers[ci], ''); } catch (ignoredC) {}
         }
+        try { refreshDepartsStatsAndStatuses_(ss); } catch (ignoredD) {}
+        try { refreshTransporteursStats_(ss); } catch (ignoredT) {}
       }
-      refreshDepartsStatsAndStatuses_(ss);
-      refreshTransporteursStats_(ss);
       return;
     }
 
     if (sheetName === SHEET_BONS_MAROC || sheetName === SHEET_BONS_FRANCE) {
-      // Lignes 1-2 = bandeau & en-têtes
-      if (row < 3) return;
-      var trk = String(sheet.getRange(row, 1).getValue() || '').trim();
-      if (!trk) return;
+      var mStartRow = e.range.getRow();
+      var mStartCol = e.range.getColumn();
+      var mNumRows = e.range.getNumRows();
+      var mNumCols = e.range.getNumColumns();
+      var mValues = e.range.getValues();
       var bonsSheet = ss.getSheetByName(SHEET_BONS);
       if (!bonsSheet || bonsSheet.getLastRow() < 2) return;
       var bLayout = getBonsLayout_(bonsSheet);
       var bVals = bonsSheet.getDataRange().getValues();
-      var targetRow = -1;
-      var targetNorm = normalizeForMatch_(trk);
+      var rowByTracking = {};
       for (var bi = 1; bi < bVals.length; bi++) {
-        if (normalizeForMatch_(bVals[bi][bLayout.tracking]) === targetNorm) {
-          targetRow = bi + 1;
-          break;
+        var tkKey = normalizeForMatch_(bVals[bi][bLayout.tracking]);
+        if (tkKey) rowByTracking[tkKey] = bi + 1;
+      }
+      var mNowIso = formatIsoNow_();
+      var mirrorTouched = false;
+
+      for (var mro = 0; mro < mNumRows; mro++) {
+        var mr = mStartRow + mro;
+        if (mr < 3) continue; // Lignes 1-2 = bandeau & en-têtes
+        var trk = String(sheet.getRange(mr, 1).getValue() || '').trim();
+        if (!trk) continue;
+        var targetRow = rowByTracking[normalizeForMatch_(trk)] || -1;
+        if (targetRow <= 0) continue;
+        var mRowChanged = false;
+        for (var mco = 0; mco < mNumCols; mco++) {
+          var mc = mStartCol + mco;
+          if (mc > BONS_HEADERS.length) continue;
+          var editedVal = mValues[mro][mco];
+          if (mc === 2) {
+            var isoMirror = formatSheetDateIso_(editedVal);
+            if (isoMirror) {
+              sheet.getRange(mr, mc).setNumberFormat('@').setValue(isoMirror);
+              bonsSheet.getRange(targetRow, bLayout.date + 1).setNumberFormat('@').setValue(isoMirror);
+              mRowChanged = true;
+            } else if (String(editedVal === null || editedVal === undefined ? '' : editedVal).trim() === '') {
+              bonsSheet.getRange(targetRow, bLayout.date + 1).setValue('');
+              mRowChanged = true;
+            }
+          } else {
+            var destCol = findBonsColumnForCanonicalIndex_(bLayout, mc - 1);
+            if (destCol >= 0) {
+              bonsSheet.getRange(targetRow, destCol + 1).setValue(editedVal);
+              mRowChanged = true;
+              if (destCol === bLayout.isExternalTransport && !toBool_(editedVal)) {
+                if (bLayout.externalCarrierName >= 0) {
+                  bonsSheet.getRange(targetRow, bLayout.externalCarrierName + 1).setValue('');
+                  sheet.getRange(mr, 28).setValue('');
+                }
+                if (bLayout.externalCarrierVoucherRef >= 0) {
+                  bonsSheet.getRange(targetRow, bLayout.externalCarrierVoucherRef + 1).setValue('');
+                  sheet.getRange(mr, 29).setValue('');
+                }
+                if (bLayout.externalCost >= 0) {
+                  bonsSheet.getRange(targetRow, bLayout.externalCost + 1).setValue(0);
+                  sheet.getRange(mr, 30).setValue(0);
+                }
+              }
+              if (destCol === bLayout.isValidated && !toBool_(editedVal)) {
+                if (bLayout.validatedBy >= 0) {
+                  bonsSheet.getRange(targetRow, bLayout.validatedBy + 1).setValue('');
+                  sheet.getRange(mr, 23).setValue('');
+                }
+              }
+            }
+          }
+        }
+        if (mRowChanged) {
+          mirrorTouched = true;
+          if (bLayout.updatedAt >= 0) {
+            bonsSheet.getRange(targetRow, bLayout.updatedAt + 1).setValue(mNowIso);
+          }
+          if (bLayout.version >= 0) {
+            var vNum = Number(bonsSheet.getRange(targetRow, bLayout.version + 1).getValue()) || 1;
+            bonsSheet.getRange(targetRow, bLayout.version + 1).setValue(vNum + 1);
+          }
         }
       }
-      if (targetRow > 0 && col <= BONS_HEADERS.length) {
-        var editedVal = e.range.getValue();
-        if (col === 2) {
-          var isoMirror = formatSheetDateIso_(editedVal);
-          if (isoMirror) {
-            e.range.setNumberFormat('@').setValue(isoMirror);
-            bonsSheet.getRange(targetRow, bLayout.date + 1).setNumberFormat('@').setValue(isoMirror);
-          }
-        } else {
-          var destCol = findBonsColumnForCanonicalIndex_(bLayout, col - 1);
-          if (destCol >= 0) {
-            bonsSheet.getRange(targetRow, destCol + 1).setValue(editedVal);
-          }
-        }
-        if (bLayout.updatedAt >= 0) {
-          bonsSheet.getRange(targetRow, bLayout.updatedAt + 1).setValue(formatIsoNow_());
-        }
-        if (bLayout.version >= 0) {
-          var vNum = Number(bonsSheet.getRange(targetRow, bLayout.version + 1).getValue()) || 1;
-          bonsSheet.getRange(targetRow, bLayout.version + 1).setValue(vNum + 1);
-        }
-        refreshDepartsStatsAndStatuses_(ss);
-        refreshTransporteursStats_(ss);
+      if (mirrorTouched) {
+        try { refreshDepartsStatsAndStatuses_(ss); } catch (ignoredMd) {}
+        try { refreshTransporteursStats_(ss); } catch (ignoredMt) {}
       }
       return;
     }
 
     if (sheetName === SHEET_DEPARTS) {
-      if (row < 2 || col === 19) return;
-      var depRow = sheet.getRange(row, 1, 1, DEPARTS_HEADERS.length).getValues()[0];
-      if (!String(depRow[0] || '').trim()) return;
-      var origin = String(depRow[2] || 'MAROC').trim().toUpperCase();
-      var startIso = formatSheetDateIso_(depRow[3]);
-      var endIso = formatSheetDateIso_(depRow[4]);
-      var rawStatus = String(depRow[5] || 'OUVERT').trim().toUpperCase();
-      var isOpen = (rawStatus === 'OUVERT');
-      if (startIso) {
-        sheet.getRange(row, 4).setNumberFormat('@').setValue(startIso);
+      var dStartRow = e.range.getRow();
+      var dStartCol = e.range.getColumn();
+      var dNumRows = e.range.getNumRows();
+      var dNumCols = e.range.getNumColumns();
+      var depTouched = false;
+      var dNowMs = Date.now();
+      for (var dro = 0; dro < dNumRows; dro++) {
+        var dr = dStartRow + dro;
+        if (dr < 2) continue;
+        if (dNumCols === 1 && dStartCol === 19) continue;
+        var depRow = sheet.getRange(dr, 1, 1, DEPARTS_HEADERS.length).getValues()[0];
+        if (!String(depRow[0] || '').trim()) continue;
+        var origin = String(depRow[2] || 'MAROC').trim().toUpperCase();
+        var startIso = formatSheetDateIso_(depRow[3]);
+        var endIso = formatSheetDateIso_(depRow[4]);
+        var rawStatus = String(depRow[5] || 'OUVERT').trim().toUpperCase();
+        var isOpen = (rawStatus === 'OUVERT');
+        if (startIso) {
+          sheet.getRange(dr, 4).setNumberFormat('@').setValue(startIso);
+        }
+        if (isOpen) {
+          sheet.getRange(dr, 5).setValue('');
+        } else if (endIso) {
+          sheet.getRange(dr, 5).setNumberFormat('@').setValue(endIso);
+        }
+        var newName = buildDepartureName_(origin, startIso, isOpen ? '' : endIso, isOpen);
+        sheet.getRange(dr, 2).setValue(newName);
+        var depStats = computeDepartureStatsFromBons_(ss, String(depRow[14] || '[]'));
+        var effectiveStatus = resolveEffectiveDepartureStatus_(rawStatus, depStats);
+        sheet.getRange(dr, 6).setValue(effectiveStatus);
+        sheet.getRange(dr, 7, 1, 8).setValues([[
+          depStats.count, depStats.colis, depStats.weight,
+          depStats.ca, depStats.collected, depStats.remaining, depStats.extCost, depStats.margin
+        ]]);
+        sheet.getRange(dr, 19).setValue(dNowMs);
+        depTouched = true;
       }
-      if (endIso) {
-        sheet.getRange(row, 5).setNumberFormat('@').setValue(isOpen ? '' : endIso);
+      if (depTouched) {
+        try { styleDepartsSheet_(ss); } catch (ignoredDs) {}
       }
-      var newName = buildDepartureName_(origin, startIso, isOpen ? '' : endIso, isOpen);
-      sheet.getRange(row, 2).setValue(newName);
-      var depStats = computeDepartureStatsFromBons_(ss, String(depRow[14] || '[]'));
-      var effectiveStatus = resolveEffectiveDepartureStatus_(rawStatus, depStats);
-      sheet.getRange(row, 6).setValue(effectiveStatus);
-      sheet.getRange(row, 7, 1, 8).setValues([[
-        depStats.count, depStats.colis, depStats.weight,
-        depStats.ca, depStats.collected, depStats.remaining, depStats.extCost, depStats.margin
-      ]]);
-      sheet.getRange(row, 19).setValue(Date.now());
-      styleDepartsSheet_(ss);
       return;
     }
 
     if (sheetName === SHEET_GROUPES) {
-      if (row < 2 || col === 10) return;
-      sheet.getRange(row, 10).setValue(Date.now());
+      var gStartRow = e.range.getRow();
+      var gStartCol = e.range.getColumn();
+      var gNumRows = e.range.getNumRows();
+      var gNumCols = e.range.getNumColumns();
+      if (gNumCols === 1 && gStartCol === 10) return;
+      var gNowMs = Date.now();
+      for (var gro = 0; gro < gNumRows; gro++) {
+        var gr = gStartRow + gro;
+        if (gr < 2) continue;
+        sheet.getRange(gr, 10).setValue(gNowMs);
+      }
       return;
     }
 
     if (sheetName === SHEET_TRANSPORTEURS) {
-      if (row < 2 || col === 10) return;
-      sheet.getRange(row, 10).setValue(formatIsoNow_());
+      var tStartRow = e.range.getRow();
+      var tStartCol = e.range.getColumn();
+      var tNumRows = e.range.getNumRows();
+      var tNumCols = e.range.getNumColumns();
+      if (tNumCols === 1 && tStartCol === 10) return;
+      var tNowIso = formatIsoNow_();
+      for (var tro = 0; tro < tNumRows; tro++) {
+        var tr = tStartRow + tro;
+        if (tr < 2) continue;
+        sheet.getRange(tr, 10).setValue(tNowIso);
+      }
       return;
     }
   } catch (err) {
@@ -1523,7 +1636,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.12.0',
+    version: '2.12.2',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1544,9 +1657,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.12.0',
+        version: '2.12.2',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.12.0 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.12.2 • PIN 4 chiffres)'
       });
     }
 
@@ -3045,9 +3158,9 @@ function rowToVoucher_(r, layout) {
     retrievalCode: formatCellString_(get(layout.retrievalCode)),
     pickupCin: formatCellString_(get(layout.pickupCin)).toUpperCase(),
     isExternalTransport: toBool_(get(layout.isExternalTransport)),
-    externalCarrierName: String(get(layout.externalCarrierName) || ''),
-    externalCarrierVoucherRef: formatCellString_(get(layout.externalCarrierVoucherRef)),
-    externalCost: roundCurrency_(parseMoneySafe_(get(layout.externalCost)) / divisor),
+    externalCarrierName: toBool_(get(layout.isExternalTransport)) ? String(get(layout.externalCarrierName) || '').trim() : '',
+    externalCarrierVoucherRef: toBool_(get(layout.isExternalTransport)) ? formatCellString_(get(layout.externalCarrierVoucherRef)) : '',
+    externalCost: toBool_(get(layout.isExternalTransport)) ? roundCurrency_(parseMoneySafe_(get(layout.externalCost)) / divisor) : 0,
     detailArticles: isLegacyDh ? convertDetailArticlesDhToEuro_(rawDetail) : rawDetail,
     userId: String(get(layout.userId) || ''),
     createdAt: formatCellString_(get(layout.createdAt)),

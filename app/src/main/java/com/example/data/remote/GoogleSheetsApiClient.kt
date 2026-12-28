@@ -519,14 +519,17 @@ class GoogleSheetsApiClient(
     }
 
     fun parseVoucherFromJson(obj: JSONObject, existingLocal: Voucher? = null): Voucher {
-        val tracking = obj.optString("trackingNumber", existingLocal?.trackingNumber ?: "").trim()
-        val destCity = obj.optString("destinationCity", existingLocal?.destinationCity ?: "Casablanca").ifBlank { "Casablanca" }
-        val depCity = obj.optString("departureCity", existingLocal?.departureCity ?: "Casablanca").ifBlank { "Casablanca" }
-        val status = obj.optString("status", existingLocal?.status ?: "EN_ATTENTE").ifBlank { "EN_ATTENTE" }
-        val detailArticles = obj.optString("detailArticles", "")
+        val tracking = safeOptString(obj, "trackingNumber", existingLocal?.trackingNumber ?: "").trim()
+        val destCity = safeOptString(obj, "destinationCity", existingLocal?.destinationCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
+        val depCity = safeOptString(obj, "departureCity", existingLocal?.departureCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
+        val status = safeOptString(obj, "status", existingLocal?.status ?: "EN_ATTENTE").trim().ifBlank { "EN_ATTENTE" }
+        val detailArticles = safeOptString(obj, "detailArticles", "")
 
         val parsedItems = Voucher.parseItemsFromSheetDetail(detailArticles, status)
         val itemsJson = when {
+            obj.has("detailArticles") -> {
+                if (parsedItems.isNotEmpty()) Voucher.serializeItems(parsedItems) else "[]"
+            }
             parsedItems.isNotEmpty() -> Voucher.serializeItems(parsedItems)
             existingLocal != null && existingLocal.itemsJson != "[]" -> existingLocal.itemsJson
             else -> "[]"
@@ -538,12 +541,20 @@ class GoogleSheetsApiClient(
         val deterministicId = existingLocal?.id
             ?: UUID.nameUUIDFromBytes("loyalis-sheet-$tracking".lowercase().toByteArray()).toString()
 
+        val rawDate = safeOptString(obj, "date", existingLocal?.date ?: "")
+        val normalizedDate = if (obj.has("date")) {
+            if (rawDate.isBlank()) "" else com.example.data.model.DepartureGroup.normalizeIsoDate(rawDate).ifBlank { rawDate.trim() }
+        } else {
+            com.example.data.model.DepartureGroup.normalizeIsoDate(existingLocal?.date ?: "")
+                .ifBlank { existingLocal?.date ?: "" }
+        }
+
         val createdEpoch = existingLocal?.createdAt ?: parseDateAndTimeMillis(
-            obj.optString("date", ""),
-            obj.optString("heureCreation", "")
+            normalizedDate,
+            safeOptString(obj, "heureCreation", "")
         )
 
-        val serverCreator = obj.optString("createdByName", "").trim()
+        val serverCreator = safeOptString(obj, "createdByName", "").trim()
         val resolvedHistoryJson = run {
             val baseHistory = (existingLocal?.historyJson ?: "[]").ifBlank { "[]" }
             if (serverCreator.isBlank()) {
@@ -580,102 +591,163 @@ class GoogleSheetsApiClient(
             }
         }
 
+        val rawCurr = safeOptString(obj, "currency", "").trim().uppercase()
+        val isLegacyDh = rawCurr in setOf("DH", "DHS", "MAD")
+        val isExt = parseExternalTransportFlag(obj, existingLocal)
+        val isValidated = parseSheetBoolean(obj, "isValidated", existingLocal?.isValidated ?: false)
         return Voucher(
             id = deterministicId,
             trackingNumber = tracking,
             sequenceNumber = seqNum,
-            date = com.example.data.model.DepartureGroup.normalizeIsoDate(
-                obj.optString("date", "")
-            ).ifBlank { obj.optString("date", existingLocal?.date ?: "") },
+            date = normalizedDate,
             createdAt = createdEpoch,
             updatedAt = System.currentTimeMillis(),
-            senderName = obj.optString("senderName", existingLocal?.senderName ?: ""),
-            senderCin = obj.optString("senderCin", existingLocal?.senderCin ?: ""),
-            senderPhone = obj.optString("senderPhone", existingLocal?.senderPhone ?: ""),
-            senderAddress = obj.optString("senderAddress", existingLocal?.senderAddress ?: ""),
-            recipientName = obj.optString("recipientName", existingLocal?.recipientName ?: ""),
+            senderName = safeOptString(obj, "senderName", existingLocal?.senderName ?: ""),
+            senderCin = safeOptString(obj, "senderCin", existingLocal?.senderCin ?: ""),
+            senderPhone = safeOptString(obj, "senderPhone", existingLocal?.senderPhone ?: ""),
+            senderAddress = safeOptString(obj, "senderAddress", existingLocal?.senderAddress ?: ""),
+            recipientName = safeOptString(obj, "recipientName", existingLocal?.recipientName ?: ""),
             recipientDestination = destCity,
-            recipientPhone = obj.optString("recipientPhone", existingLocal?.recipientPhone ?: ""),
-            recipientAddress = obj.optString("recipientAddress", existingLocal?.recipientAddress ?: ""),
+            recipientPhone = safeOptString(obj, "recipientPhone", existingLocal?.recipientPhone ?: ""),
+            recipientAddress = safeOptString(obj, "recipientAddress", existingLocal?.recipientAddress ?: ""),
             isStudent = false,
             departureCity = depCity,
             destinationCity = destCity,
             itemsJson = run {
-                val rawCurrency = obj.optString("currency", "").trim().uppercase()
-                if (rawCurrency in setOf("DH", "DHS", "MAD") && itemsJson.isNotBlank() && itemsJson != "[]") {
-                    val temp = Voucher.parseItemsFromSheetDetail(obj.optString("detailArticles", ""), status)
+                if (isLegacyDh && itemsJson.isNotBlank() && itemsJson != "[]") {
+                    val temp = Voucher.parseItemsFromSheetDetail(detailArticles, status)
                     if (temp.isNotEmpty()) {
                         Voucher.serializeItems(temp.map { it.copy(price = Voucher.roundCurrency(it.price / Voucher.DH_PER_EURO)) })
                     } else itemsJson
                 } else itemsJson
             },
-            totalColis = obj.optInt("totalColis", existingLocal?.totalColis ?: 1).coerceAtLeast(1),
-            totalWeightKg = obj.optDouble("totalWeightKg", existingLocal?.totalWeightKg ?: 0.0),
+            totalColis = safeOptInt(obj, "totalColis", existingLocal?.totalColis ?: 1).coerceAtLeast(1),
+            totalWeightKg = safeOptDouble(obj, "totalWeightKg", existingLocal?.totalWeightKg ?: 0.0),
             totalPrice = run {
-                val raw = obj.optDouble("totalPrice", existingLocal?.totalPrice ?: 0.0)
-                val rawCurr = obj.optString("currency", "").trim().uppercase()
-                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+                val raw = safeOptDouble(obj, "totalPrice", existingLocal?.totalPrice ?: 0.0)
+                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
             },
             currency = Voucher.CURRENCY_EUR,
-            paymentStatus = obj.optString("paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE"),
+            paymentStatus = safeOptString(obj, "paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE").trim().ifBlank { "NON_PAYE" },
             advanceAmount = run {
-                val raw = obj.optDouble("advanceAmount", existingLocal?.advanceAmount ?: 0.0)
-                val rawCurr = obj.optString("currency", "").trim().uppercase()
-                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+                val raw = safeOptDouble(obj, "advanceAmount", existingLocal?.advanceAmount ?: 0.0)
+                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
             },
             remainingAmount = run {
-                val raw = obj.optDouble("remainingAmount", existingLocal?.remainingAmount ?: 0.0)
-                val rawCurr = obj.optString("currency", "").trim().uppercase()
-                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+                val raw = safeOptDouble(obj, "remainingAmount", existingLocal?.remainingAmount ?: 0.0)
+                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
             },
-            paymentMethod = obj.optString("paymentMethod", existingLocal?.paymentMethod ?: "ESPECES"),
+            paymentMethod = safeOptString(obj, "paymentMethod", existingLocal?.paymentMethod ?: "ESPECES").trim().ifBlank { "ESPECES" },
             status = status,
-            isValidated = obj.optBoolean("isValidated", existingLocal?.isValidated ?: false),
-            validatedBy = obj.optString("validatedBy", existingLocal?.validatedBy ?: ""),
-            validatedAt = existingLocal?.validatedAt,
-            validationNotes = existingLocal?.validationNotes ?: "",
+            isValidated = isValidated,
+            validatedBy = safeOptString(obj, "validatedBy", existingLocal?.validatedBy ?: "").trim(),
+            validatedAt = if (isValidated) existingLocal?.validatedAt else null,
+            validationNotes = if (isValidated) (existingLocal?.validationNotes ?: "") else "",
             bonReelPhotoUri = run {
-                val remoteBon = obj.optString("bonReelPhotoUri", "").trim()
+                val remoteBon = safeOptString(obj, "bonReelPhotoUri", "").trim()
                 val localBon = existingLocal?.bonReelPhotoUri?.trim()
+                val hasLocalPending = !localBon.isNullOrBlank() &&
+                    !com.example.util.PhotoStorageHelper.isRemoteUrl(localBon) &&
+                    java.io.File(localBon).exists()
                 when {
                     com.example.util.PhotoStorageHelper.isRemoteUrl(remoteBon) -> remoteBon
+                    hasLocalPending -> localBon
+                    obj.has("bonReelPhotoUri") -> null
                     !localBon.isNullOrBlank() -> localBon
                     else -> null
                 }
             },
             casePhotosJson = run {
-                val remoteList = com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
-                    obj.optString("casePhotosJson", "[]")
-                ).filter { com.example.util.PhotoStorageHelper.isRemoteUrl(it) }
+                val remoteList = if (obj.has("casePhotosJson")) {
+                    com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
+                        safeOptString(obj, "casePhotosJson", "[]")
+                    ).filter { com.example.util.PhotoStorageHelper.isRemoteUrl(it) }
+                } else {
+                    com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
+                        existingLocal?.casePhotosJson ?: "[]"
+                    ).filter { com.example.util.PhotoStorageHelper.isRemoteUrl(it) }
+                }
                 val localPending = com.example.util.PhotoStorageHelper.parseParcelPhotoPaths(
                     existingLocal?.casePhotosJson ?: "[]"
                 ).filter { !com.example.util.PhotoStorageHelper.isRemoteUrl(it) && java.io.File(it).exists() }
                 com.example.util.PhotoStorageHelper.mergePhotoPaths(remoteList, localPending)
             },
-            isExternalTransport = obj.optBoolean("isExternalTransport", existingLocal?.isExternalTransport ?: false),
-            externalCarrierName = obj.optString("externalCarrierName", existingLocal?.externalCarrierName ?: ""),
-            externalCarrierPhone = existingLocal?.externalCarrierPhone ?: "",
-            externalCarrierVoucherRef = obj.optString("externalCarrierVoucherRef", existingLocal?.externalCarrierVoucherRef ?: ""),
-            externalCost = run {
-                val raw = obj.optDouble("externalCost", existingLocal?.externalCost ?: 0.0)
-                val rawCurr = obj.optString("currency", "").trim().uppercase()
-                if (rawCurr in setOf("DH", "DHS", "MAD")) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
-            },
-            externalPaymentStatus = existingLocal?.externalPaymentStatus ?: "UNPAID",
-            retrievalCode = obj.optString("retrievalCode", existingLocal?.retrievalCode ?: ""),
-            pickupCin = obj.optString("pickupCin", existingLocal?.pickupCin ?: ""),
-            remarks = obj.optString("remarks", existingLocal?.remarks ?: ""),
+            isExternalTransport = isExt,
+            externalCarrierName = if (isExt) {
+                safeOptString(obj, "externalCarrierName", existingLocal?.externalCarrierName ?: "").trim()
+            } else "",
+            externalCarrierPhone = if (isExt) {
+                existingLocal?.externalCarrierPhone ?: ""
+            } else "",
+            externalCarrierVoucherRef = if (isExt) {
+                safeOptString(obj, "externalCarrierVoucherRef", existingLocal?.externalCarrierVoucherRef ?: "").trim()
+            } else "",
+            externalCost = if (isExt) {
+                val safeRaw = safeOptDouble(obj, "externalCost", existingLocal?.externalCost ?: 0.0)
+                if (isLegacyDh) Voucher.roundCurrency(safeRaw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(safeRaw)
+            } else 0.0,
+            externalPaymentStatus = if (isExt) {
+                existingLocal?.externalPaymentStatus ?: "UNPAID"
+            } else "UNPAID",
+            retrievalCode = safeOptString(obj, "retrievalCode", existingLocal?.retrievalCode ?: ""),
+            pickupCin = safeOptString(obj, "pickupCin", existingLocal?.pickupCin ?: ""),
+            remarks = safeOptString(obj, "remarks", existingLocal?.remarks ?: ""),
             historyJson = resolvedHistoryJson,
-            userId = obj.optString("userId", existingLocal?.userId ?: ""),
-            serverCreatedAt = obj.optString("createdAt", existingLocal?.serverCreatedAt ?: ""),
-            serverUpdatedAt = obj.optString("updatedAt", existingLocal?.serverUpdatedAt ?: ""),
-            updatedByUserId = obj.optString("updatedByUserId", existingLocal?.updatedByUserId ?: ""),
+            userId = safeOptString(obj, "userId", existingLocal?.userId ?: ""),
+            serverCreatedAt = safeOptString(obj, "createdAt", existingLocal?.serverCreatedAt ?: ""),
+            serverUpdatedAt = safeOptString(obj, "updatedAt", existingLocal?.serverUpdatedAt ?: ""),
+            updatedByUserId = safeOptString(obj, "updatedByUserId", existingLocal?.updatedByUserId ?: ""),
             version = obj.optLong("version", existingLocal?.version ?: 1L).coerceAtLeast(1L),
             syncStatus = Voucher.SYNC_STATUS_SYNCED,
             pendingRequestId = "",
             syncError = "",
-            amountsHidden = obj.optBoolean("amountsHidden", false)
+            amountsHidden = parseSheetBoolean(obj, "amountsHidden", false)
         )
+    }
+
+    private fun safeOptString(obj: JSONObject, key: String, fallback: String): String {
+        if (!obj.has(key)) return fallback
+        if (obj.isNull(key)) return ""
+        return obj.optString(key, "")
+    }
+
+    private fun safeOptDouble(obj: JSONObject, key: String, fallback: Double): Double {
+        if (!obj.has(key)) return fallback
+        if (obj.isNull(key)) return 0.0
+        val parsed = when (val raw = obj.opt(key)) {
+            is Number -> raw.toDouble()
+            is String -> raw.trim().replace(" ", "").replace(',', '.').toDoubleOrNull() ?: 0.0
+            else -> 0.0
+        }
+        return if (parsed.isNaN() || parsed.isInfinite()) 0.0 else parsed
+    }
+
+    private fun safeOptInt(obj: JSONObject, key: String, fallback: Int): Int {
+        if (!obj.has(key)) return fallback
+        if (obj.isNull(key)) return 1
+        return when (val raw = obj.opt(key)) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().replace(',', '.').toDoubleOrNull()?.toInt() ?: 1
+            else -> 1
+        }
+    }
+
+    private fun parseSheetBoolean(obj: JSONObject, key: String, fallback: Boolean): Boolean {
+        if (!obj.has(key)) return fallback
+        if (obj.isNull(key)) return false
+        return when (val raw = obj.opt(key)) {
+            is Boolean -> raw
+            is Number -> raw.toInt() != 0
+            is String -> when (raw.trim().uppercase()) {
+                "TRUE", "OUI", "1", "YES", "VRAI", "ACTIF", "ACTIVE", "OK", "X" -> true
+                else -> false
+            }
+            else -> false
+        }
+    }
+
+    private fun parseExternalTransportFlag(obj: JSONObject, existingLocal: Voucher?): Boolean {
+        return parseSheetBoolean(obj, "isExternalTransport", existingLocal?.isExternalTransport ?: false)
     }
 
     private fun parseDateAndTimeMillis(dateStr: String, timeStr: String): Long {
@@ -842,12 +914,12 @@ class GoogleSheetsApiClient(
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val name = obj.optString("name", "").trim()
+                    val name = safeOptString(obj, "name", "").trim()
                     if (name.isBlank()) continue
                     add(
                         com.example.data.model.SavedCarrier(
                             name = name,
-                            phone = obj.optString("phone", "").trim(),
+                            phone = safeOptString(obj, "phone", "").trim(),
                             updatedAt = System.currentTimeMillis()
                         )
                     )
@@ -898,16 +970,16 @@ class GoogleSheetsApiClient(
 
     private fun parseDeliveryGroup(obj: JSONObject): com.example.data.model.DeliveryGroup {
         return com.example.data.model.DeliveryGroup(
-            id = obj.optString("id", UUID.randomUUID().toString()).trim(),
-            name = obj.optString("name", "Groupe").trim(),
-            ownerUserId = obj.optString("ownerUserId", "").trim(),
-            voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
-            trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
+            id = safeOptString(obj, "id", UUID.randomUUID().toString()).trim(),
+            name = safeOptString(obj, "name", "Groupe").trim().ifBlank { "Groupe" },
+            ownerUserId = safeOptString(obj, "ownerUserId", "").trim(),
+            voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
-            sentByName = obj.optString("sentByName", "").trim(),
-            sharedToUserId = obj.optString("sharedToUserId", "").trim(),
-            sharedToName = obj.optString("sharedToName", "").trim()
+            sentByName = safeOptString(obj, "sentByName", "").trim(),
+            sharedToUserId = safeOptString(obj, "sharedToUserId", "").trim(),
+            sharedToName = safeOptString(obj, "sharedToName", "").trim()
         )
     }
 
@@ -930,17 +1002,17 @@ class GoogleSheetsApiClient(
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
         val origin = com.example.data.model.DepartureGroup.normalizeOrigin(
-            obj.optString("originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
+            safeOptString(obj, "originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
         )
-        val status = obj.optString("status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase()
+        val status = safeOptString(obj, "status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase()
         val isOpen = status == com.example.data.model.DepartureGroup.STATUS_OPEN
         val startDate = com.example.data.model.DepartureGroup.normalizeIsoDate(
-            obj.optString("startDate", "")
+            safeOptString(obj, "startDate", "")
         ).ifBlank { com.example.data.model.DepartureGroup.todayIso() }
         val endDate = if (isOpen) "" else com.example.data.model.DepartureGroup.normalizeIsoDate(
-            obj.optString("endDate", "")
+            safeOptString(obj, "endDate", "")
         )
-        val rawName = obj.optString("name", "").trim()
+        val rawName = safeOptString(obj, "name", "").trim()
         val finalName = rawName.ifBlank {
             com.example.data.model.DepartureGroup.buildDepartureName(origin, startDate, endDate, isOpen)
         }
@@ -950,19 +1022,19 @@ class GoogleSheetsApiClient(
             else -> com.example.data.model.DepartureGroup.STATUS_IN_TRANSIT
         }
         return com.example.data.model.DepartureGroup(
-            id = obj.optString("id", UUID.randomUUID().toString()).trim(),
+            id = safeOptString(obj, "id", UUID.randomUUID().toString()).trim(),
             name = finalName,
             originCountry = origin,
             startDate = startDate,
             endDate = endDate,
             status = normalizedStatus,
-            voucherIdsJson = obj.optString("voucherIdsJson", "[]").ifBlank { "[]" },
-            trackingNumbersJson = obj.optString("trackingNumbersJson", "[]").ifBlank { "[]" },
-            createdBy = obj.optString("createdBy", "").trim(),
+            voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
+            createdBy = safeOptString(obj, "createdBy", "").trim(),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
             closedAt = obj.optLong("closedAt", 0L),
-            carrierName = obj.optString("carrierName", "").trim()
+            carrierName = safeOptString(obj, "carrierName", "").trim()
         )
     }
 }

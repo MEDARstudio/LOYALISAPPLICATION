@@ -21,4 +21,7 @@ interface SavedCarrierDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(carriers: List<SavedCarrier>)
+
+    @Query("DELETE FROM saved_carriers WHERE name = :name")
+    suspend fun deleteCarrierByName(name: String)
 }

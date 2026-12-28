@@ -391,10 +391,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Actualisation périodique automatique toutes les 45 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
+        // Actualisation périodique automatique toutes les 20 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
         viewModelScope.launch {
             while (isActive) {
-                delay(45_000L)
+                delay(20_000L)
                 if (_currentSession.value != null &&
                     networkStatus.value == NetworkStatus.ONLINE &&
                     !isSheetsSyncing.value &&
@@ -402,6 +402,22 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 ) {
                     syncGoogleSheetsNow(silent = true)
                     checkForAppUpdate(manual = false)
+                }
+            }
+        }
+
+        // Maintenir la fiche détail ouverte (activeVoucher) synchronisée en direct avec les mises à jour Sheet
+        viewModelScope.launch {
+            repository.allVouchers.collect { latestList ->
+                val current = activeVoucher.value ?: return@collect
+                val updated = latestList.firstOrNull { it.id == current.id }
+                    ?: latestList.firstOrNull { it.trackingNumber.equals(current.trackingNumber, ignoreCase = true) }
+                if (updated == null) {
+                    if (current.syncStatus == Voucher.SYNC_STATUS_SYNCED) {
+                        activeVoucher.value = null
+                    }
+                } else if (updated != current) {
+                    activeVoucher.value = updated
                 }
             }
         }
