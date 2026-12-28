@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.app.DatePickerDialog
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.ContactsContract
 import com.example.data.model.DepartureGroup
 import java.util.Calendar
 import java.util.Locale
@@ -62,6 +65,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Payments
@@ -259,6 +263,71 @@ fun VoucherFormScreen(
     var recipientPhone by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientPhone?.ifBlank { "+212 " } ?: "+212 ") }
     var recipientAddress by remember(editingVoucher) { mutableStateOf(editingVoucher?.recipientAddress ?: "") }
     var isSamePersonAsSender by remember { mutableStateOf(false) }
+
+    fun readPickedContact(data: Intent?): Pair<String, String>? {
+        val uri = data?.data ?: return null
+        return try {
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+            )
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val rawNumber = cursor.getString(0).orEmpty().trim().replace(Regex("\\s+"), " ")
+                    val rawName = cursor.getString(1).orEmpty().trim()
+                    if (rawNumber.isNotBlank()) rawNumber to rawName else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    val senderContactPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = readPickedContact(result.data)
+            if (picked != null) {
+                senderPhone = picked.first
+                if (isSamePersonAsSender) recipientPhone = picked.first
+                if (senderName.isBlank() && picked.second.isNotBlank()) {
+                    senderName = picked.second
+                    if (isSamePersonAsSender) recipientName = picked.second
+                }
+            } else {
+                viewModel.showToast("Aucun numéro trouvé pour ce contact.")
+            }
+        }
+    }
+
+    val recipientContactPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = readPickedContact(result.data)
+            if (picked != null) {
+                recipientPhone = picked.first
+                if (isSamePersonAsSender && picked.first != senderPhone) {
+                    isSamePersonAsSender = false
+                }
+                if (recipientName.isBlank() && picked.second.isNotBlank()) {
+                    recipientName = picked.second
+                }
+            } else {
+                viewModel.showToast("Aucun numéro trouvé pour ce contact.")
+            }
+        }
+    }
+
+    fun launchContactPicker(isSender: Boolean) {
+        try {
+            val intent = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+            if (isSender) senderContactPicker.launch(intent) else recipientContactPicker.launch(intent)
+        } catch (_: Exception) {
+            viewModel.showToast("Impossible d'ouvrir les contacts sur cet appareil.")
+        }
+    }
 
     // 5. Colis, Poids & Tarification (100% Euro € uniquement)
     val selectedCurrency = Voucher.CURRENCY_EUR
@@ -1134,30 +1203,40 @@ fun VoucherFormScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = senderCin,
-                        onValueChange = { senderCin = it },
-                        label = { Text("N° CIN Expéditeur") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                OutlinedTextField(
+                    value = senderCin,
+                    onValueChange = { senderCin = it },
+                    label = { Text("N° CIN Expéditeur (facultatif)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-                    OutlinedTextField(
-                        value = senderPhone,
-                        onValueChange = {
-                            senderPhone = it
-                            if (isSamePersonAsSender) recipientPhone = it
-                        },
-                        label = { Text("Téléphone Expéditeur") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                }
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = senderPhone,
+                    onValueChange = {
+                        senderPhone = it
+                        if (isSamePersonAsSender) recipientPhone = it
+                    },
+                    label = { Text("Téléphone Expéditeur") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { launchContactPicker(isSender = true) },
+                            modifier = Modifier.testTag("pick_sender_contact_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Contacts,
+                                contentDescription = "Importer le numéro expéditeur depuis les contacts",
+                                tint = SafetyOrange,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -1253,6 +1332,19 @@ fun VoucherFormScreen(
                     label = { Text("Téléphone Destinataire") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { launchContactPicker(isSender = false) },
+                            modifier = Modifier.testTag("pick_recipient_contact_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Contacts,
+                                contentDescription = "Importer le numéro destinataire depuis les contacts",
+                                tint = SafetyOrange,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
 

@@ -1544,6 +1544,65 @@ class GoogleSheetsSyncTest {
             assertEquals("2026-12-29", deps[0].endDate)
             assertEquals(DepartureGroup.STATUS_IN_TRANSIT, deps[0].status)
             assertEquals("Nouveau Transporteur", deps[0].carrierName)
+
+            // 4. Dates lisibles "yyyy-MM-dd HH:mm:ss" + Clôturé Le vide pour départ OUVERT
+            val readableInterceptor = Interceptor { chain ->
+                val buf = Buffer()
+                chain.request().body?.writeTo(buf)
+                val action = JSONObject(buf.readUtf8()).optString("action")
+                val json = when (action) {
+                    "listDepartures" -> JSONObject()
+                        .put("success", true)
+                        .put(
+                            "departures",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "DEP-READABLE")
+                                    .put("originCountry", "MAROC")
+                                    .put("startDate", "2026-12-27")
+                                    .put("endDate", "")
+                                    .put("status", "OUVERT")
+                                    .put("createdAt", "2026-12-27 09:15:30")
+                                    .put("updatedAt", "2026-12-28 10:20:45")
+                                    .put("closedAt", "")
+                            )
+                        )
+                    "listDeliveryGroups" -> JSONObject()
+                        .put("success", true)
+                        .put(
+                            "groups",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "GRP-READABLE")
+                                    .put("name", "Tournée Test")
+                                    .put("ownerUserId", "USR-001")
+                                    .put("createdAt", "2026-12-27 08:00:00")
+                                    .put("updatedAt", "2026-12-28 11:05:10")
+                            )
+                        )
+                    else -> JSONObject().put("success", false)
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toString().toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            val readableClient = GoogleSheetsApiClient(OkHttpClient.Builder().addInterceptor(readableInterceptor).build())
+            val depRes = readableClient.listDepartures("https://example.com/exec", "tok")
+            assertTrue(depRes is ApiResponse.Success)
+            val parsedDep = (depRes as ApiResponse.Success).data.single()
+            assertTrue(parsedDep.createdAt > 0L)
+            assertTrue(parsedDep.updatedAt > parsedDep.createdAt)
+            assertEquals(0L, parsedDep.closedAt)
+
+            val grpRes = readableClient.listDeliveryGroups("https://example.com/exec", "tok")
+            assertTrue(grpRes is ApiResponse.Success)
+            val parsedGrp = (grpRes as ApiResponse.Success).data.single()
+            assertTrue(parsedGrp.createdAt > 0L)
+            assertTrue(parsedGrp.updatedAt > parsedGrp.createdAt)
         } finally {
             sessionManager.clearSession()
             db.close()

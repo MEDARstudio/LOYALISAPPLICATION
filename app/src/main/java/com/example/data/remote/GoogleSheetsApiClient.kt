@@ -968,15 +968,63 @@ class GoogleSheetsApiClient(
             .put("updatedAt", g.updatedAt)
     }
 
+    private fun parseFlexibleTimestampMillis(obj: JSONObject, key: String, fallback: Long): Long {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val raw = obj.opt(key) ?: return fallback
+        return when (raw) {
+            is Number -> {
+                val n = raw.toLong()
+                when {
+                    n <= 0L -> fallback
+                    n < 100_000_000_000L -> n * 1000L
+                    else -> n
+                }
+            }
+            is String -> {
+                val clean = raw.trim()
+                if (clean.isBlank() || clean == "0") return fallback
+                clean.toLongOrNull()?.let { n ->
+                    return when {
+                        n <= 0L -> fallback
+                        n < 100_000_000_000L -> n * 1000L
+                        else -> n
+                    }
+                }
+                val patterns = listOf(
+                    "yyyy-MM-dd HH:mm:ss",
+                    "yyyy-MM-dd HH:mm",
+                    "yyyy-MM-dd'T'HH:mm:ss",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                    "dd/MM/yyyy HH:mm:ss",
+                    "dd/MM/yyyy HH:mm",
+                    "dd/MM/yyyy",
+                    "yyyy-MM-dd"
+                )
+                for (pattern in patterns) {
+                    try {
+                        val sdf = java.text.SimpleDateFormat(pattern, java.util.Locale.US)
+                        val parsed = sdf.parse(clean)
+                        if (parsed != null && parsed.time > 0L) return parsed.time
+                    } catch (_: Exception) {
+                    }
+                }
+                fallback
+            }
+            else -> fallback
+        }
+    }
+
     private fun parseDeliveryGroup(obj: JSONObject): com.example.data.model.DeliveryGroup {
+        val now = System.currentTimeMillis()
         return com.example.data.model.DeliveryGroup(
             id = safeOptString(obj, "id", UUID.randomUUID().toString()).trim(),
             name = safeOptString(obj, "name", "Groupe").trim().ifBlank { "Groupe" },
             ownerUserId = safeOptString(obj, "ownerUserId", "").trim(),
             voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
             trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
-            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+            createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
+            updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
             sentByName = safeOptString(obj, "sentByName", "").trim(),
             sharedToUserId = safeOptString(obj, "sharedToUserId", "").trim(),
             sharedToName = safeOptString(obj, "sharedToName", "").trim()
@@ -1001,6 +1049,7 @@ class GoogleSheetsApiClient(
     }
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
+        val now = System.currentTimeMillis()
         val origin = com.example.data.model.DepartureGroup.normalizeOrigin(
             safeOptString(obj, "originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
         )
@@ -1031,9 +1080,9 @@ class GoogleSheetsApiClient(
             voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
             trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
             createdBy = safeOptString(obj, "createdBy", "").trim(),
-            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
-            closedAt = obj.optLong("closedAt", 0L),
+            createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
+            updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
+            closedAt = if (isOpen) 0L else parseFlexibleTimestampMillis(obj, "closedAt", 0L),
             carrierName = safeOptString(obj, "carrierName", "").trim()
         )
     }
