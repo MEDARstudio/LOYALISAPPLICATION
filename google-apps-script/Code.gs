@@ -1387,6 +1387,13 @@ function onEdit(e) {
               editedCarriers.push(editedCarrier);
             }
           }
+          if (layout.detailArticles >= 0 && c === layout.detailArticles + 1) {
+            var rawEditDetail = String(cellVal || '');
+            var cleanEditDetail = stripItemStatusTags_(rawEditDetail);
+            if (cleanEditDetail !== rawEditDetail.trim()) {
+              sheet.getRange(r, c).setValue(cleanEditDetail);
+            }
+          }
         }
         if (rowUpdated) {
           anyRowTouched = true;
@@ -1472,6 +1479,14 @@ function onEdit(e) {
                 if (bLayout.validatedBy >= 0) {
                   bonsSheet.getRange(targetRow, bLayout.validatedBy + 1).setValue('');
                   sheet.getRange(mr, 23).setValue('');
+                }
+              }
+              if (destCol === bLayout.detailArticles) {
+                var rawMirrorDetail = String(editedVal || '');
+                var cleanMirrorDetail = stripItemStatusTags_(rawMirrorDetail);
+                if (cleanMirrorDetail !== rawMirrorDetail.trim()) {
+                  bonsSheet.getRange(targetRow, destCol + 1).setValue(cleanMirrorDetail);
+                  sheet.getRange(mr, mc).setValue(cleanMirrorDetail);
                 }
               }
             }
@@ -1642,7 +1657,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.12.3',
+    version: '2.12.5',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1663,9 +1678,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.12.3',
+        version: '2.12.5',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.12.3 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.12.5 • PIN 4 chiffres)'
       });
     }
 
@@ -2130,8 +2145,45 @@ function shouldMaskVoucherAmountsForUser_(user, voucher) {
   return paySt === 'paye';
 }
 
-function stripPricesFromDetailArticles_(detail) {
+function stripItemStatusTags_(detail) {
   var str = String(detail || '');
+  if (!str) return '';
+  return str
+    .replace(/\s*[\[\(]\s*(?:PENDING|LOADED|DELIVERED|EN_ATTENTE|EN_TRANSIT|ARRIVE_AGENCE|CHARGE|CHARGÉ|LIVRE|LIVRÉ|ANNULE|ANNULÉ)\s*[\]\)]\s*/gi, ' ')
+    .replace(/(?:\s*[-–•:|]\s*|\s+)(?:PENDING|LOADED|DELIVERED)\s*$/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s*\|\s*\|\s*/g, ' | ')
+    .replace(/^\s*[|\-–•]+\s*|\s*[|\-–•]+\s*$/g, '')
+    .trim();
+}
+
+function cleanupItemStatusTagsInSheet_(sheet, colIdx0, startRow) {
+  if (!sheet || colIdx0 < 0) return 0;
+  var firstRow = startRow || 2;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < firstRow) return 0;
+  var numRows = lastRow - firstRow + 1;
+  var range = sheet.getRange(firstRow, colIdx0 + 1, numRows, 1);
+  var vals = range.getValues();
+  var changed = 0;
+  for (var i = 0; i < numRows; i++) {
+    var orig = vals[i][0];
+    if (orig === '' || orig === null || orig === undefined) continue;
+    var origStr = String(orig);
+    var cleaned = stripItemStatusTags_(origStr);
+    if (cleaned !== origStr) {
+      vals[i][0] = cleaned;
+      changed++;
+    }
+  }
+  if (changed > 0) {
+    range.setValues(vals);
+  }
+  return changed;
+}
+
+function stripPricesFromDetailArticles_(detail) {
+  var str = stripItemStatusTags_(detail);
   if (!str) return '';
   return str.replace(/\b\d+(?:[.,]\d+)?\s*(?:EUR|DH|DHS|MAD|€)\b/gi, '—');
 }
@@ -2162,6 +2214,8 @@ function handleListVouchers_(user) {
   var userNameMap = buildUserNameMap_(ss);
   var values = sheet.getDataRange().getValues();
   var result = [];
+  var cleanedAnyRow = false;
+  var nowIso = formatIsoNow_();
 
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
@@ -2169,10 +2223,38 @@ function handleListVouchers_(user) {
     if (!tracking) continue;
     if (isVoucherRowDeleted_(row, layout)) continue;
 
+    if (layout.detailArticles >= 0) {
+      var rawDetCell = String(row[layout.detailArticles] || '');
+      var cleanDetCell = stripItemStatusTags_(rawDetCell);
+      if (cleanDetCell !== rawDetCell) {
+        row[layout.detailArticles] = cleanDetCell;
+        sheet.getRange(i + 1, layout.detailArticles + 1).setValue(cleanDetCell);
+        if (layout.updatedAt >= 0) {
+          row[layout.updatedAt] = nowIso;
+          sheet.getRange(i + 1, layout.updatedAt + 1).setValue(nowIso);
+        }
+        if (layout.version >= 0) {
+          var bumpedVer = (Number(row[layout.version]) || 1) + 1;
+          row[layout.version] = bumpedVer;
+          sheet.getRange(i + 1, layout.version + 1).setValue(bumpedVer);
+        }
+        cleanedAnyRow = true;
+      }
+    }
+
     var voucher = rowToVoucher_(row, layout);
     voucher.createdByName = userNameMap[voucher.userId] || voucher.validatedBy || voucher.userId || '';
     voucher = applyVoucherMaskingIfNeeded_(user, voucher);
     result.push(voucher);
+  }
+
+  if (cleanedAnyRow) {
+    try {
+      var marocSheet = ss.getSheetByName(SHEET_BONS_MAROC);
+      if (marocSheet) cleanupItemStatusTagsInSheet_(marocSheet, 30, 3);
+      var franceSheet = ss.getSheetByName(SHEET_BONS_FRANCE);
+      if (franceSheet) cleanupItemStatusTagsInSheet_(franceSheet, 30, 3);
+    } catch (ignoreMirrorClean) {}
   }
 
   return jsonResponse_({
@@ -3022,7 +3104,7 @@ function normalizeVoucherInput_(v) {
     : roundCurrency_(Math.max(0, totalPrice - advanceAmount));
   var isExt = toBool_(v.isExternalTransport);
   var externalCost = isExt ? roundCurrency_(parseMoneySafe_(v.externalCost || 0) / divisor) : 0;
-  var detailArticles = String(v.detailArticles || '').trim();
+  var detailArticles = stripItemStatusTags_(String(v.detailArticles || '').trim());
   if (isLegacyDh) {
     detailArticles = convertDetailArticlesDhToEuro_(detailArticles);
   } else {
@@ -3031,6 +3113,7 @@ function normalizeVoucherInput_(v) {
       return isFinite(val) ? (roundCurrency_(val / 10) + 'EUR') : (numStr + 'EUR');
     });
   }
+  detailArticles = stripItemStatusTags_(detailArticles);
 
   return {
     trackingNumber: String(v.trackingNumber || '').trim(),
@@ -3167,7 +3250,7 @@ function rowToVoucher_(r, layout) {
     externalCarrierName: toBool_(get(layout.isExternalTransport)) ? String(get(layout.externalCarrierName) || '').trim() : '',
     externalCarrierVoucherRef: toBool_(get(layout.isExternalTransport)) ? formatCellString_(get(layout.externalCarrierVoucherRef)) : '',
     externalCost: toBool_(get(layout.isExternalTransport)) ? roundCurrency_(parseMoneySafe_(get(layout.externalCost)) / divisor) : 0,
-    detailArticles: isLegacyDh ? convertDetailArticlesDhToEuro_(rawDetail) : rawDetail,
+    detailArticles: stripItemStatusTags_(isLegacyDh ? convertDetailArticlesDhToEuro_(rawDetail) : rawDetail),
     userId: String(get(layout.userId) || ''),
     createdAt: formatCellString_(get(layout.createdAt)),
     updatedAt: formatCellString_(get(layout.updatedAt)),

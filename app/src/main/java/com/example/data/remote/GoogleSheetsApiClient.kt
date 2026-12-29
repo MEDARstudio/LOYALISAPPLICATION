@@ -496,9 +496,9 @@ class GoogleSheetsApiClient(
                 "detailArticles",
                 if (v.isLegacyDh) {
                     v.parseItems().joinToString(" | ") { item ->
-                        val st = item.status.ifBlank { "PENDING" }
+                        val cleanNature = Voucher.stripItemStatusTags(item.nature).ifBlank { "Colis" }
                         val eurP = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO)
-                        "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${eurP}EUR) [$st]"
+                        "${item.quantity}x $cleanNature (${item.weightKg}kg - ${eurP}EUR)"
                     }.ifBlank { "Colis standard" }
                 } else v.toSheetItemsDetail()
             )

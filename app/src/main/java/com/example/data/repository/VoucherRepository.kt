@@ -775,11 +775,6 @@ class VoucherRepository(
 
     suspend fun batchUpdateStatus(ids: List<String>, newStatus: String, authorName: String): Int = withContext(Dispatchers.IO) {
         val list = voucherDao.getVouchersSnapshot()
-        val targetLuggageStatus = when (newStatus) {
-            "LIVRE" -> "DELIVERED"
-            "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-            else -> "PENDING"
-        }
         var syncedCount = 0
         ids.forEach { id ->
             val v = list.firstOrNull { it.id == id }
@@ -792,11 +787,10 @@ class VoucherRepository(
                         actionType = "STATUT_UPDATE",
                         title = "Statut changé en $newStatus",
                         motif = "Mise à jour groupée",
-                        changes = "status: ${v.status} -> $newStatus, colis -> $targetLuggageStatus"
+                        changes = "status: ${v.status} -> $newStatus"
                     )
                 )
-                // Synchronize all luggage items to targetLuggageStatus
-                val updatedItems = v.parseItems().map { it.copy(status = targetLuggageStatus) }
+                val updatedItems = v.parseItems()
                 val updated = v.copy(
                     status = newStatus,
                     itemsJson = Voucher.serializeItems(updatedItems),
@@ -2909,11 +2903,7 @@ class VoucherRepository(
 
             if (!shouldTransition && !carrierChanged) return@forEach
 
-            val updatedItems = if (shouldTransition) {
-                v.parseItems().map { it.copy(status = "LOADED") }
-            } else {
-                v.parseItems()
-            }
+            val updatedItems = v.parseItems()
             val changeParts = mutableListOf<String>()
             if (shouldTransition) {
                 changeParts.add("Statut (${v.status} -> EN_TRANSIT)")

@@ -148,8 +148,7 @@ data class FormParcelItem(
     var quantityStr: String = "1",
     var nature: String = "Carton",
     var weightStr: String = "",
-    var priceStr: String = "",
-    var status: String = "PENDING"
+    var priceStr: String = ""
 ) {
     val quantity: Int
         get() = (quantityStr.toIntOrNull() ?: 1).coerceAtLeast(1)
@@ -367,8 +366,7 @@ fun VoucherFormScreen(
                                     Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO)
                                 } else item.price
                                 itemEur.toString()
-                            } else "",
-                            status = item.status
+                            } else ""
                         )
                     )
                 }
@@ -540,7 +538,7 @@ fun VoucherFormScreen(
     // Détection automatique de toute modification pour afficher le bouton flottant "Enregistrer"
     fun currentFormSignature(): String {
         val parcelsSig = parcels.joinToString("|") {
-            "${it.quantityStr}~${it.nature}~${it.weightStr}~${it.priceStr}~${it.status}"
+            "${it.quantityStr}~${it.nature}~${it.weightStr}~${it.priceStr}"
         }
         return listOf(
             isManualTracking.toString(),
@@ -614,8 +612,7 @@ fun VoucherFormScreen(
                 nature = p.nature.ifBlank { "Colis" },
                 weightKg = lineWeight,
                 quantity = lineQty,
-                price = linePrice,
-                status = p.status
+                price = linePrice
             )
         }
 
@@ -1595,58 +1592,6 @@ fun VoucherFormScreen(
                                         unfocusedBorderColor = ObsidianSurface
                                     )
                                 )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // Statut individuel du colis (En attente, Chargé, Livré)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Statut colis :",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextSecondary
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    listOf(
-                                        Triple("PENDING", "En attente", AmberWarning),
-                                        Triple("LOADED", "Chargé", Color(0xFF38BDF8)),
-                                        Triple("DELIVERED", "Livré", EmeraldSuccess)
-                                    ).forEach { (statusCode, statusLabel, statusColor) ->
-                                        val isSelected = (parcel.status.uppercase() == statusCode)
-                                        FilterChip(
-                                            selected = isSelected,
-                                            onClick = {
-                                                parcels[index] = parcel.copy(status = statusCode)
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = statusLabel,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = statusColor.copy(alpha = 0.22f),
-                                                selectedLabelColor = statusColor,
-                                                containerColor = ObsidianDarkest,
-                                                labelColor = TextSecondary
-                                            ),
-                                            border = FilterChipDefaults.filterChipBorder(
-                                                enabled = true,
-                                                selected = isSelected,
-                                                borderColor = if (isSelected) statusColor else ObsidianSurface
-                                            )
-                                        )
-                                    }
-                                }
                             }
                         }
                     }

@@ -109,8 +109,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.ui.components.LoyalisBarcodeView
-import com.example.ui.components.LuggageStatusBadge
-import com.example.ui.components.LuggageStatusSelectorDialog
 import com.example.ui.components.OfficialReceiptModal
 import com.example.ui.components.PickupCinDialog
 import com.example.ui.theme.AmberWarning
@@ -147,7 +145,6 @@ fun TrackingScannerScreen(
     var showReceiptModal by remember { mutableStateOf(false) }
     var showPickupCinDialog by remember { mutableStateOf(false) }
     var pickupCinDefaultDeliver by remember { mutableStateOf(true) }
-    var selectedItemForStatus by remember { mutableStateOf<VoucherItem?>(null) }
 
     // Photo picker for decoding barcodes from saved photos/gallery
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -832,12 +829,12 @@ fun TrackingScannerScreen(
                             }
                         }
 
-                        // Individual Luggage Items & Status Badges
+                        // Parcel Details (single global voucher status only)
                         val luggageItems = voucher.items
                         if (luggageItems.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Colis individuels & Statuts :",
+                                text = "Détail des colis :",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextSecondary
@@ -857,28 +854,20 @@ fun TrackingScannerScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f, fill = false)) {
-                                            Text(
-                                                text = itm.description.ifBlank { "Colis standard" },
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = TextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (canSeeScannedAmounts) "${itm.weightKg} kg • ${Formatters.formatCurrency(itm.price, voucher.currency)}" else "${itm.weightKg} kg",
-                                                fontSize = 10.sp,
-                                                color = TextSecondary
-                                            )
-                                        }
+                                        Text(
+                                            text = itm.description.ifBlank { "Colis standard" },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        LuggageStatusBadge(
-                                            status = itm.status,
-                                            isCompact = true,
-                                            onClick = {
-                                                selectedItemForStatus = itm
-                                            }
+                                        Text(
+                                            text = if (canSeeScannedAmounts) "${itm.weightKg} kg • ${Formatters.formatCurrency(itm.price, voucher.currency)}" else "${itm.weightKg} kg",
+                                            fontSize = 10.5.sp,
+                                            color = TextSecondary
                                         )
                                     }
                                 }
@@ -1087,22 +1076,6 @@ fun TrackingScannerScreen(
             Spacer(modifier = Modifier.height(36.dp))
             }
         }
-    }
-
-    if (selectedItemForStatus != null && scannedVoucher != null) {
-        val activeItem = selectedItemForStatus!!
-        val activeVoucher = scannedVoucher!!
-        LuggageStatusSelectorDialog(
-            item = activeItem,
-            currentStatus = activeItem.status,
-            onStatusSelected = { newStatus ->
-                viewModel.updateLuggageItemStatus(activeVoucher, activeItem.id, newStatus)
-                selectedItemForStatus = null
-            },
-            onDismiss = {
-                selectedItemForStatus = null
-            }
-        )
     }
 
     if (showPickupCinDialog && scannedVoucher != null) {

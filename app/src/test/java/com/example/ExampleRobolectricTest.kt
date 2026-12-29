@@ -449,18 +449,18 @@ LT-009001;2026-12-20;10:15;Troyes;Casablanca;Amine Test;AA123456;+33611223344;Tr
 
       val parsedItems1 = updated1.parseItems()
       assertEquals(2, parsedItems1.size)
-      assertTrue("All items in v1 must be DELIVERED", parsedItems1.all { it.status == "DELIVERED" })
+      assertTrue("Items must not carry individual status", parsedItems1.all { it.status.isEmpty() })
 
       val parsedItems2 = updated2.parseItems()
       assertEquals(1, parsedItems2.size)
-      assertTrue("All items in v2 must be DELIVERED", parsedItems2.all { it.status == "DELIVERED" })
+      assertTrue("Items must not carry individual status", parsedItems2.all { it.status.isEmpty() })
 
-      // 2. Batch change status to EN_TRANSIT -> items must become LOADED
+      // 2. Batch change status to EN_TRANSIT -> voucher status updates, items stay status-free
       repo.batchUpdateStatus(listOf(v1.id, v2.id), "EN_TRANSIT", "Admin")
 
       val transit1 = repo.getVoucherById(v1.id)!!
       assertEquals("EN_TRANSIT", transit1.status)
-      assertTrue("All items in v1 must be LOADED", transit1.parseItems().all { it.status == "LOADED" })
+      assertTrue("Items must not carry individual status", transit1.parseItems().all { it.status.isEmpty() })
     } finally {
       db.close()
     }

@@ -1045,27 +1045,17 @@ private fun NativeAppVoucherView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1.3f)) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("1x Colis Standard", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             Text("${voucher.totalWeightKg} kg", fontSize = 10.sp, color = TextSecondary)
                         }
-                        LuggageStatusBadge(
-                            status = when (voucher.status) {
-                                "LIVRE" -> "DELIVERED"
-                                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-                                else -> "PENDING"
-                            },
-                            isCompact = true,
-                            showEnglishSubtext = false
-                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (canSeeAmounts) Formatters.formatCurrency(voucher.totalPrice, voucher.currency) else "—",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (canSeeAmounts) TextPrimary else TextSecondary,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.7f)
+                            textAlign = TextAlign.End
                         )
                     }
                 } else {
@@ -1077,7 +1067,7 @@ private fun NativeAppVoucherView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1.3f)) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${itm.quantity}x ${itm.nature}",
                                     fontSize = 11.5.sp,
@@ -1091,13 +1081,6 @@ private fun NativeAppVoucherView(
                                 )
                             }
 
-                            // Visual status badge for tracking visibility
-                            LuggageStatusBadge(
-                                status = itm.status,
-                                isCompact = true,
-                                showEnglishSubtext = false
-                            )
-
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Text(
@@ -1105,8 +1088,7 @@ private fun NativeAppVoucherView(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (canSeeAmounts) TextPrimary else TextSecondary,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(0.7f)
+                                textAlign = TextAlign.End
                             )
                         }
                         if (index < items.size - 1) {

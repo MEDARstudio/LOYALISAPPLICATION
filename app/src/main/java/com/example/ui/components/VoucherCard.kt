@@ -94,7 +94,6 @@ fun VoucherCard(
     onDeleteClick: () -> Unit,
     onEditClick: (() -> Unit)? = null,
     onPickupCinClick: (() -> Unit)? = null,
-    onItemStatusChange: ((VoucherItem, String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val statusColor = when (voucher.status) {
@@ -586,9 +585,8 @@ fun VoucherCard(
                 }
             }
 
-            // Luggage Items with Visual Status Badges (Pending, Loaded, Delivered)
+            // Parcel details (single global voucher status only)
             val items = remember(voucher.itemsJson) { voucher.parseItems() }
-            var itemForStatusDialog by remember { mutableStateOf<VoucherItem?>(null) }
 
             if (items.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -625,24 +623,14 @@ fun VoucherCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (itm.weightKg > 0) {
-                                    Text(
-                                        text = "(${itm.weightKg} kg)",
-                                        fontSize = 10.sp,
-                                        color = TextSecondary
-                                    )
-                                }
                             }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            // Visual status badge for this luggage bond item
-                            LuggageStatusBadge(
-                                status = itm.status,
-                                isCompact = true,
-                                showEnglishSubtext = false,
-                                onClick = if (canEdit) ({ itemForStatusDialog = itm }) else ({})
-                            )
+                            if (itm.weightKg > 0) {
+                                Text(
+                                    text = "${itm.weightKg} kg",
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -808,18 +796,6 @@ fun VoucherCard(
                 BarcodeDialog(
                     voucher = voucher,
                     onDismiss = { showBarcodeDialog = false }
-                )
-            }
-
-            if (itemForStatusDialog != null) {
-                LuggageStatusSelectorDialog(
-                    item = itemForStatusDialog!!,
-                    currentStatus = itemForStatusDialog!!.status,
-                    onStatusSelected = { newStatus ->
-                        onItemStatusChange?.invoke(itemForStatusDialog!!, newStatus)
-                        itemForStatusDialog = null
-                    },
-                    onDismiss = { itemForStatusDialog = null }
                 )
             }
         }

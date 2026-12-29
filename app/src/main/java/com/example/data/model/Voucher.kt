@@ -13,7 +13,7 @@ data class VoucherItem(
     val quantity: Int = 1,
     val price: Double = 0.0,
     val notes: String = "",
-    val status: String = "PENDING" // PENDING, LOADED, DELIVERED
+    val status: String = "" // Global voucher status only
 ) {
     val description: String
         get() = if (quantity > 1) "$quantity x $nature" else nature
@@ -233,25 +233,20 @@ data class Voucher(
     fun parseItems(): List<VoucherItem> {
         if (itemsJson.isBlank() || itemsJson == "[]") return emptyList()
         val list = mutableListOf<VoucherItem>()
-        val defaultStatus = when (status) {
-            "LIVRE" -> "DELIVERED"
-            "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-            else -> "PENDING"
-        }
         try {
             val array = JSONArray(itemsJson)
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
-                val itemStatus = obj.optString("status", "").ifBlank { defaultStatus }
+                val cleanNature = stripItemStatusTags(obj.optString("nature", "Colis")).ifBlank { "Colis" }
                 list.add(
                     VoucherItem(
                         id = obj.optString("id", UUID.randomUUID().toString()),
-                        nature = obj.optString("nature", "Colis"),
+                        nature = cleanNature,
                         weightKg = obj.optDouble("weightKg", 0.0),
                         quantity = obj.optInt("quantity", 1),
                         price = obj.optDouble("price", 0.0),
-                        notes = obj.optString("notes", ""),
-                        status = itemStatus
+                        notes = stripItemStatusTags(obj.optString("notes", "")),
+                        status = ""
                     )
                 )
             }
@@ -285,8 +280,8 @@ data class Voucher(
         val parsed = parseItems()
         if (parsed.isEmpty()) return "Colis standard"
         return parsed.joinToString(" | ") { item ->
-            val st = item.status.ifBlank { "PENDING" }
-            "${item.quantity}x ${item.nature} (${item.weightKg}kg - ${item.price}EUR) [$st]"
+            val cleanNature = stripItemStatusTags(item.nature).ifBlank { "Colis" }
+            "${item.quantity}x $cleanNature (${item.weightKg}kg - ${item.price}EUR)"
         }
     }
 
@@ -490,12 +485,11 @@ data class Voucher(
             items.forEach { item ->
                 val obj = JSONObject()
                 obj.put("id", item.id)
-                obj.put("nature", item.nature)
+                obj.put("nature", stripItemStatusTags(item.nature).ifBlank { "Colis" })
                 obj.put("weightKg", item.weightKg)
                 obj.put("quantity", item.quantity)
                 obj.put("price", item.price)
-                obj.put("notes", item.notes)
-                obj.put("status", item.status)
+                obj.put("notes", stripItemStatusTags(item.notes))
                 array.put(obj)
             }
             return array.toString()
@@ -516,30 +510,47 @@ data class Voucher(
             return array.toString()
         }
 
+        private val ITEM_STATUS_TAG_REGEX = Regex(
+            """\s*[\[\(]\s*(?:PENDING|LOADED|DELIVERED|EN_ATTENTE|EN_TRANSIT|ARRIVE_AGENCE|CHARGE|CHARGÉ|LIVRE|LIVRÉ|ANNULE|ANNULÉ)\s*[\]\)]\s*""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val ITEM_STATUS_TRAILING_REGEX = Regex(
+            """(?:\s*[-–•:|]\s*|\s+)(?:PENDING|LOADED|DELIVERED)\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun stripItemStatusTags(raw: String): String {
+            if (raw.isBlank()) return raw
+            return raw
+                .replace(ITEM_STATUS_TAG_REGEX, " ")
+                .replace(ITEM_STATUS_TRAILING_REGEX, "")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+                .trim('|', '-', '–', '•')
+                .trim()
+        }
+
         private val SHEET_ITEM_REGEX = Regex(
             """^\s*(\d+)\s*x\s+(.+?)\s*\(\s*([\d.,]+)\s*kg\s*-\s*([\d.,]+)\s*(?:DH|DHS|MAD|EUR|€)\s*\)\s*(?:\[([A-Za-z_]+)\])?\s*$""",
             RegexOption.IGNORE_CASE
         )
 
         fun parseItemsFromSheetDetail(detail: String, fallbackVoucherStatus: String): List<VoucherItem> {
-            val defaultItemStatus = when (fallbackVoucherStatus.uppercase()) {
-                "LIVRE" -> "DELIVERED"
-                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-                else -> "PENDING"
-            }
-            val clean = detail.trim()
+            val clean = stripItemStatusTags(detail.trim())
             if (clean.isBlank() || clean == "Colis standard") return emptyList()
 
-            val parts = clean.split(" | ").map { it.trim() }.filter { it.isNotEmpty() }
+            val parts = clean.split(" | ")
+                .map { stripItemStatusTags(it) }
+                .filter { it.isNotEmpty() }
             val result = mutableListOf<VoucherItem>()
             parts.forEachIndexed { idx, part ->
                 val match = SHEET_ITEM_REGEX.matchEntire(part)
                 if (match != null) {
                     val qty = match.groupValues[1].toIntOrNull() ?: 1
-                    val nature = match.groupValues[2].trim().ifBlank { "Colis" }
+                    val nature = stripItemStatusTags(match.groupValues[2]).ifBlank { "Colis" }
                     val weight = match.groupValues[3].replace(',', '.').toDoubleOrNull() ?: 0.0
                     val price = match.groupValues[4].replace(',', '.').toDoubleOrNull() ?: 0.0
-                    val st = match.groupValues[5].ifBlank { defaultItemStatus }
                     result.add(
                         VoucherItem(
                             id = "sheet-item-${idx + 1}",
@@ -547,7 +558,7 @@ data class Voucher(
                             weightKg = weight,
                             quantity = qty,
                             price = price,
-                            status = st
+                            status = ""
                         )
                     )
                 } else {
@@ -556,7 +567,7 @@ data class Voucher(
                             id = "sheet-item-${idx + 1}",
                             nature = part,
                             quantity = 1,
-                            status = defaultItemStatus
+                            status = ""
                         )
                     )
                 }

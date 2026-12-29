@@ -631,9 +631,9 @@ class GoogleSheetsSyncTest {
         assertEquals(2, parsedItems.size)
         assertEquals("Valise", parsedItems[0].nature)
         assertEquals(2, parsedItems[0].quantity)
-        assertEquals("LOADED", parsedItems[0].status)
+        assertEquals("", parsedItems[0].status)
         assertEquals("Carton", parsedItems[1].nature)
-        assertEquals("PENDING", parsedItems[1].status)
+        assertEquals("", parsedItems[1].status)
 
         // When isExternalTransport is false, carrier fields MUST be cleared on serialization
         val noExt = v.copy(
@@ -1607,5 +1607,48 @@ class GoogleSheetsSyncTest {
             sessionManager.clearSession()
             db.close()
         }
+    }
+
+    @Test
+    fun `parcel details strip all legacy pending loaded delivered status tags`() {
+        val rawSheetDetail = "2x Valise (20kg - 40EUR) [PENDING] | 1x Sac [LOADED] | 1x Carton (5kg - 10EUR) (DELIVERED)"
+        val parsed = Voucher.parseItemsFromSheetDetail(rawSheetDetail, "EN_TRANSIT")
+        assertEquals(3, parsed.size)
+        assertEquals("Valise", parsed[0].nature)
+        assertEquals(2, parsed[0].quantity)
+        assertEquals(20.0, parsed[0].weightKg, 0.001)
+        assertEquals(40.0, parsed[0].price, 0.001)
+        assertEquals("", parsed[0].status)
+        assertEquals("Sac", parsed[1].nature)
+        assertEquals("", parsed[1].status)
+        assertEquals("Carton", parsed[2].nature)
+        assertEquals("", parsed[2].status)
+
+        val legacyVoucher = Voucher(
+            trackingNumber = "LT-CLEAN-1",
+            date = "2026-12-29",
+            senderName = "Ali",
+            senderPhone = "0600000000",
+            recipientName = "Sara",
+            recipientPhone = "0611111111",
+            recipientDestination = "Paris",
+            status = "EN_ATTENTE",
+            itemsJson = """[{"id":"1","nature":"Valise [PENDING]","weightKg":15.0,"quantity":1,"price":30.0,"status":"LOADED"}]"""
+        )
+        val cleanParsed = legacyVoucher.parseItems()
+        assertEquals("Valise", cleanParsed.single().nature)
+        assertEquals("", cleanParsed.single().status)
+
+        val exportedSheetDetail = legacyVoucher.toSheetItemsDetail()
+        assertEquals("1x Valise (15.0kg - 30.0EUR)", exportedSheetDetail)
+        assertFalse(exportedSheetDetail.contains("PENDING"))
+        assertFalse(exportedSheetDetail.contains("LOADED"))
+        assertFalse(exportedSheetDetail.contains("DELIVERED"))
+
+        val reserialized = Voucher.serializeItems(cleanParsed)
+        assertFalse(reserialized.contains("PENDING"))
+        assertFalse(reserialized.contains("LOADED"))
+        assertFalse(reserialized.contains("DELIVERED"))
+        assertFalse(reserialized.contains("\"status\""))
     }
 }

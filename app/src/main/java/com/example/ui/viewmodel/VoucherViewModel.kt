@@ -1136,13 +1136,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            val targetLuggageStatus = when (newStatus) {
-                "LIVRE" -> "DELIVERED"
-                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-                else -> "PENDING"
-            }
-            val updatedItems = voucher.parseItems().map { it.copy(status = targetLuggageStatus) }
-
+            val cleanedItemsJson = Voucher.serializeItems(voucher.parseItems())
             val history = voucher.parseHistory().toMutableList()
             history.add(
                 AuditEntry(
@@ -1150,12 +1144,12 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     actionType = "STATUT_UPDATE",
                     title = "Statut: $newStatus",
                     motif = "Modification mobile",
-                    changes = "status: ${voucher.status} -> $newStatus, colis -> $targetLuggageStatus"
+                    changes = "status: ${voucher.status} -> $newStatus"
                 )
             )
             val updated = voucher.copy(
                 status = newStatus,
-                itemsJson = Voucher.serializeItems(updatedItems),
+                itemsJson = cleanedItemsJson,
                 historyJson = Voucher.serializeHistory(history),
                 updatedAt = System.currentTimeMillis()
             )
@@ -1228,16 +1222,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         if (!statusChanged && !paymentChanged) return
 
         viewModelScope.launch {
-            val targetLuggageStatus = when (newStatus) {
-                "LIVRE" -> "DELIVERED"
-                "EN_TRANSIT", "ARRIVE_AGENCE" -> "LOADED"
-                else -> "PENDING"
-            }
-            val updatedItems = if (statusChanged) {
-                voucher.parseItems().map { it.copy(status = targetLuggageStatus) }
-            } else {
-                voucher.parseItems()
-            }
+            val updatedItems = voucher.parseItems()
 
             val changeParts = mutableListOf<String>()
             if (statusChanged) {
@@ -1316,11 +1301,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val cleanCin = pickupCin.trim().uppercase(Locale.US)
             val newStatus = if (markAsDelivered) "LIVRE" else voucher.status
-            val updatedItems = if (markAsDelivered) {
-                voucher.parseItems().map { it.copy(status = "DELIVERED") }
-            } else {
-                voucher.parseItems()
-            }
+            val updatedItems = voucher.parseItems()
 
             val history = voucher.parseHistory().toMutableList()
             history.add(
@@ -1383,63 +1364,6 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 handleSyncOutcome(outcome)
             }
-        }
-    }
-
-    /**
-     * Updates the tracking status of a specific luggage bond item.
-     * Synchronizes with parent voucher status when appropriate.
-     */
-    fun updateLuggageItemStatus(voucher: Voucher, itemId: String, newStatus: String) {
-        if (!canEditVoucher(voucher)) {
-            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
-            return
-        }
-        viewModelScope.launch {
-            val items = voucher.parseItems().map { itm ->
-                if (itm.id == itemId) itm.copy(status = newStatus) else itm
-            }
-            val itemNature = items.find { it.id == itemId }?.nature ?: "Colis"
-
-            val history = voucher.parseHistory().toMutableList()
-            history.add(
-                AuditEntry(
-                    authorName = currentAgent.value.name,
-                    actionType = "STATUT_UPDATE",
-                    title = "$itemNature: $newStatus",
-                    motif = "Suivi individuel colis",
-                    changes = "Colis $itemId -> $newStatus"
-                )
-            )
-
-            // Auto-align voucher level status if all items are delivered
-            val parentStatus = when {
-                items.isNotEmpty() && items.all { it.status == "DELIVERED" } -> "LIVRE"
-                items.any { it.status == "LOADED" } && voucher.status == "EN_ATTENTE" -> "EN_TRANSIT"
-                else -> voucher.status
-            }
-
-            val updated = voucher.copy(
-                itemsJson = Voucher.serializeItems(items),
-                status = parentStatus,
-                historyJson = Voucher.serializeHistory(history),
-                updatedAt = System.currentTimeMillis()
-            )
-            val outcome = repository.updateAndSyncVoucher(
-                oldVoucher = voucher,
-                updatedVoucher = updated,
-                changedFields = "Colis $itemNature -> $newStatus"
-            )
-            val resultVoucher = when (outcome) {
-                is SyncOutcome.Confirmed -> outcome.voucher ?: updated
-                is SyncOutcome.QueuedOffline -> outcome.voucher ?: updated
-                else -> updated
-            }
-            activeVoucher.value = resultVoucher
-            if (scannedVoucher.value?.id == voucher.id) {
-                scannedVoucher.value = resultVoucher
-            }
-            handleSyncOutcome(outcome)
         }
     }
 

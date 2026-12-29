@@ -1135,10 +1135,7 @@ fun VouchersListScreen(
                             } else null,
                             onPickupCinClick = if (canEditThis) {
                                 { voucherForPickupCin = voucher }
-                            } else null,
-                            onItemStatusChange = { itm, newStatus ->
-                                viewModel.updateLuggageItemStatus(voucher, itm.id, newStatus)
-                            }
+                            } else null
                             )
                         }
                     }
