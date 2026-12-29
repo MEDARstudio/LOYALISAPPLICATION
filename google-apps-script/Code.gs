@@ -1397,6 +1397,9 @@ function onEdit(e) {
         }
         if (rowUpdated) {
           anyRowTouched = true;
+          try {
+            recalculateVoucherRowFinancials_(sheet, r, layout, numCols === 1 ? (startCol - 1) : -1);
+          } catch (ignoredCalc) {}
           if (layout.updatedAt >= 0) {
             sheet.getRange(r, layout.updatedAt + 1).setValue(nowIso);
           }
@@ -1404,14 +1407,17 @@ function onEdit(e) {
             var curVer = Number(sheet.getRange(r, layout.version + 1).getValue()) || 1;
             sheet.getRange(r, layout.version + 1).setValue(curVer + 1);
           }
+          try {
+            var latestRow = sheet.getRange(r, 1, 1, Math.max(layout.width, BONS_HEADERS.length)).getValues()[0];
+            styleVoucherRow_(sheet, r, latestRow, layout);
+          } catch (ignoredStyleRow) {}
         }
       }
       if (anyRowTouched) {
         for (var ci = 0; ci < editedCarriers.length; ci++) {
           try { ensureCarrierSaved_(ss, editedCarriers[ci], ''); } catch (ignoredC) {}
         }
-        try { refreshDepartsStatsAndStatuses_(ss); } catch (ignoredD) {}
-        try { refreshTransporteursStats_(ss); } catch (ignoredT) {}
+        safeRefreshDerivedSheets_(ss);
       }
       return;
     }
@@ -1433,6 +1439,7 @@ function onEdit(e) {
       }
       var mNowIso = formatIsoNow_();
       var mirrorTouched = false;
+      var mirrorCarriers = [];
 
       for (var mro = 0; mro < mNumRows; mro++) {
         var mr = mStartRow + mro;
@@ -1442,6 +1449,7 @@ function onEdit(e) {
         var targetRow = rowByTracking[normalizeForMatch_(trk)] || -1;
         if (targetRow <= 0) continue;
         var mRowChanged = false;
+        var lastEditedDestCol = -1;
         for (var mco = 0; mco < mNumCols; mco++) {
           var mc = mStartCol + mco;
           if (mc > BONS_HEADERS.length) continue;
@@ -1459,6 +1467,7 @@ function onEdit(e) {
           } else {
             var destCol = findBonsColumnForCanonicalIndex_(bLayout, mc - 1);
             if (destCol >= 0) {
+              lastEditedDestCol = destCol;
               bonsSheet.getRange(targetRow, destCol + 1).setValue(editedVal);
               mRowChanged = true;
               if (destCol === bLayout.isExternalTransport && !toBool_(editedVal)) {
@@ -1474,6 +1483,10 @@ function onEdit(e) {
                   bonsSheet.getRange(targetRow, bLayout.externalCost + 1).setValue(0);
                   sheet.getRange(mr, 30).setValue(0);
                 }
+              }
+              if (destCol === bLayout.externalCarrierName) {
+                var mCar = String(editedVal || '').trim();
+                if (mCar) mirrorCarriers.push(mCar);
               }
               if (destCol === bLayout.isValidated && !toBool_(editedVal)) {
                 if (bLayout.validatedBy >= 0) {
@@ -1494,6 +1507,9 @@ function onEdit(e) {
         }
         if (mRowChanged) {
           mirrorTouched = true;
+          try {
+            recalculateVoucherRowFinancials_(bonsSheet, targetRow, bLayout, mNumCols === 1 ? lastEditedDestCol : -1);
+          } catch (ignoredMCalc) {}
           if (bLayout.updatedAt >= 0) {
             bonsSheet.getRange(targetRow, bLayout.updatedAt + 1).setValue(mNowIso);
           }
@@ -1501,11 +1517,17 @@ function onEdit(e) {
             var vNum = Number(bonsSheet.getRange(targetRow, bLayout.version + 1).getValue()) || 1;
             bonsSheet.getRange(targetRow, bLayout.version + 1).setValue(vNum + 1);
           }
+          try {
+            var updatedBRow = bonsSheet.getRange(targetRow, 1, 1, Math.max(bLayout.width, BONS_HEADERS.length)).getValues()[0];
+            styleVoucherRow_(bonsSheet, targetRow, updatedBRow, bLayout);
+          } catch (ignoredMStyle) {}
         }
       }
       if (mirrorTouched) {
-        try { refreshDepartsStatsAndStatuses_(ss); } catch (ignoredMd) {}
-        try { refreshTransporteursStats_(ss); } catch (ignoredMt) {}
+        for (var mci = 0; mci < mirrorCarriers.length; mci++) {
+          try { ensureCarrierSaved_(ss, mirrorCarriers[mci], ''); } catch (ignoredMc) {}
+        }
+        safeRefreshDerivedSheets_(ss);
       }
       return;
     }
@@ -1516,6 +1538,7 @@ function onEdit(e) {
       var dNumRows = e.range.getNumRows();
       var dNumCols = e.range.getNumColumns();
       var depTouched = false;
+      var depPropagatedBons = false;
       var dNowStr = formatIsoNow_();
       for (var dro = 0; dro < dNumRows; dro++) {
         var dr = dStartRow + dro;
@@ -1538,6 +1561,22 @@ function onEdit(e) {
         }
         var newName = buildDepartureName_(origin, startIso, isOpen ? '' : endIso, isOpen);
         sheet.getRange(dr, 2).setValue(newName);
+        var cCarrierEdit = String(depRow[20] || '').trim();
+        var cTot = Math.max(0, parseMoneySafe_(depRow[21]));
+        var cPaid = Math.max(0, parseMoneySafe_(depRow[22]));
+        var cRem = Math.round(Math.max(0, cTot - cPaid) * 100) / 100;
+        sheet.getRange(dr, 22, 1, 3).setValues([[cTot, cPaid, cRem]]);
+
+        var touchedStatusOrCarrier = (dStartCol <= 6 && dStartCol + dNumCols - 1 >= 6) ||
+          (dStartCol <= 21 && dStartCol + dNumCols - 1 >= 21) ||
+          (dStartCol <= 22 && dStartCol + dNumCols - 1 >= 22);
+        if (!isOpen && touchedStatusOrCarrier) {
+          try {
+            var propRes = applyDepartureCarrierToBonsBatch_(ss, String(depRow[14] || '[]'), cCarrierEdit, cTot, null, newName);
+            if (propRes.updatedCount > 0) depPropagatedBons = true;
+          } catch (ignoredProp) {}
+        }
+
         var depStats = computeDepartureStatsFromBons_(ss, String(depRow[14] || '[]'));
         var effectiveStatus = resolveEffectiveDepartureStatus_(rawStatus, depStats);
         sheet.getRange(dr, 6).setValue(effectiveStatus);
@@ -1550,14 +1589,16 @@ function onEdit(e) {
           ? ''
           : (formatTimestampDateTime_(depRow[19]) || dNowStr);
         sheet.getRange(dr, 18, 1, 3).setNumberFormat('@').setValues([[createdDisplay, dNowStr, closedDisplay]]);
-        var cTot = Math.max(0, parseMoneySafe_(depRow[21]));
-        var cPaid = Math.max(0, parseMoneySafe_(depRow[22]));
-        var cRem = Math.round(Math.max(0, cTot - cPaid) * 100) / 100;
-        sheet.getRange(dr, 22, 1, 3).setValues([[cTot, cPaid, cRem]]);
         depTouched = true;
       }
       if (depTouched) {
-        try { styleDepartsSheet_(ss); } catch (ignoredDs) {}
+        if (depPropagatedBons) {
+          safeRefreshDerivedSheets_(ss);
+        } else {
+          try { reconcileDepartsVouchersByDateWindow_(ss); } catch (ignoredRecD) {}
+          try { styleDepartsSheet_(ss); } catch (ignoredDs) {}
+          try { refreshTransporteursStats_(ss); } catch (ignoredTrD) {}
+        }
       }
       return;
     }
@@ -1661,7 +1702,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '2.12.6',
+    version: '2.12.7',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1682,9 +1723,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '2.12.6',
+        version: '2.12.7',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v2.12.6 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v2.12.7 • PIN 4 chiffres)'
       });
     }
 
@@ -3768,7 +3809,163 @@ function jsonResponse_(obj) {
 //      ET TABLEAU DE BORD PARAMETRES EN DIRECT (FORMULES SANS ERREURS)
 // ============================================================================
 
-function safeRefreshDerivedSheets_(ss) {
+function recalculateVoucherRowFinancials_(sheet, rowIdx, layout, editedColIdx) {
+  if (!sheet || rowIdx < 2 || !layout) return;
+  if (layout.totalPrice < 0 || layout.advanceAmount < 0 || layout.remainingAmount < 0 || layout.paymentStatus < 0) return;
+  var width = Math.max(layout.width, BONS_HEADERS.length);
+  var row = sheet.getRange(rowIdx, 1, 1, width).getValues()[0];
+  var total = Math.round(Math.max(0, parseMoneySafe_(row[layout.totalPrice])) * 100) / 100;
+  var adv = Math.round(Math.max(0, parseMoneySafe_(row[layout.advanceAmount])) * 100) / 100;
+  var paySt = String(row[layout.paymentStatus] || 'PAYE').trim().toUpperCase();
+  if (paySt === 'PAYÉ') paySt = 'PAYE';
+  if (paySt === 'IMPAYE' || paySt === 'IMPAYÉ' || paySt === 'NON PAYE' || paySt === 'NON PAYÉ') paySt = 'NON_PAYE';
+  var rem = 0;
+
+  if (editedColIdx === layout.paymentStatus) {
+    if (paySt === 'PAYE') {
+      adv = total;
+      rem = 0;
+    } else if (paySt === 'NON_PAYE') {
+      adv = 0;
+      rem = total;
+    } else {
+      adv = Math.min(adv, total);
+      rem = Math.round(Math.max(0, total - adv) * 100) / 100;
+      if (total > 0 && adv >= total) {
+        paySt = 'PAYE';
+        rem = 0;
+      }
+    }
+  } else {
+    if (adv >= total && total > 0) {
+      adv = total;
+      rem = 0;
+      paySt = 'PAYE';
+    } else if (adv > 0) {
+      rem = Math.round(Math.max(0, total - adv) * 100) / 100;
+      paySt = 'AVANCE';
+    } else if (paySt === 'PAYE' && editedColIdx !== layout.advanceAmount) {
+      adv = total;
+      rem = 0;
+    } else {
+      adv = 0;
+      rem = total;
+      paySt = 'NON_PAYE';
+    }
+  }
+
+  sheet.getRange(rowIdx, layout.advanceAmount + 1).setValue(adv);
+  sheet.getRange(rowIdx, layout.remainingAmount + 1).setValue(rem);
+  sheet.getRange(rowIdx, layout.paymentStatus + 1).setValue(paySt);
+}
+
+function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
+  var depSheet = ss.getSheetByName(SHEET_DEPARTS);
+  if (!depSheet || depSheet.getLastRow() < 2) return 0;
+  var bonsData = preloadedBons || loadPreloadedBonsData_(ss);
+  if (!bonsData || !bonsData.layout || bonsData.values.length < 2) return 0;
+
+  var numDepRows = depSheet.getLastRow() - 1;
+  var depRange = depSheet.getRange(2, 1, numDepRows, DEPARTS_HEADERS.length);
+  var depRows = depRange.getValues();
+  var depsMeta = [];
+  for (var di = 0; di < numDepRows; di++) {
+    var dr = depRows[di];
+    var dId = String(dr[0] || '').trim();
+    if (!dId) continue;
+    var origin = String(dr[2] || 'MAROC').trim().toUpperCase();
+    var startIso = formatSheetDateIso_(dr[3]);
+    var status = String(dr[5] || 'OUVERT').trim().toUpperCase();
+    var isOpen = (status === 'OUVERT');
+    var endIso = isOpen ? '' : formatSheetDateIso_(dr[4]);
+    var tracks = [];
+    try { tracks = JSON.parse(String(dr[14] || '[]')); } catch (eTr) { tracks = []; }
+    var trackSet = {};
+    for (var ti = 0; ti < tracks.length; ti++) {
+      var tk = String(tracks[ti] || '').trim().toUpperCase();
+      if (tk) trackSet[tk] = true;
+    }
+    depsMeta.push({
+      rowIdx: di,
+      id: dId,
+      origin: origin,
+      startIso: startIso,
+      endIso: endIso,
+      isOpen: isOpen,
+      tracks: tracks,
+      trackSet: trackSet,
+      changed: false
+    });
+  }
+  if (depsMeta.length === 0) return 0;
+
+  var bLayout = bonsData.layout;
+  var bValues = bonsData.values;
+  for (var bi = 1; bi < bValues.length; bi++) {
+    var br = bValues[bi];
+    if (isVoucherRowDeleted_(br, bLayout)) continue;
+    var trkRaw = bLayout.tracking >= 0 ? String(br[bLayout.tracking] || '').trim() : '';
+    if (!trkRaw) continue;
+    var trkUpper = trkRaw.toUpperCase();
+    var vDate = bLayout.date >= 0 ? formatSheetDateIso_(br[bLayout.date]) : '';
+    if (!vDate) continue;
+    var depCity = bLayout.departureCity >= 0 ? String(br[bLayout.departureCity] || '') : '';
+    var sPhone = bLayout.senderPhone >= 0 ? String(br[bLayout.senderPhone] || '') : '';
+    var sAddr = bLayout.senderAddress >= 0 ? String(br[bLayout.senderAddress] || '') : '';
+    var dstCity = bLayout.destinationCity >= 0 ? String(br[bLayout.destinationCity] || '') : '';
+    var vOrigin = resolveOriginCountry_(depCity, sPhone, sAddr, dstCity);
+
+    var bestClosed = null;
+    var bestOpen = null;
+    for (var k = 0; k < depsMeta.length; k++) {
+      var dm = depsMeta[k];
+      if (dm.origin !== vOrigin || !dm.startIso) continue;
+      if (!dm.isOpen && dm.endIso) {
+        if (vDate >= dm.startIso && vDate <= dm.endIso) {
+          if (!bestClosed || dm.startIso > bestClosed.startIso) bestClosed = dm;
+        }
+      } else {
+        if (vDate >= dm.startIso) {
+          if (!bestOpen || dm.startIso > bestOpen.startIso) bestOpen = dm;
+        }
+      }
+    }
+    var target = bestClosed || bestOpen;
+    if (!target || target.trackSet[trkUpper]) continue;
+    target.tracks.push(trkRaw);
+    target.trackSet[trkUpper] = true;
+    target.changed = true;
+  }
+
+  var updatedDeps = 0;
+  for (var u = 0; u < depsMeta.length; u++) {
+    if (!depsMeta[u].changed) continue;
+    depRows[depsMeta[u].rowIdx][14] = JSON.stringify(depsMeta[u].tracks);
+    updatedDeps++;
+  }
+  if (updatedDeps > 0) {
+    depRange.setValues(depRows);
+  }
+  return updatedDeps;
+}
+
+function safeRefreshDerivedSheets_(ss, preloadedBons) {
+  var bonsData = preloadedBons || null;
+  try {
+    bonsData = bonsData || loadPreloadedBonsData_(ss);
+  } catch (loadErr) {
+    bonsData = null;
+  }
+  try {
+    reconcileDepartsVouchersByDateWindow_(ss, bonsData);
+  } catch (recErr) {
+    Logger.log('Avertissement reconcileDepartsVouchersByDateWindow_ : ' + recErr);
+  }
+  try {
+    refreshDepartsStatsAndStatuses_(ss, bonsData);
+  } catch (depErr) {
+    Logger.log('Avertissement refreshDepartsStatsAndStatuses_ : ' + depErr);
+  }
   try {
     syncCountrySheets_(ss);
   } catch (splitErr) {
@@ -3778,11 +3975,6 @@ function safeRefreshDerivedSheets_(ss) {
     rebuildParametersDashboard_(ss);
   } catch (dashErr) {
     Logger.log('Avertissement rebuildParametersDashboard_ : ' + dashErr);
-  }
-  try {
-    refreshDepartsStatsAndStatuses_(ss);
-  } catch (depErr) {
-    Logger.log('Avertissement refreshDepartsStatsAndStatuses_ : ' + depErr);
   }
   try {
     refreshTransporteursStats_(ss);
@@ -6216,9 +6408,11 @@ function handleUpsertDeparture_(user, body) {
     sheet.getRange(appRow, 18, 1, 3).setNumberFormat('@');
     sheet.getRange(appRow, 22, 1, 3).setNumberFormat('#,##0.00" €"');
   }
-  refreshDepartsStatsAndStatuses_(ss, preloadedBons);
   if (applyResult.updatedCount > 0) {
-    try { refreshTransporteursStats_(ss); } catch (ignoredTrStats) {}
+    safeRefreshDerivedSheets_(ss, preloadedBons);
+  } else {
+    try { reconcileDepartsVouchersByDateWindow_(ss, preloadedBons); } catch (ignoredRecUp) {}
+    refreshDepartsStatsAndStatuses_(ss, preloadedBons);
   }
 
   return jsonResponse_({

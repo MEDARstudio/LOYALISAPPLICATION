@@ -219,6 +219,84 @@ data class DepartureGroup(
         }
 
         /**
+         * Associe automatiquement tous les bons actifs aux groupes de départ correspondant
+         * à leur pays d'origine et leur date (priorité aux départs fermés couvrant la date,
+         * sinon le départ ouvert le plus récent dont la date de début <= date du bon).
+         * Retourne uniquement les groupes de départ modifiés.
+         */
+        fun reconcileAssignments(
+            departures: List<DepartureGroup>,
+            vouchers: List<Voucher>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<DepartureGroup> {
+            if (departures.isEmpty() || vouchers.isEmpty()) return emptyList()
+            val vouchersById = vouchers.associateBy { it.id }
+            val idsByDep = LinkedHashMap<String, MutableList<String>>()
+            val tracksByDep = LinkedHashMap<String, MutableList<String>>()
+            val trackSetByDep = LinkedHashMap<String, MutableSet<String>>()
+            val idSetByDep = LinkedHashMap<String, MutableSet<String>>()
+
+            departures.forEach { d ->
+                val ids = d.parseVoucherIds().filter { it.isNotBlank() }.distinct().toMutableList()
+                val tracks = d.parseTrackingNumbers().filter { it.isNotBlank() }.toMutableList()
+                idsByDep[d.id] = ids
+                tracksByDep[d.id] = tracks
+                idSetByDep[d.id] = ids.toMutableSet()
+                trackSetByDep[d.id] = tracks.map { it.trim().uppercase(Locale.ROOT) }.toMutableSet()
+            }
+
+            for (v in vouchers) {
+                val vIso = normalizeIsoDate(v.date)
+                if (vIso.isBlank()) continue
+                val sameOrigin = departures.filter { it.matchesOrigin(v) }
+                if (sameOrigin.isEmpty()) continue
+                val closedMatch = sameOrigin
+                    .filter { !it.isOpen && matchesDateWindow(it, vIso) }
+                    .maxByOrNull { normalizeIsoDate(it.startDate) }
+                val openMatch = sameOrigin
+                    .filter { it.isOpen && matchesDateWindow(it, vIso) }
+                    .maxByOrNull { normalizeIsoDate(it.startDate) }
+                val target = closedMatch ?: openMatch ?: continue
+                val trkNorm = v.trackingNumber.trim().uppercase(Locale.ROOT)
+                if (trkNorm.isNotBlank() && trackSetByDep[target.id]?.contains(trkNorm) == true) continue
+                if (v.id.isNotBlank() && idSetByDep[target.id]?.contains(v.id) == true) continue
+                if (v.id.isNotBlank()) {
+                    idsByDep[target.id]?.add(v.id)
+                    idSetByDep[target.id]?.add(v.id)
+                }
+                if (v.trackingNumber.isNotBlank()) {
+                    tracksByDep[target.id]?.add(v.trackingNumber.trim())
+                    trackSetByDep[target.id]?.add(trkNorm)
+                }
+            }
+
+            val changed = mutableListOf<DepartureGroup>()
+            for (d in departures) {
+                val newIds = idsByDep[d.id].orEmpty()
+                val newTracks = tracksByDep[d.id].orEmpty()
+                val oldIds = d.parseVoucherIds().filter { it.isNotBlank() }.distinct()
+                val oldTracksNorm = d.parseTrackingNumbers().map { it.trim().uppercase(Locale.ROOT) }.toSet()
+                val newTracksNorm = newTracks.map { it.trim().uppercase(Locale.ROOT) }.toSet()
+                val assignedVouchers = newIds.mapNotNull { vouchersById[it] }
+                    .ifEmpty {
+                        vouchers.filter { newTracksNorm.contains(it.trackingNumber.trim().uppercase(Locale.ROOT)) }
+                    }
+                val newStatus = if (d.isOpen) STATUS_OPEN else d.resolveEffectiveStatus(assignedVouchers)
+                if (newIds.size != oldIds.size || newTracksNorm != oldTracksNorm || !d.status.equals(newStatus, ignoreCase = true)) {
+                    changed.add(
+                        d.copy(
+                            status = newStatus,
+                            voucherIdsJson = DeliveryGroup.serializeStringList(newIds),
+                            trackingNumbersJson = DeliveryGroup.serializeStringList(newTracks),
+                            updatedAt = nowMs
+                        )
+                    )
+                }
+            }
+            return changed
+        }
+
+        /**
          * Tri dans l'application :
          * - Les départs OUVERTS sont toujours épinglés en haut.
          * - Ensuite par date décroissante (la plus récente en haut).

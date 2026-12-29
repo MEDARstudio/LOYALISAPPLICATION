@@ -187,5 +187,51 @@ class DepartureAndCarrierTest {
         assertEquals(33.34, evenly["z3"] ?: 0.0, 0.001)
         assertEquals(100.0, evenly.values.sum(), 0.001)
     }
+
+    @Test
+    fun reconcileAssignments_placesAllVouchersWithinDepartureOpeningDates() {
+        val depClosed = DepartureGroup(
+            id = "d-fr-closed",
+            originCountry = DepartureGroup.ORIGIN_FRANCE,
+            startDate = "2026-12-01",
+            endDate = "2026-12-10",
+            status = DepartureGroup.STATUS_IN_TRANSIT
+        )
+        val depOpen = DepartureGroup(
+            id = "d-fr-open",
+            originCountry = DepartureGroup.ORIGIN_FRANCE,
+            startDate = "2026-12-11",
+            endDate = "",
+            status = DepartureGroup.STATUS_OPEN
+        )
+        val depMaroc = DepartureGroup(
+            id = "d-ma-open",
+            originCountry = DepartureGroup.ORIGIN_MAROC,
+            startDate = "2026-12-01",
+            endDate = "",
+            status = DepartureGroup.STATUS_OPEN
+        )
+        val vFrClosed = com.example.data.model.Voucher(
+            id = "vf1", trackingNumber = "LT-FR-1", date = "2026-12-05",
+            departureCity = "Paris", senderName = "A", senderPhone = "+33600000001",
+            recipientName = "B", recipientDestination = "Casa", recipientPhone = "0600000002"
+        )
+        val vFrOpen = vFrClosed.copy(id = "vf2", trackingNumber = "LT-FR-2", date = "2026-12-15")
+        val vMaOpen = vFrClosed.copy(
+            id = "vm1", trackingNumber = "LT-MA-1", date = "2026-12-12",
+            departureCity = "Casablanca", senderPhone = "0600000009", recipientDestination = "Lyon"
+        )
+
+        val changed = DepartureGroup.reconcileAssignments(
+            departures = listOf(depClosed, depOpen, depMaroc),
+            vouchers = listOf(vFrClosed, vFrOpen, vMaOpen)
+        )
+        assertEquals(3, changed.size)
+        val byId = changed.associateBy { it.id }
+        assertTrue(byId["d-fr-closed"]!!.parseTrackingNumbers().contains("LT-FR-1"))
+        assertTrue(byId["d-fr-open"]!!.parseTrackingNumbers().contains("LT-FR-2"))
+        assertTrue(byId["d-ma-open"]!!.parseTrackingNumbers().contains("LT-MA-1"))
+        assertFalse(byId["d-fr-open"]!!.parseTrackingNumbers().contains("LT-FR-1"))
+    }
 }
 

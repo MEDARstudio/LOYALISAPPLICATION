@@ -143,6 +143,19 @@ import com.example.util.PhotoStorageHelper
 import org.json.JSONArray
 import java.util.UUID
 
+private fun parseFormDecimal(raw: String): Double? {
+    val clean = raw.replace(',', '.').trim()
+    if (clean.isEmpty()) return null
+    return clean.toDoubleOrNull()
+}
+
+private fun formatFormDecimal(value: Double): String {
+    val rounded = Math.round(value * 100.0) / 100.0
+    if (rounded <= 0.0) return ""
+    return if (rounded % 1.0 == 0.0) rounded.toLong().toString()
+    else String.format(Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+}
+
 data class FormParcelItem(
     val id: String = UUID.randomUUID().toString(),
     var quantityStr: String = "1",
@@ -153,9 +166,9 @@ data class FormParcelItem(
     val quantity: Int
         get() = (quantityStr.toIntOrNull() ?: 1).coerceAtLeast(1)
     val weightKg: Double
-        get() = weightStr.toDoubleOrNull() ?: 0.0
+        get() = parseFormDecimal(weightStr) ?: 0.0
     val price: Double
-        get() = priceStr.toDoubleOrNull() ?: 0.0
+        get() = parseFormDecimal(priceStr) ?: 0.0
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -381,30 +394,42 @@ fun VoucherFormScreen(
 
     // Helper pour calculer et reporter automatiquement les poids et prix des colis dans les totaux
     fun syncTotalsFromParcels(forceWeight: Boolean = false, forcePrice: Boolean = false) {
-        val filledWeights = parcels.mapNotNull { it.weightStr.toDoubleOrNull() }.filter { it > 0.0 }
-        val filledPrices = parcels.mapNotNull { it.priceStr.toDoubleOrNull() }.filter { it > 0.0 }
+        val filledWeights = parcels.mapNotNull { parseFormDecimal(it.weightStr) }.filter { it > 0.0 }
+        val filledPrices = parcels.mapNotNull { parseFormDecimal(it.priceStr) }.filter { it > 0.0 }
 
         val sumW = filledWeights.sum()
         val sumP = filledPrices.sum()
 
-        if (sumW > 0.0 && (!isWeightManuallyEdited || forceWeight)) {
-            totalWeightStr = if (sumW % 1.0 == 0.0) sumW.toLong().toString() else sumW.toString()
+        if (forceWeight || !isWeightManuallyEdited) {
+            if (sumW > 0.0) {
+                totalWeightStr = formatFormDecimal(sumW)
+                isWeightManuallyEdited = false
+            } else if (forceWeight) {
+                totalWeightStr = ""
+                isWeightManuallyEdited = false
+            }
         }
 
-        if (sumP > 0.0 && (!isPriceManuallyEdited || forcePrice)) {
-            totalPriceStr = if (sumP % 1.0 == 0.0) sumP.toLong().toString() else sumP.toString()
-        } else if (sumW > 0.0 && (!isPriceManuallyEdited || forcePrice)) {
-            val autoP = sumW * ratePerKg
-            totalPriceStr = if (autoP % 1.0 == 0.0) autoP.toLong().toString() else autoP.toString()
+        if (forcePrice || !isPriceManuallyEdited) {
+            if (sumP > 0.0) {
+                totalPriceStr = formatFormDecimal(sumP)
+                isPriceManuallyEdited = false
+            } else if (sumW > 0.0) {
+                totalPriceStr = formatFormDecimal(sumW * ratePerKg)
+                isPriceManuallyEdited = false
+            } else if (forcePrice) {
+                totalPriceStr = ""
+                isPriceManuallyEdited = false
+            }
         }
     }
 
     // Dynamic calculations
     val totalColis: Int = parcels.sumOf { it.quantity }.coerceAtLeast(1)
-    val totalWeight: Double = totalWeightStr.toDoubleOrNull() ?: 0.0
+    val totalWeight: Double = parseFormDecimal(totalWeightStr) ?: 0.0
     val autoCalculatedPrice: Double = totalWeight * ratePerKg
     val totalPrice: Double = if (totalPriceStr.isNotBlank()) {
-        totalPriceStr.toDoubleOrNull() ?: autoCalculatedPrice
+        parseFormDecimal(totalPriceStr) ?: autoCalculatedPrice
     } else {
         autoCalculatedPrice
     }
@@ -1424,7 +1449,7 @@ fun VoucherFormScreen(
                                     IconButton(
                                         onClick = {
                                             parcels.removeAt(index)
-                                            syncTotalsFromParcels()
+                                            syncTotalsFromParcels(forceWeight = true, forcePrice = true)
                                         },
                                         modifier = Modifier.size(28.dp)
                                     ) {
@@ -1554,22 +1579,22 @@ fun VoucherFormScreen(
                                 OutlinedTextField(
                                     value = parcel.weightStr,
                                     onValueChange = { wInput ->
-                                        val lineW = wInput.toDoubleOrNull() ?: 0.0
+                                        val cleanW = wInput.filter { it.isDigit() || it == '.' || it == ',' }
+                                        val lineW = parseFormDecimal(cleanW) ?: 0.0
                                         val autoPrice = if (lineW > 0.0) {
-                                            val p = lineW * ratePerKg
-                                            if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()
+                                            formatFormDecimal(lineW * ratePerKg)
                                         } else ""
                                         parcels[index] = parcel.copy(
-                                            weightStr = wInput,
+                                            weightStr = cleanW,
                                             priceStr = autoPrice
                                         )
-                                        syncTotalsFromParcels()
+                                        syncTotalsFromParcels(forceWeight = true, forcePrice = true)
                                     },
                                     label = { Text("Poids ce type (kg) (opt.)", fontSize = 10.5.sp) },
                                     placeholder = { Text("Ex: 10", fontSize = 10.sp) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).testTag("parcel_weight_input_$index"),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = SafetyOrange,
                                         unfocusedBorderColor = ObsidianSurface
@@ -1579,14 +1604,15 @@ fun VoucherFormScreen(
                                 OutlinedTextField(
                                     value = parcel.priceStr,
                                     onValueChange = { pInput ->
-                                        parcels[index] = parcel.copy(priceStr = pInput)
-                                        syncTotalsFromParcels()
+                                        val cleanP = pInput.filter { it.isDigit() || it == '.' || it == ',' }
+                                        parcels[index] = parcel.copy(priceStr = cleanP)
+                                        syncTotalsFromParcels(forceWeight = false, forcePrice = true)
                                     },
                                     label = { Text("Prix ce type (€) (opt.)", fontSize = 10.5.sp) },
                                     placeholder = { Text("Auto (2 €/kg)", fontSize = 9.sp) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).testTag("parcel_price_input_$index"),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = SafetyOrange,
                                         unfocusedBorderColor = ObsidianSurface
@@ -1682,14 +1708,12 @@ fun VoucherFormScreen(
                         OutlinedTextField(
                             value = totalWeightStr,
                             onValueChange = { wStr ->
-                                totalWeightStr = wStr
-                                isWeightManuallyEdited = wStr.isNotBlank()
+                                val cleanW = wStr.filter { it.isDigit() || it == '.' || it == ',' }
+                                totalWeightStr = cleanW
+                                isWeightManuallyEdited = cleanW.isNotBlank()
                                 if (!isPriceManuallyEdited) {
-                                    val w = wStr.toDoubleOrNull() ?: 0.0
-                                    val autoP = w * ratePerKg
-                                    totalPriceStr = if (autoP > 0) {
-                                        if (autoP % 1.0 == 0.0) autoP.toLong().toString() else autoP.toString()
-                                    } else ""
+                                    val w = parseFormDecimal(cleanW) ?: 0.0
+                                    totalPriceStr = if (w > 0.0) formatFormDecimal(w * ratePerKg) else ""
                                 }
                             },
                             label = { Text("POIDS TOTAL DE LA BALANCE (kg) *", fontWeight = FontWeight.Bold) },
@@ -1764,8 +1788,8 @@ fun VoucherFormScreen(
                         }
 
                         // Récapitulatif et bouton de réalignement sur les colis
-                        val filledWeightsSum = parcels.mapNotNull { it.weightStr.toDoubleOrNull() }.filter { it > 0.0 }.sum()
-                        val filledPricesSum = parcels.mapNotNull { it.priceStr.toDoubleOrNull() }.filter { it > 0.0 }.sum()
+                        val filledWeightsSum = parcels.mapNotNull { parseFormDecimal(it.weightStr) }.filter { it > 0.0 }.sum()
+                        val filledPricesSum = parcels.mapNotNull { parseFormDecimal(it.priceStr) }.filter { it > 0.0 }.sum()
 
                         if (filledWeightsSum > 0.0 || filledPricesSum > 0.0) {
                             Row(
@@ -1778,7 +1802,7 @@ fun VoucherFormScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Somme des colis : ${if (filledWeightsSum % 1.0 == 0.0) filledWeightsSum.toLong() else filledWeightsSum} kg • ${if (filledPricesSum % 1.0 == 0.0) filledPricesSum.toLong() else filledPricesSum} $currencySymbol",
+                                    text = "Somme des colis : ${formatFormDecimal(filledWeightsSum).ifBlank { "0" }} kg • ${formatFormDecimal(filledPricesSum).ifBlank { "0" }} $currencySymbol",
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )

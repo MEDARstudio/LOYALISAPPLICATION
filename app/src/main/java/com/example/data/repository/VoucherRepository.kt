@@ -1558,6 +1558,11 @@ class VoucherRepository(
         if (localUpdated.isExternalTransport && localUpdated.externalCarrierName.isNotBlank()) {
             saveCarrierIfNeeded(localUpdated.externalCarrierName, localUpdated.externalCarrierPhone)
         }
+        if (!oldVoucher.date.equals(localUpdated.date, ignoreCase = true) ||
+            !oldVoucher.departureCity.equals(localUpdated.departureCity, ignoreCase = true)
+        ) {
+            autoAssignVoucherToOpenDeparture(localUpdated)
+        }
         if (!oldVoucher.status.equals(localUpdated.status, ignoreCase = true)) {
             refreshDepartureStatusesFromVouchers(pushRemote = true)
         }
@@ -2045,6 +2050,9 @@ class VoucherRepository(
                     val departuresSynced = syncDeparturesFromServerInternal(url, session.token)
                     if (!departuresSynced) {
                         seedConfiguredDeparturesIfEmpty(pushRemote = false)
+                    }
+                    reconcileDeparturesWithVoucherDates(pushRemote = departuresSynced)
+                    if (!departuresSynced) {
                         refreshDepartureStatusesFromVouchers(pushRemote = false)
                     }
                     val activeUser = refreshedUser ?: session
@@ -2667,10 +2675,36 @@ class VoucherRepository(
             updatedAt = now,
             closedAt = 0L
         )
-        departureGroupDao?.upsertDeparture(group)
-        pushDepartureToServer(group)
-        group
+        val dao = departureGroupDao
+        val existingVouchers = voucherDao.getVouchersSnapshot()
+        val matched = existingVouchers.filter { v ->
+            group.matchesOrigin(v) && DepartureGroup.matchesDateWindow(group, v.date)
+        }
+        val finalGroup = if (matched.isNotEmpty()) {
+            group.copy(
+                voucherIdsJson = DeliveryGroup.serializeStringList(matched.map { it.id }),
+                trackingNumbersJson = DeliveryGroup.serializeStringList(matched.map { it.trackingNumber })
+            )
+        } else group
+        dao?.upsertDeparture(finalGroup)
+        pushDepartureToServer(finalGroup)
+        finalGroup
     }
+
+    suspend fun reconcileDeparturesWithVoucherDates(pushRemote: Boolean = false): Int =
+        withContext(Dispatchers.IO) {
+            val dao = departureGroupDao ?: return@withContext 0
+            val deps = dao.getAllDeparturesSnapshot()
+            if (deps.isEmpty()) return@withContext 0
+            val vouchers = voucherDao.getVouchersSnapshot()
+            val changed = DepartureGroup.reconcileAssignments(deps, vouchers)
+            if (changed.isEmpty()) return@withContext 0
+            dao.upsertAll(changed)
+            if (pushRemote) {
+                changed.forEach { pushDepartureToServer(it) }
+            }
+            changed.size
+        }
 
     suspend fun autoAssignVoucherToOpenDeparture(
         voucher: Voucher,
@@ -2691,14 +2725,23 @@ class VoucherRepository(
 
             // 1. Si la date du bon tombe dans un départ fermé existant, le placer dedans sans modifier ses dates
             val closedMatch = if (voucherIso.isNotBlank()) {
-                allDeps.firstOrNull { !it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+                allDeps
+                    .filter { !it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+                    .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
             } else null
 
-            // 2. Sinon, le placer dans le départ ouvert du pays d'origine en préservant sa date de début
-            val targetDep = closedMatch ?: dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
+            // 2. Sinon, le placer dans le départ ouvert le plus récent dont la date de début <= date du bon (ou départ ouvert actif)
+            val openMatch = if (voucherIso.isNotBlank()) {
+                allDeps
+                    .filter { it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+                    .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
+            } else null
+            val targetDep = closedMatch ?: openMatch ?: dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
             if (targetDep.containsVoucher(voucher)) return@withContext targetDep
-            val updatedIds = targetDep.parseVoucherIds() + voucher.id
-            val updatedTracks = targetDep.parseTrackingNumbers() + voucher.trackingNumber
+            val updatedIds = (targetDep.parseVoucherIds() + voucher.id).filter { it.isNotBlank() }.distinct()
+            val updatedTracks = (targetDep.parseTrackingNumbers() + voucher.trackingNumber)
+                .filter { it.isNotBlank() }
+                .distinctBy { it.trim().uppercase(Locale.ROOT) }
             val effectiveStart = DepartureGroup.normalizeIsoDate(targetDep.startDate)
                 .ifBlank { voucherIso.ifBlank { DepartureGroup.todayIso() } }
             val updated = targetDep.copy(
@@ -2840,11 +2883,24 @@ class VoucherRepository(
             endIso = cleanEnd,
             isOpen = effectiveOpen
         )
-        val updated = existing.copy(
+        val allVouchers = voucherDao.getVouchersSnapshot()
+        val tempUpdated = existing.copy(
             startDate = cleanStart,
             endDate = if (effectiveOpen) "" else cleanEnd,
             name = newName,
             updatedAt = System.currentTimeMillis()
+        )
+        val matched = allVouchers.filter { v ->
+            tempUpdated.matchesOrigin(v) && DepartureGroup.matchesDateWindow(tempUpdated, v.date)
+        }
+        val mergedIds = (tempUpdated.parseVoucherIds() + matched.map { it.id })
+            .filter { it.isNotBlank() }.distinct()
+        val mergedTracks = (tempUpdated.parseTrackingNumbers() + matched.map { it.trackingNumber })
+            .filter { it.isNotBlank() }
+            .distinctBy { it.trim().uppercase(Locale.ROOT) }
+        val updated = tempUpdated.copy(
+            voucherIdsJson = DeliveryGroup.serializeStringList(mergedIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(mergedTracks)
         )
         dao.upsertDeparture(updated)
         pushDepartureToServer(updated)
