@@ -26,8 +26,16 @@ data class DepartureGroup(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val closedAt: Long = 0L,
-    val carrierName: String = ""
+    val carrierName: String = "",
+    val carrierTotalEur: Double = 0.0,
+    val carrierPaidEur: Double = 0.0
 ) {
+    val carrierRemainingEur: Double
+        get() = Voucher.roundCurrency((carrierTotalEur - carrierPaidEur).coerceAtLeast(0.0))
+
+    val hasCarrierPaymentInfo: Boolean
+        get() = carrierTotalEur > 0.0 || carrierPaidEur > 0.0
+
     val isOpen: Boolean
         get() = status.equals(STATUS_OPEN, ignoreCase = true)
 
@@ -101,6 +109,35 @@ data class DepartureGroup(
 
         const val DEFAULT_FRANCE_CARRIER = "Ali Oubaha Transport"
         const val DEFAULT_FRANCE_RATE_PER_KG = 1.0
+
+        /**
+         * Répartit le coût total convenu avec le transporteur (en €) sur tous les bons
+         * non annulés du départ, proportionnellement au poids (ou équitablement si le poids total est 0).
+         * L'ajustement d'arrondi est appliqué sur le dernier bon pour que la somme soit exacte.
+         */
+        fun distributeCarrierCost(vouchers: List<Voucher>, totalCostEur: Double): Map<String, Double> {
+            val safeTotal = Voucher.roundCurrency(totalCostEur.coerceAtLeast(0.0))
+            val eligible = vouchers.filter { !it.status.equals("ANNULE", ignoreCase = true) }
+            if (safeTotal <= 0.0 || eligible.isEmpty()) return emptyMap()
+            val totalWeight = eligible.sumOf { it.totalWeightKg.coerceAtLeast(0.0) }
+            val result = LinkedHashMap<String, Double>(eligible.size)
+            var allocated = 0.0
+            eligible.forEachIndexed { idx, v ->
+                val share = if (idx == eligible.lastIndex) {
+                    Voucher.roundCurrency((safeTotal - allocated).coerceAtLeast(0.0))
+                } else {
+                    val ratio = if (totalWeight > 0.0) {
+                        v.totalWeightKg.coerceAtLeast(0.0) / totalWeight
+                    } else {
+                        1.0 / eligible.size
+                    }
+                    Voucher.roundCurrency(safeTotal * ratio)
+                }
+                allocated = Voucher.roundCurrency(allocated + share)
+                result[v.id] = share
+            }
+            return result
+        }
 
         private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         private val ISO_PREFIX_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})")

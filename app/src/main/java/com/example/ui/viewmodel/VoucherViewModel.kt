@@ -391,10 +391,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Actualisation périodique automatique toutes les 20 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
+        // Actualisation périodique automatique toutes les 60 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
         viewModelScope.launch {
             while (isActive) {
-                delay(20_000L)
+                delay(60_000L)
                 if (_currentSession.value != null &&
                     networkStatus.value == NetworkStatus.ONLINE &&
                     !isSheetsSyncing.value &&
@@ -782,8 +782,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         if (_currentSession.value == null || isSheetsSyncing.value) return
         viewModelScope.launch {
             isSheetsSyncing.value = true
-            val summary: FullSyncSummary = repository.syncAllWithGoogleSheets()
-            isSheetsSyncing.value = false
+            val summary: FullSyncSummary = try {
+                repository.syncAllWithGoogleSheets()
+            } catch (e: Exception) {
+                FullSyncSummary(errorCount = 1, message = e.message ?: "Erreur de synchronisation.")
+            } finally {
+                isSheetsSyncing.value = false
+            }
 
             if (summary.unauthorized) {
                 clearSessionState(summary.message)
@@ -2304,21 +2309,32 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         departureId: String,
         startDate: String? = null,
         endDate: String = DepartureGroup.todayIso(),
-        carrierName: String = ""
+        carrierName: String = "",
+        carrierTotalEur: Double = 0.0,
+        carrierPaidEur: Double = 0.0
     ) {
         val session = _currentSession.value ?: return
         viewModelScope.launch {
-            val (closed, movedCount) = repository.finalizeDepartureGroup(
+            val (closed, updatedCount) = repository.finalizeDepartureGroup(
                 departureId = departureId,
                 authorName = session.name.ifBlank { session.username },
                 endDate = endDate,
                 startDate = startDate,
-                carrierName = carrierName
+                carrierName = carrierName,
+                carrierTotalEur = carrierTotalEur,
+                carrierPaidEur = carrierPaidEur
             )
             if (closed != null) {
-                val extra = if (movedCount > 0) " • $movedCount bon(s) EN TRANSIT" else ""
+                val extra = if (updatedCount > 0) " • $updatedCount bon(s) mis à jour" else ""
                 val carrierNote = if (closed.carrierName.isNotBlank()) " • ${closed.carrierName}" else ""
-                showToast("Clôturé : ${closed.name}$carrierNote$extra")
+                val payNote = if (closed.hasCarrierPaymentInfo) {
+                    if (closed.carrierRemainingEur <= 0.0 && closed.carrierTotalEur > 0.0) {
+                        " • Soldé (${Formatters.formatEuro(closed.carrierPaidEur)})"
+                    } else {
+                        " • Payé ${Formatters.formatEuro(closed.carrierPaidEur)} / Reste ${Formatters.formatEuro(closed.carrierRemainingEur)}"
+                    }
+                } else ""
+                showToast("Clôturé : ${closed.name}$carrierNote$payNote$extra")
             }
         }
     }

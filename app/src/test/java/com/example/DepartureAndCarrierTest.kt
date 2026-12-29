@@ -140,4 +140,52 @@ class DepartureAndCarrierTest {
         assertFalse(adminCasa.isMarocOnlyAgency)
         assertFalse(superFrance.isMarocOnlyAgency)
     }
+
+    @Test
+    fun carrierPaymentRemaining_computesAndClampsAtZero() {
+        val partial = DepartureGroup(
+            id = "p1",
+            carrierName = "Med Trans",
+            carrierTotalEur = 850.0,
+            carrierPaidEur = 300.0
+        )
+        assertTrue(partial.hasCarrierPaymentInfo)
+        assertEquals(550.0, partial.carrierRemainingEur, 0.001)
+
+        val overpaid = partial.copy(carrierPaidEur = 900.0)
+        assertEquals(0.0, overpaid.carrierRemainingEur, 0.001)
+
+        val empty = DepartureGroup(id = "e1")
+        assertFalse(empty.hasCarrierPaymentInfo)
+        assertEquals(0.0, empty.carrierRemainingEur, 0.001)
+    }
+
+    @Test
+    fun distributeCarrierCost_splitsByWeightAndSkipsCancelled() {
+        val base = com.example.data.model.Voucher(
+            id = "v1", trackingNumber = "LT-1", date = "2026-12-20",
+            senderName = "A", senderPhone = "0600000001",
+            recipientName = "B", recipientDestination = "Casa", recipientPhone = "0600000002",
+            status = "EN_ATTENTE", totalWeightKg = 10.0
+        )
+        val v2 = base.copy(id = "v2", trackingNumber = "LT-2", totalWeightKg = 20.0)
+        val vCancelled = base.copy(id = "v3", trackingNumber = "LT-3", status = "ANNULE", totalWeightKg = 50.0)
+
+        val byWeight = DepartureGroup.distributeCarrierCost(listOf(base, v2, vCancelled), 100.0)
+        assertEquals(2, byWeight.size)
+        assertFalse(byWeight.containsKey("v3"))
+        assertEquals(33.33, byWeight["v1"] ?: 0.0, 0.001)
+        assertEquals(66.67, byWeight["v2"] ?: 0.0, 0.001)
+        assertEquals(100.0, byWeight.values.sum(), 0.001)
+
+        val w0a = base.copy(id = "z1", totalWeightKg = 0.0)
+        val w0b = base.copy(id = "z2", totalWeightKg = 0.0)
+        val w0c = base.copy(id = "z3", totalWeightKg = 0.0)
+        val evenly = DepartureGroup.distributeCarrierCost(listOf(w0a, w0b, w0c), 100.0)
+        assertEquals(33.33, evenly["z1"] ?: 0.0, 0.001)
+        assertEquals(33.33, evenly["z2"] ?: 0.0, 0.001)
+        assertEquals(33.34, evenly["z3"] ?: 0.0, 0.001)
+        assertEquals(100.0, evenly.values.sum(), 0.001)
+    }
 }
+

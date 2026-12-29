@@ -501,11 +501,18 @@ class VoucherRepository(
         )
     }
 
-    private suspend fun upsertSyncedAndDeduplicate(preferredLocal: Voucher, serverVoucher: Voucher): Voucher {
+    private suspend fun upsertSyncedAndDeduplicate(
+        preferredLocal: Voucher,
+        serverVoucher: Voucher,
+        preloadedMatchingLocals: List<Voucher>? = null
+    ): Voucher {
         val key = normalizeTrackingKey(serverVoucher.trackingNumber)
-        val duplicates = voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
-            normalizeTrackingKey(it.trackingNumber) == key &&
-                it.id != preferredLocal.id &&
+        val sourceLocals = preloadedMatchingLocals
+            ?: voucherDao.getAllVouchersIncludingDeletedSnapshot().filter {
+                normalizeTrackingKey(it.trackingNumber) == key
+            }
+        val duplicates = sourceLocals.filter {
+            it.id != preferredLocal.id &&
                 (it.syncStatus == Voucher.SYNC_STATUS_SYNCED || isSameVoucherContent(it, serverVoucher))
         }
         var bestPhotoUri = preferredLocal.bonReelPhotoUri
@@ -1950,46 +1957,55 @@ class VoucherRepository(
                         srvUser
                     }
                     val localAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
-                    val localGrouped = localAll.groupBy { normalizeTrackingKey(it.trackingNumber) }
+                    val localGrouped = localAll.groupBy { normalizeTrackingKey(it.trackingNumber) }.toMutableMap()
+                    val seenCities = HashSet<String>()
                     val serverTrackings = HashSet<String>()
 
                     var pulled = 0
                     for (srv in serverVouchers) {
                         val key = normalizeTrackingKey(srv.trackingNumber)
                         serverTrackings.add(key)
-                        val matchingLocals = localGrouped[key].orEmpty()
+                        var matchingLocals = localGrouped[key].orEmpty()
 
                         if (matchingLocals.isNotEmpty()) {
                             // Nettoyer automatiquement les doublons locaux identiques au bon serveur
+                            val hasSyncedCopy = matchingLocals.any { it.syncStatus == Voucher.SYNC_STATUS_SYNCED }
                             val activeConflictOrError = matchingLocals.filter {
                                 it.hasSyncConflict || it.hasSyncError
                             }
                             for (dup in activeConflictOrError) {
-                                if (isSameVoucherContent(dup, srv) || isDuplicateSyncMessage(dup.syncError) && matchingLocals.any { it.syncStatus == Voucher.SYNC_STATUS_SYNCED }) {
-                                    upsertSyncedAndDeduplicate(dup, srv)
+                                if (isSameVoucherContent(dup, srv) || (isDuplicateSyncMessage(dup.syncError) && hasSyncedCopy)) {
+                                    val mergedDup = upsertSyncedAndDeduplicate(dup, srv, matchingLocals)
+                                    matchingLocals = listOf(mergedDup)
+                                    localGrouped[key] = matchingLocals
                                     autoResolved++
                                 }
                             }
-                            val refreshedLocals = voucherDao.getAllVouchersIncludingDeletedSnapshot()
-                                .filter { normalizeTrackingKey(it.trackingNumber) == key }
-                            if (refreshedLocals.any {
+                            if (matchingLocals.any {
                                     it.syncStatus == Voucher.SYNC_STATUS_PENDING_CREATE ||
                                         it.syncStatus == Voucher.SYNC_STATUS_PENDING_DELETE
                                 }
                             ) {
                                 continue
                             }
-                            val existing = refreshedLocals.firstOrNull()
+                            val existing = matchingLocals.firstOrNull()
                             if (existing != null) {
-                                upsertSyncedAndDeduplicate(existing, srv)
+                                val merged = upsertSyncedAndDeduplicate(existing, srv, matchingLocals)
+                                localGrouped[key] = listOf(merged)
                             } else {
                                 voucherDao.insertVoucher(srv)
+                                localGrouped[key] = listOf(srv)
                             }
                         } else {
                             voucherDao.insertVoucher(srv)
+                            localGrouped[key] = listOf(srv)
                         }
-                        if (srv.destinationCity.isNotBlank()) ensureCitySaved(srv.destinationCity)
-                        if (srv.departureCity.isNotBlank()) ensureCitySaved(srv.departureCity)
+                        if (srv.destinationCity.isNotBlank() && seenCities.add(srv.destinationCity.trim().lowercase(Locale.ROOT))) {
+                            ensureCitySaved(srv.destinationCity)
+                        }
+                        if (srv.departureCity.isNotBlank() && seenCities.add(srv.departureCity.trim().lowercase(Locale.ROOT))) {
+                            ensureCitySaved(srv.departureCity)
+                        }
                         pulled++
                     }
 
@@ -2840,7 +2856,9 @@ class VoucherRepository(
         authorName: String,
         endDate: String = DepartureGroup.todayIso(),
         startDate: String? = null,
-        carrierName: String = ""
+        carrierName: String = "",
+        carrierTotalEur: Double = 0.0,
+        carrierPaidEur: Double = 0.0
     ): Pair<DepartureGroup?, Int> = withContext(Dispatchers.IO) {
         val dao = departureGroupDao ?: return@withContext null to 0
         val existing = dao.getDepartureById(departureId) ?: return@withContext null to 0
@@ -2849,6 +2867,8 @@ class VoucherRepository(
         val allVouchers = voucherDao.getVouchersSnapshot()
         val assigned = existing.resolveVouchers(allVouchers)
         val cleanCarrier = carrierName.trim().replace(Regex("\\s+"), " ")
+        val safeTotal = Voucher.roundCurrency(carrierTotalEur.coerceAtLeast(0.0))
+        val safePaid = Voucher.roundCurrency(carrierPaidEur.coerceAtLeast(0.0))
         val startIso = when {
             !startDate.isNullOrBlank() && startDate.trim().matches(isoRegex) -> startDate.trim()
             existing.startDate.matches(isoRegex) -> existing.startDate
@@ -2870,28 +2890,35 @@ class VoucherRepository(
             status = if (allDelivered) DepartureGroup.STATUS_DELIVERED else DepartureGroup.STATUS_IN_TRANSIT,
             closedAt = now,
             updatedAt = now,
-            carrierName = cleanCarrier
+            carrierName = cleanCarrier,
+            carrierTotalEur = safeTotal,
+            carrierPaidEur = safePaid
         )
         dao.upsertDeparture(closed)
         if (cleanCarrier.isNotBlank()) {
-            saveCarrierIfNeeded(cleanCarrier, "", pushRemote = true)
+            saveCarrierIfNeeded(cleanCarrier, "", pushRemote = false)
         }
-        pushDepartureToServer(closed)
 
-        var transitionedCount = 0
+        // Répartir le prix transporteur convenu sur les bons non annulés du départ
+        val costMapEur = if (cleanCarrier.isNotBlank() && safeTotal > 0.0) {
+            DepartureGroup.distributeCarrierCost(assigned, safeTotal)
+        } else {
+            emptyMap()
+        }
+
+        val updatedVouchers = mutableListOf<Voucher>()
         assigned.forEach { v ->
+            if (v.status.equals("ANNULE", ignoreCase = true)) return@forEach
             val shouldTransition = !v.status.equals("LIVRE", ignoreCase = true) &&
-                !v.status.equals("ANNULE", ignoreCase = true) &&
                 !v.status.equals("EN_TRANSIT", ignoreCase = true)
             val newStatus = if (shouldTransition) "EN_TRANSIT" else v.status
             val newIsExternal = if (cleanCarrier.isNotBlank()) true else v.isExternalTransport
             val newCarrier = if (cleanCarrier.isNotBlank()) cleanCarrier else v.externalCarrierName
+            val distributedEur = costMapEur[v.id]
             val computedExtCost = when {
                 cleanCarrier.isBlank() -> v.externalCost
-                v.externalCost > 0.0 -> v.externalCost
-                existing.isFrance && v.totalWeightKg > 0.0 -> {
-                    val eurCost = Voucher.roundCurrency(v.totalWeightKg * DepartureGroup.DEFAULT_FRANCE_RATE_PER_KG)
-                    if (v.isLegacyDh) Voucher.roundCurrency(eurCost * Voucher.DH_PER_EURO) else eurCost
+                distributedEur != null -> {
+                    if (v.isLegacyDh) Voucher.roundCurrency(distributedEur * Voucher.DH_PER_EURO) else distributedEur
                 }
                 else -> v.externalCost
             }
@@ -2903,11 +2930,9 @@ class VoucherRepository(
 
             if (!shouldTransition && !carrierChanged) return@forEach
 
-            val updatedItems = v.parseItems()
             val changeParts = mutableListOf<String>()
             if (shouldTransition) {
                 changeParts.add("Statut (${v.status} -> EN_TRANSIT)")
-                transitionedCount++
             }
             if (carrierChanged) {
                 changeParts.add("Transporteur externe -> $cleanCarrier")
@@ -2917,7 +2942,7 @@ class VoucherRepository(
             val currentHistory = v.parseHistory().toMutableList()
             currentHistory.add(
                 AuditEntry(
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = now,
                     authorName = authorName,
                     actionType = "DEPART_TRANSIT",
                     title = if (shouldTransition) "Départ chargé / En transit" else "Transporteur départ assigné",
@@ -2930,18 +2955,46 @@ class VoucherRepository(
                 isExternalTransport = newIsExternal,
                 externalCarrierName = newCarrier,
                 externalCost = computedExtCost,
-                itemsJson = Voucher.serializeItems(updatedItems),
                 historyJson = Voucher.serializeHistory(currentHistory),
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = now,
                 syncStatus = nextPendingSyncStatus(v),
                 pendingRequestId = UUID.randomUUID().toString(),
                 syncError = ""
             )
             voucherDao.updateVoucher(updated)
-            pushVoucherChangeToServer(v, updated, changedLabel)
+            updatedVouchers.add(updated)
         }
-        refreshDepartureStatusesFromVouchers(pushRemote = true)
-        closed to transitionedCount
+
+        // Un seul appel serveur groupé : met à jour DEPARTS + tous les bons du départ dans BONS + TRANSPORTEURS
+        val session = sessionManager?.getSession()
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (session != null && url.isNotBlank()) {
+            try {
+                val res = apiClient.upsertDeparture(
+                    webAppUrl = url,
+                    token = session.token,
+                    departure = closed,
+                    applyCarrierToVouchers = true
+                )
+                if (res is ApiResponse.Success) {
+                    updatedVouchers.forEach { uv ->
+                        if (uv.syncStatus == Voucher.SYNC_STATUS_PENDING_UPDATE) {
+                            voucherDao.updateVoucher(
+                                uv.copy(
+                                    syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                                    pendingRequestId = "",
+                                    syncError = ""
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Hors ligne : les bons restent en attente de synchro et seront envoyés automatiquement
+            }
+        }
+        refreshDepartureStatusesFromVouchers(pushRemote = false)
+        closed to updatedVouchers.size
     }
 
     suspend fun reopenDepartureGroup(departureId: String): DepartureGroup? =

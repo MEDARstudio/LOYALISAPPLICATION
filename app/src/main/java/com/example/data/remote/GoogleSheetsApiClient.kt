@@ -878,12 +878,14 @@ class GoogleSheetsApiClient(
     suspend fun upsertDeparture(
         webAppUrl: String,
         token: String,
-        departure: com.example.data.model.DepartureGroup
+        departure: com.example.data.model.DepartureGroup,
+        applyCarrierToVouchers: Boolean = false
     ): ApiResponse<com.example.data.model.DepartureGroup> {
         val payload = JSONObject()
             .put("action", "upsertDeparture")
             .put("token", token)
             .put("departure", serializeDepartureGroup(departure))
+            .put("applyCarrierToVouchers", applyCarrierToVouchers)
         return executeJson(webAppUrl, payload) { json ->
             val obj = json.optJSONObject("departure")
             if (obj != null) parseDepartureGroup(obj) else departure
@@ -1046,6 +1048,9 @@ class GoogleSheetsApiClient(
             .put("updatedAt", d.updatedAt)
             .put("closedAt", d.closedAt)
             .put("carrierName", d.carrierName)
+            .put("carrierTotalEur", d.carrierTotalEur)
+            .put("carrierPaidEur", d.carrierPaidEur)
+            .put("carrierRemainingEur", d.carrierRemainingEur)
     }
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
@@ -1083,7 +1088,9 @@ class GoogleSheetsApiClient(
             createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
             updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
             closedAt = if (isOpen) 0L else parseFlexibleTimestampMillis(obj, "closedAt", 0L),
-            carrierName = safeOptString(obj, "carrierName", "").trim()
+            carrierName = safeOptString(obj, "carrierName", "").trim(),
+            carrierTotalEur = obj.optDouble("carrierTotalEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            carrierPaidEur = obj.optDouble("carrierPaidEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         )
     }
 }

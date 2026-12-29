@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -469,14 +471,22 @@ fun DeparturesScreen(
             if (dep.startDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) dep.startDate
             else dep.earliestStartDate(assigned)
         }
-        val defaultCarrier = remember(dep.id, dep.carrierName, dep.originCountry) {
-            dep.carrierName.trim().ifBlank {
-                if (dep.isFrance) DepartureGroup.DEFAULT_FRANCE_CARRIER else ""
-            }
-        }
         var selectedStart by remember(dep.id) { mutableStateOf(defaultStart) }
         var selectedEnd by remember(dep.id) { mutableStateOf(DepartureGroup.todayIso()) }
-        var selectedCarrier by remember(dep.id) { mutableStateOf(defaultCarrier) }
+        var selectedCarrier by remember(dep.id) { mutableStateOf("") }
+        var carrierTotalText by remember(dep.id) {
+            mutableStateOf(
+                if (dep.carrierTotalEur > 0.0) String.format(Locale.US, "%.2f", dep.carrierTotalEur).removeSuffix(".00") else ""
+            )
+        }
+        var carrierPaidText by remember(dep.id) {
+            mutableStateOf(
+                if (dep.carrierPaidEur > 0.0) String.format(Locale.US, "%.2f", dep.carrierPaidEur).removeSuffix(".00") else ""
+            )
+        }
+        val parsedCarrierTotal = carrierTotalText.replace(',', '.').trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val parsedCarrierPaid = carrierPaidText.replace(',', '.').trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val computedCarrierRemaining = Voucher.roundCurrency((parsedCarrierTotal - parsedCarrierPaid).coerceAtLeast(0.0))
         val filteredCarriers = remember(carrierSuggestions, selectedCarrier) {
             val q = selectedCarrier.trim()
             if (q.isBlank()) carrierSuggestions
@@ -490,6 +500,7 @@ fun DeparturesScreen(
             effectiveEnd,
             isOpen = false
         )
+        val nonCancelledCount = assigned.count { !it.status.equals("ANNULE", ignoreCase = true) }
         val transitionCount = assigned.count {
             !it.status.equals("LIVRE", ignoreCase = true) &&
                 !it.status.equals("ANNULE", ignoreCase = true) &&
@@ -617,13 +628,107 @@ fun DeparturesScreen(
                         }
                         Text(
                             text = if (selectedCarrier.isNotBlank()) {
-                                "Tous les ${assigned.size} bon(s) de ce départ seront marqués en transport externe avec « ${selectedCarrier.trim()} »."
+                                "Tous les $nonCancelledCount bon(s) actifs de ce départ seront marqués en transport externe avec « ${selectedCarrier.trim()} »."
                             } else {
-                                "Laissez vide si transport interne. Si renseigné, tous les bons du départ seront liés à ce transporteur."
+                                "Vide par défaut : choisissez ou saisissez le transporteur pour l'appliquer automatiquement à tous les bons du départ."
                             },
                             fontSize = 11.sp,
                             color = if (selectedCarrier.isNotBlank()) EmeraldSuccess else TextSecondary
                         )
+                    }
+
+                    // Prix convenu avec le transporteur + paiement + reste à payer
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Règlement transporteur (€)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = carrierTotalText,
+                                onValueChange = { raw ->
+                                    carrierTotalText = raw.filter { it.isDigit() || it == '.' || it == ',' }
+                                },
+                                label = { Text("Prix convenu (€)", fontSize = 11.sp) },
+                                placeholder = { Text("0.00", fontSize = 12.sp, color = TextSecondary) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = FranceBlue,
+                                    unfocusedBorderColor = ObsidianSurface,
+                                    focusedLabelColor = FranceBlue,
+                                    cursorColor = FranceBlue,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("finalize_carrier_total_input")
+                            )
+                            OutlinedTextField(
+                                value = carrierPaidText,
+                                onValueChange = { raw ->
+                                    carrierPaidText = raw.filter { it.isDigit() || it == '.' || it == ',' }
+                                },
+                                label = { Text("Payé (€)", fontSize = 11.sp) },
+                                placeholder = { Text("0.00", fontSize = 12.sp, color = TextSecondary) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = EmeraldSuccess,
+                                    unfocusedBorderColor = ObsidianSurface,
+                                    focusedLabelColor = EmeraldSuccess,
+                                    cursorColor = EmeraldSuccess,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("finalize_carrier_paid_input")
+                            )
+                        }
+                        val hasAmounts = parsedCarrierTotal > 0.0 || parsedCarrierPaid > 0.0
+                        val remColor = when {
+                            hasAmounts && computedCarrierRemaining <= 0.0 -> EmeraldSuccess
+                            computedCarrierRemaining > 0.0 -> AmberWarning
+                            else -> TextSecondary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = remColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, remColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth().testTag("finalize_carrier_remaining_box")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Reste à payer :",
+                                    fontSize = 11.5.sp,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (hasAmounts && computedCarrierRemaining <= 0.0) {
+                                        "Soldé (0,00 €)"
+                                    } else {
+                                        Formatters.formatEuro(computedCarrierRemaining)
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = remColor
+                                )
+                            }
+                        }
                     }
 
                     Surface(
@@ -656,7 +761,9 @@ fun DeparturesScreen(
                             departureId = dep.id,
                             startDate = selectedStart,
                             endDate = effectiveEnd,
-                            carrierName = selectedCarrier.trim()
+                            carrierName = selectedCarrier.trim(),
+                            carrierTotalEur = parsedCarrierTotal,
+                            carrierPaidEur = parsedCarrierPaid
                         )
                         closeConfirmDeparture = null
                     },
@@ -840,6 +947,20 @@ private fun DepartureCard(
                                 )
                             }
                         }
+                    }
+                    if (departure.hasCarrierPaymentInfo) {
+                        val rem = departure.carrierRemainingEur
+                        val badgeColor = if (rem <= 0.0) EmeraldSuccess else AmberWarning
+                        Text(
+                            text = if (rem <= 0.0) {
+                                "Transporteur soldé : ${Formatters.formatEuro(departure.carrierPaidEur)}"
+                            } else {
+                                "Payé : ${Formatters.formatEuro(departure.carrierPaidEur)} • Reste : ${Formatters.formatEuro(rem)}"
+                            },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor
+                        )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1214,6 +1335,21 @@ fun ActiveDeparturesBanner(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (dep.hasCarrierPaymentInfo) {
+                            val rem = dep.carrierRemainingEur
+                            Text(
+                                text = if (rem <= 0.0) {
+                                    "Payé : ${Formatters.formatEuro(dep.carrierPaidEur)} (soldé)"
+                                } else {
+                                    "Payé : ${Formatters.formatEuro(dep.carrierPaidEur)} • Reste : ${Formatters.formatEuro(rem)}"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (rem <= 0.0) EmeraldSuccess else AmberWarning,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

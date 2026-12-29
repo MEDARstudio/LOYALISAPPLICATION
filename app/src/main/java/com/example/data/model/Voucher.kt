@@ -536,6 +536,11 @@ data class Voucher(
             RegexOption.IGNORE_CASE
         )
 
+        private val SHEET_ITEM_QTY_ONLY_REGEX = Regex(
+            """^\s*(\d+)\s*x\s+(.+?)\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+
         fun parseItemsFromSheetDetail(detail: String, fallbackVoucherStatus: String): List<VoucherItem> {
             val clean = stripItemStatusTags(detail.trim())
             if (clean.isBlank() || clean == "Colis standard") return emptyList()
@@ -562,11 +567,14 @@ data class Voucher(
                         )
                     )
                 } else {
+                    val qtyMatch = SHEET_ITEM_QTY_ONLY_REGEX.matchEntire(part)
+                    val qty = qtyMatch?.groupValues?.get(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    val nature = stripItemStatusTags(qtyMatch?.groupValues?.get(2) ?: part).ifBlank { "Colis" }
                     result.add(
                         VoucherItem(
                             id = "sheet-item-${idx + 1}",
-                            nature = part,
-                            quantity = 1,
+                            nature = nature,
+                            quantity = qty,
                             status = ""
                         )
                     )
