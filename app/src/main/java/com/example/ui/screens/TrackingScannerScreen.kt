@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -109,10 +110,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.ui.components.LoyalisBarcodeView
+import com.example.ui.components.NationalTransferDialog
 import com.example.ui.components.OfficialReceiptModal
 import com.example.ui.components.PickupCinDialog
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.NationalPurple
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianDarkest
 import com.example.ui.theme.ObsidianElevated
@@ -144,7 +147,11 @@ fun TrackingScannerScreen(
     var manualTrackingInput by remember { mutableStateOf("") }
     var showReceiptModal by remember { mutableStateOf(false) }
     var showPickupCinDialog by remember { mutableStateOf(false) }
+    var showNationalTransferDialog by remember { mutableStateOf(false) }
     var pickupCinDefaultDeliver by remember { mutableStateOf(true) }
+    val savedCarriers by viewModel.savedCarriers.collectAsState()
+    val allCities by viewModel.allCities.collectAsState()
+    val currentSession by viewModel.currentSession.collectAsState()
 
     // Photo picker for decoding barcodes from saved photos/gallery
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -1038,6 +1045,74 @@ fun TrackingScannerScreen(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Transport Externe National (Étape 2 — accessible même si le bon a été créé par un autre USER)
+                        Surface(
+                            onClick = { showNationalTransferDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (voucher.hasNationalTransfer) NationalPurple.copy(alpha = 0.16f) else ObsidianDarkest,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (voucher.hasNationalTransfer) NationalPurple.copy(alpha = 0.65f) else NationalPurple.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("scanner_national_transfer_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocalShipping,
+                                        contentDescription = null,
+                                        tint = NationalPurple,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = if (voucher.hasNationalTransfer) {
+                                                "Transport National • ${voucher.nationalTransferId.ifBlank { "Assigné" }}"
+                                            } else {
+                                                "Transport Externe National (Étape 2)"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NationalPurple
+                                        )
+                                        Text(
+                                            text = if (voucher.hasNationalTransfer) {
+                                                "${voucher.nationalCarrierName} → ${voucher.nationalDestinationCity.ifBlank { voucher.destinationCity }}"
+                                            } else {
+                                                "Ajouter transporteur & prix transfert (sans modifier le bon)"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (voucher.hasNationalTransfer) "Voir" else "Ajouter",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NationalPurple
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(14.dp))
 
                         // Requirement: "si je veux le voire" -> Voir le Bon complet Button
@@ -1105,7 +1180,39 @@ fun TrackingScannerScreen(
                     viewModel.confirmPickupWithCin(currentScanned, pickupCin, markDelivered)
                 }
             } else null,
+            onAssignNationalTransfer = { showNationalTransferDialog = true },
             canSeeAmounts = viewModel.canViewVoucherAmounts(currentScanned)
+        )
+    }
+
+    if (showNationalTransferDialog && scannedVoucher != null) {
+        val currentScanned = scannedVoucher!!
+        val carrierNames = remember(savedCarriers) {
+            savedCarriers.map { it.name.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        }
+        val cityNames = remember(allCities) {
+            (allCities.map { it.name.trim() } + Voucher.MOROCCAN_CITIES_PRESET)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
+        NationalTransferDialog(
+            voucher = currentScanned,
+            carrierSuggestions = carrierNames,
+            citySuggestions = cityNames,
+            canEditLocked = currentSession?.isAdmin == true,
+            onDismiss = { showNationalTransferDialog = false },
+            onConfirm = { carrier, dest, cost, notes ->
+                viewModel.assignNationalTransferToVoucher(
+                    voucher = currentScanned,
+                    carrierName = carrier,
+                    destinationCity = dest,
+                    transferCostEur = cost,
+                    notes = notes
+                ) { ok ->
+                    if (ok) showNationalTransferDialog = false
+                }
+            }
         )
     }
 }

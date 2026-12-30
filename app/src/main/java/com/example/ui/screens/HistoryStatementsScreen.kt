@@ -833,7 +833,7 @@ fun HistoryStatementsScreen(
                             OutlinedTextField(
                                 value = trackingPrefixInput,
                                 onValueChange = { trackingPrefixInput = it.uppercase() },
-                                label = { Text("Préfixe (ex: LT-, LOY-)") },
+                                label = { Text("Préfixe (optionnel, vide = 000120)") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
@@ -868,7 +868,7 @@ fun HistoryStatementsScreen(
 
                         // Live preview badge
                         val previewSeq = nextSequenceInput.toLongOrNull() ?: 1001L
-                        val previewFormatted = "$trackingPrefixInput${String.format(Locale.US, "%06d", previewSeq)}"
+                        val previewFormatted = Voucher.formatTrackingNumber(trackingPrefixInput, previewSeq)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

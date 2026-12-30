@@ -32,7 +32,7 @@ data class AuditEntry(
 data class Voucher(
     @PrimaryKey
     val id: String = UUID.randomUUID().toString(),
-    val trackingNumber: String, // ex: "0000001"
+    val trackingNumber: String, // ex: "000120" (toujours 6 chiffres)
     val sequenceNumber: Long = 1,
     val date: String, // YYYY-MM-DD
     val createdAt: Long = System.currentTimeMillis(),
@@ -79,13 +79,19 @@ data class Voucher(
     val bonReelPhotoUri: String? = null, // Photo du Bon Réel manuscrit
     val casePhotosJson: String = "[]",   // Photos des colis ou litiges
 
-    // Sous-traitance / Transport externe
+    // Sous-traitance / Transport externe (Étape 1 — Départ international)
     val isExternalTransport: Boolean = false,
     val externalCarrierName: String = "", // CTM, Ghazala, SDTM, etc.
     val externalCarrierPhone: String = "",
     val externalCarrierVoucherRef: String = "",
     val externalCost: Double = 0.0,
     val externalPaymentStatus: String = "UNPAID", // 'PAID' | 'UNPAID'
+
+    // Second transport externe (Étape 2 — Transfert national depuis le siège vers villes éloignées)
+    val nationalTransferId: String = "", // ex: "TRF-000001"
+    val nationalCarrierName: String = "",
+    val nationalDestinationCity: String = "",
+    val nationalTransferCost: Double = 0.0,
 
     // Code de retrait sécurisé, CIN au retrait & Historique d'audit
     val retrievalCode: String = "",
@@ -138,6 +144,12 @@ data class Voucher(
 
     val externalCostEur: Double
         get() = if (isLegacyDh) toEuro(externalCost, CURRENCY_DH) else roundCurrency(externalCost)
+
+    val hasNationalTransfer: Boolean
+        get() = nationalTransferId.isNotBlank() || nationalCarrierName.isNotBlank()
+
+    val nationalTransferCostEur: Double
+        get() = roundCurrency(nationalTransferCost)
 
     val originCountry: String
         get() = resolveOriginCountry(
@@ -286,6 +298,57 @@ data class Voucher(
     }
 
     companion object {
+        const val TRACKING_DIGIT_WIDTH = 6
+        private val PURE_DIGITS_TRACKING_REGEX = Regex("""^#?(\d+)$""")
+        private val DELIMITED_PREFIX_TRACKING_REGEX = Regex("""^(.*?[-_\s]+)(\d+)$""")
+        private val ALPHA_PREFIX_TRACKING_REGEX = Regex("""^([A-Za-z]+)(\d+)$""")
+
+        private fun padDigitsToStandardWidth(rawDigits: String): String {
+            val stripped = rawDigits.trimStart('0').ifEmpty { "0" }
+            return stripped.padStart(TRACKING_DIGIT_WIDTH, '0')
+        }
+
+        /**
+         * Normalise tout numéro de bon au format standard 6 chiffres :
+         * - "120" -> "000120"
+         * - "00120" -> "000120"
+         * - "0000120" -> "000120"
+         * - "LT-120" -> "LT-000120"
+         * - "LT-00401" -> "LT-000401"
+         * - "1234567" -> "1234567" (aucune troncature)
+         */
+        fun normalizeTrackingNumber(raw: String?): String {
+            val clean = raw.orEmpty().trim().trimStart('\'').trim()
+            if (clean.isBlank()) return ""
+            PURE_DIGITS_TRACKING_REGEX.matchEntire(clean)?.let { m ->
+                return padDigitsToStandardWidth(m.groupValues[1])
+            }
+            DELIMITED_PREFIX_TRACKING_REGEX.matchEntire(clean)?.let { m ->
+                val prefix = m.groupValues[1].uppercase(java.util.Locale.ROOT)
+                return "$prefix${padDigitsToStandardWidth(m.groupValues[2])}"
+            }
+            ALPHA_PREFIX_TRACKING_REGEX.matchEntire(clean)?.let { m ->
+                val prefix = m.groupValues[1].uppercase(java.util.Locale.ROOT)
+                return "$prefix${padDigitsToStandardWidth(m.groupValues[2])}"
+            }
+            return clean
+        }
+
+        fun formatTrackingNumber(prefix: String?, sequence: Long): String {
+            val cleanPrefix = prefix.orEmpty().trim().uppercase(java.util.Locale.ROOT)
+            val safeSeq = sequence.coerceAtLeast(0L)
+            return "$cleanPrefix${safeSeq.toString().padStart(TRACKING_DIGIT_WIDTH, '0')}"
+        }
+
+        fun trackingMatchKey(raw: String?): String =
+            normalizeTrackingNumber(raw).lowercase(java.util.Locale.ROOT)
+
+        fun normalizeTrackingListJson(json: String?): String {
+            val list = DeliveryGroup.parseStringList(json.orEmpty())
+            if (list.isEmpty()) return "[]"
+            return DeliveryGroup.serializeStringList(list.map { normalizeTrackingNumber(it) })
+        }
+
         const val CURRENCY_EUR = "EUR"
         const val CURRENCY_DH = "DH"
         const val DH_PER_EURO = 10.0
@@ -596,6 +659,7 @@ data class Voucher(
             if (old.isValidated != updated.isValidated) changed.add("Validation")
             if (old.remarks != updated.remarks) changed.add("Remarque")
             if (old.isExternalTransport != updated.isExternalTransport || old.externalCarrierName != updated.externalCarrierName || old.externalCost != updated.externalCost) changed.add("Transport Externe")
+            if (old.nationalTransferId != updated.nationalTransferId || old.nationalCarrierName != updated.nationalCarrierName || old.nationalDestinationCity != updated.nationalDestinationCity || old.nationalTransferCost != updated.nationalTransferCost) changed.add("Transport National")
             return if (changed.isEmpty()) "Mise à jour générale" else changed.joinToString(", ")
         }
 

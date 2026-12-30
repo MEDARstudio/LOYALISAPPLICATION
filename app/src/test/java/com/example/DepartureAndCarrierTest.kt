@@ -291,5 +291,33 @@ class DepartureAndCarrierTest {
         assertEquals(2, overridden.deliveredCount)
         assertEquals(3, overridden.inTransitCount)
     }
+
+    @Test
+    fun resolveEffectiveStatus_supportsArrivedAndCancelledAndLocksClosed() {
+        val arrived = DepartureGroup(id = "ar1", status = DepartureGroup.STATUS_ARRIVED)
+        val cancelled = DepartureGroup(id = "cn1", status = DepartureGroup.STATUS_CANCELLED)
+        val open = DepartureGroup(id = "op1", status = DepartureGroup.STATUS_OPEN)
+        val vDelivered = com.example.data.model.Voucher(
+            id = "vd1", trackingNumber = "LT-D1", date = "2026-12-20",
+            senderName = "A", senderPhone = "0600000001",
+            recipientName = "B", recipientDestination = "Casa", recipientPhone = "0600000002",
+            status = "LIVRE"
+        )
+        val vTransit = vDelivered.copy(id = "vt1", trackingNumber = "LT-T1", status = "EN_TRANSIT")
+        val vCancelled = vDelivered.copy(id = "vc1", trackingNumber = "LT-C1", status = "ANNULE")
+
+        assertTrue(arrived.isLockedForNonAdmin)
+        assertTrue(cancelled.isLockedForNonAdmin)
+        assertFalse(open.isLockedForNonAdmin)
+
+        assertEquals(DepartureGroup.STATUS_ARRIVED, arrived.resolveEffectiveStatus(listOf(vDelivered, vTransit)))
+        assertEquals(DepartureGroup.STATUS_DELIVERED, arrived.resolveEffectiveStatus(listOf(vDelivered, vCancelled)))
+        assertEquals(DepartureGroup.STATUS_CANCELLED, cancelled.resolveEffectiveStatus(listOf(vDelivered)))
+
+        assertEquals(DepartureGroup.STATUS_ARRIVED, DepartureGroup.normalizeStatus("arrivé en agence"))
+        assertEquals(DepartureGroup.STATUS_CANCELLED, DepartureGroup.normalizeStatus("annulé"))
+        assertEquals("ARRIVÉ EN AGENCE", DepartureGroup.statusLabel(DepartureGroup.STATUS_ARRIVED))
+        assertEquals("ANNULÉ", DepartureGroup.statusLabel(DepartureGroup.STATUS_CANCELLED))
+    }
 }
 

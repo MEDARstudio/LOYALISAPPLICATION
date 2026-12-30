@@ -10,6 +10,7 @@ import com.example.data.model.AgencyConfig
 import com.example.data.model.AgentProfile
 import com.example.data.model.DeliveryGroup
 import com.example.data.model.DepartureGroup
+import com.example.data.model.NationalTransfer
 import com.example.data.model.SavedCarrier
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
@@ -22,9 +23,10 @@ import com.example.data.model.Voucher
         SavedCity::class,
         DeliveryGroup::class,
         SavedCarrier::class,
-        DepartureGroup::class
+        DepartureGroup::class,
+        NationalTransfer::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -36,6 +38,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun deliveryGroupDao(): DeliveryGroupDao
     abstract fun savedCarrierDao(): SavedCarrierDao
     abstract fun departureGroupDao(): DepartureGroupDao
+    abstract fun nationalTransferDao(): NationalTransferDao
 
     companion object {
         @Volatile
@@ -158,6 +161,39 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vouchers ADD COLUMN nationalTransferId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vouchers ADD COLUMN nationalCarrierName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vouchers ADD COLUMN nationalDestinationCity TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vouchers ADD COLUMN nationalTransferCost REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS national_transfers (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        transferCode TEXT NOT NULL,
+                        carrierName TEXT NOT NULL,
+                        destinationCity TEXT NOT NULL,
+                        transferDate TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        totalCostEur REAL NOT NULL,
+                        voucherCount INTEGER NOT NULL,
+                        totalColis INTEGER NOT NULL,
+                        totalWeightKg REAL NOT NULL,
+                        voucherIdsJson TEXT NOT NULL,
+                        trackingNumbersJson TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdByUserId TEXT NOT NULL,
+                        createdByName TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        validatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -174,7 +210,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .build()
                 INSTANCE = instance

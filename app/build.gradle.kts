@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.loyalistrans.arrntg"
     minSdk = 24
     targetSdk = 36
-    versionCode = 25
-    versionName = "2.12.9"
+    versionCode = 28
+    versionName = "2.12.12"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

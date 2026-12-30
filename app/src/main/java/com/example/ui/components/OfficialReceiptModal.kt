@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -94,6 +95,7 @@ import com.example.data.model.AgencyConfig
 import com.example.data.model.Voucher
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.NationalPurple
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianDarkest
 import com.example.ui.theme.ObsidianElevated
@@ -131,6 +133,7 @@ fun OfficialReceiptModal(
     onEditVoucher: ((Voucher) -> Unit)? = null,
     onUpdatePhotos: ((bonReelPhotoUri: String?, casePhotosJson: String) -> Unit)? = null,
     onSavePickupCin: ((pickupCin: String, markDelivered: Boolean) -> Unit)? = null,
+    onAssignNationalTransfer: (() -> Unit)? = null,
     canSeeAmounts: Boolean = true
 ) {
     val context = LocalContext.current
@@ -489,7 +492,7 @@ fun OfficialReceiptModal(
                                 }
                             }
 
-                            // Ligne 3 : Modifier / Compléter le bon
+                            // Ligne 3 : Modifier / Compléter le bon (réservé propriétaire / Super User / Admin)
                             if (onEditVoucher != null) {
                                 OutlinedButton(
                                     onClick = {
@@ -498,7 +501,7 @@ fun OfficialReceiptModal(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("receipt_edit_button"),
                                     shape = RoundedCornerShape(10.dp),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, SafetyOrange.copy(alpha = 0.6f))
@@ -506,10 +509,38 @@ fun OfficialReceiptModal(
                                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = SafetyOrange)
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "✏️ Modifier / Compléter ce bon",
+                                        text = "Modifier / Compléter ce bon",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SafetyOrange,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            // Ligne 4 : Transport Externe National (Étape 2 — disponible même sur le bon d'un autre agent)
+                            if (onAssignNationalTransfer != null) {
+                                OutlinedButton(
+                                    onClick = onAssignNationalTransfer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("receipt_national_transfer_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, NationalPurple.copy(alpha = 0.7f))
+                                ) {
+                                    Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(16.dp), tint = NationalPurple)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (voucher.hasNationalTransfer) {
+                                            "Transport National (${voucher.nationalTransferId.ifBlank { voucher.nationalCarrierName }})"
+                                        } else {
+                                            "Ajouter Transport Externe National"
+                                        },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NationalPurple,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1152,7 +1183,7 @@ private fun NativeAppVoucherView(
             }
         }
 
-        // Sous-traitance si externe
+        // Sous-traitance si externe (Étape 1 — Départ international)
         if (voucher.isExternalTransport) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianCard),
@@ -1160,10 +1191,65 @@ private fun NativeAppVoucherView(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("EXPÉDITION SOUS-TRAITÉE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = SafetyOrange)
+                    Text("EXPÉDITION SOUS-TRAITÉE (ÉTAPE 1)", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = SafetyOrange)
                     Text("Transporteur Tiers : ${voucher.externalCarrierName.ifBlank { "Sous-traité" }}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                     if (voucher.externalCarrierVoucherRef.isNotBlank()) {
                         Text("Réf. Bordereau Tiers : ${voucher.externalCarrierVoucherRef}", fontSize = 10.sp, color = TextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Transport Externe National (Étape 2 — Siège vers ville éloignée)
+        if (voucher.hasNationalTransfer) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NationalPurple.copy(alpha = 0.14f)),
+                border = androidx.compose.foundation.BorderStroke(1.dp, NationalPurple.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "TRANSPORT EXTERNE NATIONAL (ÉTAPE 2)",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NationalPurple
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = voucher.nationalCarrierName.ifBlank { "Transporteur national" },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        if (voucher.nationalTransferId.isNotBlank()) {
+                            Text(
+                                text = voucher.nationalTransferId,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = NationalPurple
+                            )
+                        }
+                    }
+                    if (voucher.nationalDestinationCity.isNotBlank()) {
+                        Text(
+                            text = "Destination : ${voucher.nationalDestinationCity}",
+                            fontSize = 10.sp,
+                            color = TextSecondary
+                        )
+                    }
+                    if (canSeeAmounts && voucher.nationalTransferCostEur > 0.0) {
+                        Text(
+                            text = "Coût transfert : ${Formatters.formatEuro(voucher.nationalTransferCostEur)}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NationalPurple
+                        )
                     }
                 }
             }

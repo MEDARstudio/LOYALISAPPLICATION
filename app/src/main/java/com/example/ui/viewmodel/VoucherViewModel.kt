@@ -9,6 +9,7 @@ import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
 import com.example.data.model.DeliveryGroup
 import com.example.data.model.DepartureGroup
+import com.example.data.model.NationalTransfer
 import com.example.data.model.SavedCarrier
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
@@ -72,7 +73,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         sessionManager = sessionManager,
         deliveryGroupDao = db.deliveryGroupDao(),
         savedCarrierDao = db.savedCarrierDao(),
-        departureGroupDao = db.departureGroupDao()
+        departureGroupDao = db.departureGroupDao(),
+        nationalTransferDao = db.nationalTransferDao()
     )
     private val networkObserver = NetworkObserver(application)
     val updateManager = AppUpdateManager(application)
@@ -129,6 +131,16 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             else repository.observeDepartureGroups().map { list ->
                 val scoped = if (session.isMarocOnlyAgency) list.filter { it.isMaroc } else list
                 DepartureGroup.sortForApp(scoped)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Transferts externes nationaux (Étape 2 : siège vers villes éloignées)
+    val nationalTransfers: StateFlow<List<NationalTransfer>> = _currentSession
+        .flatMapLatest { session ->
+            if (session == null) flowOf(emptyList())
+            else repository.observeNationalTransfers().map { list ->
+                NationalTransfer.sortForApp(list)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -480,7 +492,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun canEditVoucher(voucher: Voucher): Boolean {
-        return _currentSession.value != null
+        val session = _currentSession.value ?: return false
+        return session.isAdmin || session.isSuperUser || voucher.isOwnedBy(session) || voucher.isAttributedTo(session)
+    }
+
+    fun canAssignNationalTransfer(voucher: Voucher): Boolean {
+        val session = _currentSession.value ?: return false
+        if (session.isAdmin) return true
+        return voucher.nationalTransferId.isBlank()
     }
 
     fun canViewVoucherAmounts(voucher: Voucher): Boolean {
@@ -1434,7 +1453,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             val (tracking, seqNum) = if (!manualTrackingNumber.isNullOrBlank()) {
-                val manual = manualTrackingNumber.trim()
+                val manual = Voucher.normalizeTrackingNumber(manualTrackingNumber)
                 val manualDigits = manual.filter { it.isDigit() }.toLongOrNull()
                 val manualSeq = manualDigits ?: agencyConfig.value.lastSequenceNumber
                 if (manualDigits != null && manualDigits >= agencyConfig.value.lastSequenceNumber) {
@@ -1605,7 +1624,11 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
 
-            val newTracking = if (!manualTrackingNumber.isNullOrBlank()) manualTrackingNumber.trim() else oldVoucher.trackingNumber
+            val newTracking = if (!manualTrackingNumber.isNullOrBlank()) {
+                Voucher.normalizeTrackingNumber(manualTrackingNumber)
+            } else {
+                Voucher.normalizeTrackingNumber(oldVoucher.trackingNumber)
+            }
             val newDigits = newTracking.filter { it.isDigit() }.toLongOrNull()
             val newSeq = if (newDigits != null && newDigits > 0) maxOf(oldVoucher.sequenceNumber, newDigits) else oldVoucher.sequenceNumber
             if (newDigits != null && newDigits >= agencyConfig.value.lastSequenceNumber) {
@@ -1712,14 +1735,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     fun searchTracking(trackingNumber: String) {
         viewModelScope.launch {
-            val clean = trackingNumber.trim()
+            val clean = Voucher.normalizeTrackingNumber(trackingNumber)
             val found = repository.findByTrackingNumber(clean)
             val session = _currentSession.value
             if (found != null && session != null) {
                 scannedVoucher.value = found
                 scanErrorMessage.value = null
                 isBarcodeVerified.value = true
-                scanSuccessNotice.value = "Bon N° $clean trouvé avec succès !"
+                scanSuccessNotice.value = "Bon N° ${found.trackingNumber} trouvé avec succès !"
             } else {
                 scannedVoucher.value = null
                 isBarcodeVerified.value = false
@@ -1816,7 +1839,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     fun updateTrackingSettings(prefix: String, nextSequence: Long) {
         viewModelScope.launch {
             repository.updateTrackingConfig(prefix, nextSequence)
-            showToast("Paramètres du N° de suivi enregistrés : $prefix$nextSequence")
+            val formatted = Voucher.formatTrackingNumber(prefix, nextSequence)
+            showToast("Paramètres du N° de suivi enregistrés : $formatted")
         }
     }
 
@@ -2285,6 +2309,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             val updated = repository.assignVouchersToDeparture(departureId, vouchers)
             if (updated != null) {
                 showToast("${vouchers.size} bon(s) ajouté(s) à « ${updated.name} ».")
+            } else {
+                showToast("Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier.")
             }
         }
     }
@@ -2294,6 +2320,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             val updated = repository.removeVoucherFromDeparture(departureId, voucher)
             if (updated != null) {
                 showToast("Bon #${voucher.trackingNumber} retiré du départ.")
+            } else {
+                showToast("Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier.")
             }
         }
     }
@@ -2311,6 +2339,41 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             )
             if (updated != null) {
                 showToast("Dates mises à jour : ${updated.name}")
+            } else {
+                showToast("Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier.")
+            }
+        }
+    }
+
+    fun updateDepartureStatus(
+        departureId: String,
+        newStatus: String
+    ) {
+        val session = _currentSession.value ?: return
+        viewModelScope.launch {
+            when (
+                val res = repository.updateDepartureStatus(
+                    departureId = departureId,
+                    newStatus = newStatus,
+                    authorName = session.name.ifBlank { session.username }
+                )
+            ) {
+                is ApiResponse.Success -> {
+                    val autoOpened = res.data.autoOpenedDeparture
+                    val msg = if (autoOpened != null) {
+                        "${res.message} • Nouveau départ ouvert : ${autoOpened.name}"
+                    } else {
+                        res.message
+                    }
+                    showToast(msg)
+                }
+                is ApiResponse.Error -> {
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                }
             }
         }
     }
@@ -2365,7 +2428,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val session = _currentSession.value ?: return
         viewModelScope.launch {
-            val (closed, updatedCount) = repository.finalizeDepartureGroup(
+            val result = repository.finalizeDepartureGroup(
                 departureId = departureId,
                 authorName = session.name.ifBlank { session.username },
                 endDate = endDate,
@@ -2374,8 +2437,9 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 carrierTotalEur = carrierTotalEur,
                 carrierPaidEur = carrierPaidEur
             )
+            val closed = result.closedDeparture
             if (closed != null) {
-                val extra = if (updatedCount > 0) " • $updatedCount bon(s) mis à jour" else ""
+                val extra = if (result.updatedVouchersCount > 0) " • ${result.updatedVouchersCount} bon(s) mis à jour" else ""
                 val carrierNote = if (closed.carrierName.isNotBlank()) " • ${closed.carrierName}" else ""
                 val payNote = if (closed.hasCarrierPaymentInfo) {
                     if (closed.carrierRemainingEur <= 0.0 && closed.carrierTotalEur > 0.0) {
@@ -2384,24 +2448,114 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                         " • Payé ${Formatters.formatEuro(closed.carrierPaidEur)} / Reste ${Formatters.formatEuro(closed.carrierRemainingEur)}"
                     }
                 } else ""
-                showToast("Clôturé : ${closed.name}$carrierNote$payNote$extra")
+                val autoNote = result.autoOpenedDeparture?.let { " • Nouveau départ ouvert : ${it.name}" }.orEmpty()
+                showToast("Clôturé : ${closed.name}$carrierNote$payNote$extra$autoNote")
+            } else {
+                showToast(result.errorMessage ?: "Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier.")
             }
         }
     }
 
     fun reopenDepartureGroup(departureId: String) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Réouverture réservée à l'administrateur.")
+            return
+        }
         viewModelScope.launch {
             val reopened = repository.reopenDepartureGroup(departureId)
             if (reopened != null) {
                 showToast("Départ réouvert : ${reopened.name}")
+            } else {
+                showToast("Ce départ est verrouillé. Seul l'administrateur peut le réouvrir.")
             }
         }
     }
 
     fun deleteDepartureGroup(departureId: String) {
         viewModelScope.launch {
-            repository.deleteDepartureGroup(departureId)
-            showToast("Groupe de départ supprimé (les bons restent intacts).")
+            val deleted = repository.deleteDepartureGroup(departureId)
+            if (deleted) {
+                showToast("Groupe de départ supprimé (les bons restent intacts).")
+            } else {
+                showToast("Ce départ est clôturé et verrouillé. Seul l'administrateur peut le supprimer.")
+            }
+        }
+    }
+
+    // ---------- Transferts externes nationaux (Étape 2) ----------
+
+    fun canModifyTransfer(transfer: NationalTransfer): Boolean {
+        val session = _currentSession.value ?: return false
+        return session.isAdmin || !transfer.isLockedForNonAdmin
+    }
+
+    fun saveOrValidateNationalTransfer(
+        existingId: String? = null,
+        carrierName: String,
+        destinationCity: String,
+        transferDate: String,
+        totalCostEur: Double,
+        selectedVouchers: List<Voucher>,
+        notes: String = "",
+        validate: Boolean = false,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.saveOrValidateNationalTransfer(
+                existingId = existingId,
+                carrierName = carrierName,
+                destinationCity = destinationCity,
+                transferDate = transferDate,
+                totalCostEur = totalCostEur,
+                selectedVouchers = selectedVouchers,
+                notes = notes,
+                validate = validate
+            )
+            showToast(res.message)
+            onDone(!res.isError)
+        }
+    }
+
+    fun archiveNationalTransfer(transferId: String) {
+        viewModelScope.launch {
+            val res = repository.archiveNationalTransfer(transferId)
+            showToast(res.message)
+        }
+    }
+
+    fun deleteNationalTransfer(transferId: String) {
+        viewModelScope.launch {
+            val (_, message) = repository.deleteNationalTransfer(transferId)
+            showToast(message)
+        }
+    }
+
+    fun assignNationalTransferToVoucher(
+        voucher: Voucher,
+        carrierName: String,
+        destinationCity: String,
+        transferCostEur: Double,
+        transferDate: String = NationalTransfer.todayIso(),
+        notes: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.assignNationalTransferToVoucher(
+                voucher = voucher,
+                carrierName = carrierName,
+                destinationCity = destinationCity,
+                transferCostEur = transferCostEur,
+                transferDate = transferDate,
+                notes = notes
+            )
+            if (!res.isError && activeVoucher.value?.id == voucher.id) {
+                activeVoucher.value = repository.getVoucherById(voucher.id)
+            }
+            if (!res.isError && scannedVoucher.value?.id == voucher.id) {
+                scannedVoucher.value = repository.getVoucherById(voucher.id)
+            }
+            showToast(res.message)
+            onDone(!res.isError)
         }
     }
 }

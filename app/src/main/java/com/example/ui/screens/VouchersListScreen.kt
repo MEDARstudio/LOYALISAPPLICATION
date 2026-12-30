@@ -140,6 +140,7 @@ fun VouchersListScreen(
 
     var voucherForStatusModal by remember { mutableStateOf<Voucher?>(null) }
     var voucherForPickupCin by remember { mutableStateOf<Voucher?>(null) }
+    var voucherForNationalTransfer by remember { mutableStateOf<Voucher?>(null) }
     var voucherToDelete by remember { mutableStateOf<Voucher?>(null) }
     var showBatchStatusDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
@@ -1169,7 +1170,41 @@ fun VouchersListScreen(
                     viewModel.confirmPickupWithCin(currentActive, pickupCin, markDelivered)
                 }
             } else null,
+            onAssignNationalTransfer = { voucherForNationalTransfer = currentActive },
             canSeeAmounts = viewModel.canViewVoucherAmounts(currentActive)
+        )
+    }
+
+    if (voucherForNationalTransfer != null) {
+        val target = voucherForNationalTransfer!!
+        val savedCarriers by viewModel.savedCarriers.collectAsState()
+        val allCities by viewModel.allCities.collectAsState()
+        val carrierNames = remember(savedCarriers) {
+            savedCarriers.map { it.name.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        }
+        val cityNames = remember(allCities) {
+            (allCities.map { it.name.trim() } + Voucher.MOROCCAN_CITIES_PRESET)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
+        com.example.ui.components.NationalTransferDialog(
+            voucher = target,
+            carrierSuggestions = carrierNames,
+            citySuggestions = cityNames,
+            canEditLocked = currentSession?.isAdmin == true,
+            onDismiss = { voucherForNationalTransfer = null },
+            onConfirm = { carrier, dest, cost, notes ->
+                viewModel.assignNationalTransferToVoucher(
+                    voucher = target,
+                    carrierName = carrier,
+                    destinationCity = dest,
+                    transferCostEur = cost,
+                    notes = notes
+                ) { ok ->
+                    if (ok) voucherForNationalTransfer = null
+                }
+            }
         )
     }
 

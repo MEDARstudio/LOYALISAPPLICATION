@@ -271,7 +271,16 @@ class GoogleSheetsSyncTest {
                 return JSONObject().put("success", false).put("code", "NOT_FOUND").put("message", "Not found")
             }
             val existing = voucherRows[idx]
-            // v1.5: Any authenticated user can edit any active voucher (original userId preserved below)
+            // v2.12.12: USER cannot edit another user's voucher (only ADMIN/SUPER_USER or creator)
+            val callerRole = user.optString("role").uppercase()
+            val callerUserId = user.optString("userId")
+            val ownerUserId = existing.optString("userId")
+            if (callerRole == "USER" && ownerUserId.isNotBlank() && ownerUserId != callerUserId) {
+                return JSONObject()
+                    .put("success", false)
+                    .put("code", "FORBIDDEN")
+                    .put("message", "Seul le créateur, un Super Utilisateur ou l'Admin peut modifier ce bon.")
+            }
             val currentVersion = existing.optLong("version", 1L)
             if (!force && currentVersion != expectedVersion) {
                 return JSONObject()
@@ -778,8 +787,8 @@ class GoogleSheetsSyncTest {
             repo.syncAllWithGoogleSheets()
             assertEquals(1, repo.getVouchersSnapshot().count { it.trackingNumber == "LT-002001" })
 
-            // 7c. v1.5: USER 2 (Sara) peut VOIR et MODIFIER le bon LT-002002 de USER 1 (Omar),
-            // mais ne peut PAS le SUPPRIMER (FORBIDDEN). Le créateur reste Omar (USR-AGENT-01).
+            // 7c. v2.12.12: USER 2 (Sara) peut VOIR le bon LT-002002 de USER 1 (Omar),
+            // mais ne peut NI le MODIFIER NI le SUPPRIMER (FORBIDDEN). Le créateur reste Omar (USR-AGENT-01).
             val user2Login = repo.loginWithGoogleSheets("sara.rabat", "1122", testUrl)
             assertTrue(user2Login is ApiResponse.Success)
             repo.syncAllWithGoogleSheets()
@@ -792,9 +801,10 @@ class GoogleSheetsSyncTest {
                 updatedVoucher = v2002SeenBySara.copy(remarks = "Modifié par Sara"),
                 changedFields = "Remarque"
             )
-            assertTrue(editBySara is SyncOutcome.Confirmed)
+            assertTrue(editBySara is SyncOutcome.Rejected)
+            assertEquals("FORBIDDEN", (editBySara as SyncOutcome.Rejected).code)
             val serverV2002AfterSara = backend.voucherRows.first { it.optString("trackingNumber") == "LT-002002" }
-            assertEquals("Modifié par Sara", serverV2002AfterSara.optString("remarks"))
+            assertEquals("", serverV2002AfterSara.optString("remarks"))
             assertEquals("USR-AGENT-01", serverV2002AfterSara.optString("userId"))
 
             val deleteBySara = repo.deleteAndSyncVoucher(repo.getVouchersSnapshot().first { it.trackingNumber == "LT-002002" })
@@ -1650,5 +1660,102 @@ class GoogleSheetsSyncTest {
         assertFalse(reserialized.contains("LOADED"))
         assertFalse(reserialized.contains("DELIVERED"))
         assertFalse(reserialized.contains("\"status\""))
+    }
+
+    @Test
+    fun `finalizing departure auto-opens today departure and locks edits for non-admin`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val sessionManager = SessionManager(context)
+        try {
+            val repo = VoucherRepository(
+                voucherDao = db.voucherDao(),
+                agentProfileDao = db.agentProfileDao(),
+                agencyConfigDao = db.agencyConfigDao(),
+                savedCityDao = db.savedCityDao(),
+                departureGroupDao = db.departureGroupDao(),
+                sessionManager = sessionManager
+            )
+            // Connexion en tant qu'agent (non-Admin)
+            sessionManager.saveSession(
+                com.example.data.remote.UserSession(
+                    token = "tok-agent",
+                    expiresAt = Long.MAX_VALUE,
+                    userId = "USR-AGENT-1",
+                    username = "karim",
+                    name = "Karim",
+                    role = "USER",
+                    agencyCity = "Casablanca",
+                    canDelete = false,
+                    canValidate = true
+                )
+            )
+            val v1 = Voucher(
+                id = "v-dep-1",
+                trackingNumber = "LT-77001",
+                date = DepartureGroup.todayIso(),
+                departureCity = "Casablanca",
+                destinationCity = "Paris",
+                senderName = "Ali",
+                senderPhone = "0600000001",
+                recipientName = "Sara",
+                recipientPhone = "+33600000002",
+                recipientDestination = "Paris",
+                status = "EN_ATTENTE"
+            )
+            db.voucherDao().insertVoucher(v1)
+            val openDep = repo.createDepartureGroup(
+                originCountry = DepartureGroup.ORIGIN_MAROC,
+                createdBy = "Karim",
+                startDate = "2026-12-20"
+            )
+
+            // Clôture par un agent : ferme le groupe, verrouille, et ouvre automatiquement un nouveau départ à la date du jour
+            val result = repo.finalizeDepartureGroup(
+                departureId = openDep.id,
+                authorName = "Karim",
+                carrierName = "Med Trans"
+            )
+            val closed = result.closedDeparture
+            val autoOpened = result.autoOpenedDeparture
+            assertNotNull(closed)
+            assertNotNull(autoOpened)
+            assertEquals(DepartureGroup.STATUS_IN_TRANSIT, closed!!.status)
+            assertEquals(DepartureGroup.STATUS_OPEN, autoOpened!!.status)
+            assertEquals(DepartureGroup.ORIGIN_MAROC, autoOpened.originCountry)
+            assertEquals(DepartureGroup.todayIso(), autoOpened.startDate)
+            assertTrue(autoOpened.parseTrackingNumbers().isEmpty())
+
+            // Le non-Admin ne peut plus modifier, réouvrir, changer le statut ni supprimer le départ clôturé
+            assertNull(repo.updateDepartureDates(closed.id, "2026-12-18", "2026-12-30"))
+            assertNull(repo.reopenDepartureGroup(closed.id))
+            assertNull(repo.removeVoucherFromDeparture(closed.id, v1))
+            assertFalse(repo.deleteDepartureGroup(closed.id))
+            assertTrue(repo.updateDepartureStatus(closed.id, DepartureGroup.STATUS_ARRIVED, "Karim") is ApiResponse.Error)
+
+            // L'Admin peut changer le statut vers ARRIVE_AGENCE et réouvrir le départ clôturé
+            sessionManager.saveSession(
+                com.example.data.remote.UserSession(
+                    token = "tok-admin",
+                    expiresAt = Long.MAX_VALUE,
+                    userId = "USR-ADMIN-1",
+                    username = "admin",
+                    name = "Admin",
+                    role = "ADMIN",
+                    agencyCity = "Agadir",
+                    canDelete = true,
+                    canValidate = true
+                )
+            )
+            val statusRes = repo.updateDepartureStatus(closed.id, DepartureGroup.STATUS_ARRIVED, "Admin")
+            assertTrue(statusRes is ApiResponse.Success)
+            assertEquals(DepartureGroup.STATUS_ARRIVED, (statusRes as ApiResponse.Success).data.updatedDeparture.status)
+            assertNotNull(repo.reopenDepartureGroup(closed.id))
+        } finally {
+            sessionManager.clearSession()
+            db.close()
+        }
     }
 }

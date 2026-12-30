@@ -5,6 +5,7 @@ import com.example.data.local.AgencyConfigDao
 import com.example.data.local.AgentProfileDao
 import com.example.data.local.DeliveryGroupDao
 import com.example.data.local.DepartureGroupDao
+import com.example.data.local.NationalTransferDao
 import com.example.data.local.SavedCarrierDao
 import com.example.data.local.SavedCityDao
 import com.example.data.local.VoucherDao
@@ -15,6 +16,7 @@ import com.example.data.model.AuditEntry
 import com.example.data.model.DeliveryGroup
 import com.example.data.model.DepartureGroup
 import com.example.data.model.DepartureStats
+import com.example.data.model.NationalTransfer
 import com.example.data.model.SavedCarrier
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
@@ -71,7 +73,8 @@ class VoucherRepository(
     private val sessionManager: SessionManager? = null,
     private val deliveryGroupDao: DeliveryGroupDao? = null,
     private val savedCarrierDao: SavedCarrierDao? = null,
-    private val departureGroupDao: DepartureGroupDao? = null
+    private val departureGroupDao: DepartureGroupDao? = null,
+    private val nationalTransferDao: NationalTransferDao? = null
 ) {
     val allVouchers: Flow<List<Voucher>> = voucherDao.getAllVouchers()
     val allProfiles: Flow<List<AgentProfile>> = agentProfileDao.getAllProfiles()
@@ -176,12 +179,34 @@ class VoucherRepository(
             }
         }
 
-        // Repair / backfill sequence numbers for any legacy vouchers that had sequenceNumber <= 1 but have digits in trackingNumber
+        // Normalize legacy tracking numbers to standard 6-digit format & repair/backfill sequence numbers
         val existingVouchers = voucherDao.getVouchersSnapshot()
         for (v in existingVouchers) {
-            val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull()
-            if (digits != null && digits > 0 && v.sequenceNumber <= 1) {
-                voucherDao.updateVoucher(v.copy(sequenceNumber = digits))
+            val normalizedTracking = Voucher.normalizeTrackingNumber(v.trackingNumber)
+            val digits = normalizedTracking.filter { it.isDigit() }.toLongOrNull()
+            val fixedSeq = if (digits != null && digits > 0 && v.sequenceNumber <= 1) digits else v.sequenceNumber
+            if (normalizedTracking != v.trackingNumber || fixedSeq != v.sequenceNumber) {
+                voucherDao.updateVoucher(v.copy(trackingNumber = normalizedTracking, sequenceNumber = fixedSeq))
+            }
+        }
+        // Normalize trackingNumbersJson in delivery & departure groups
+        deliveryGroupDao?.getAllGroupsSnapshot()?.forEach { g ->
+            val normTracks = Voucher.normalizeTrackingListJson(g.trackingNumbersJson)
+            if (normTracks != g.trackingNumbersJson) {
+                deliveryGroupDao.updateGroup(g.copy(trackingNumbersJson = normTracks))
+            }
+        }
+        departureGroupDao?.getAllDeparturesSnapshot()?.forEach { d ->
+            val normTracks = Voucher.normalizeTrackingListJson(d.trackingNumbersJson)
+            if (normTracks != d.trackingNumbersJson) {
+                departureGroupDao.updateDeparture(d.copy(trackingNumbersJson = normTracks))
+            }
+        }
+        nationalTransferDao?.getAllTransfersSnapshot()?.forEach { t ->
+            val normTracks = Voucher.normalizeTrackingListJson(t.trackingNumbersJson)
+            val normCode = NationalTransfer.normalizeTransferCode(t.transferCode)
+            if (normTracks != t.trackingNumbersJson || normCode != t.transferCode) {
+                nationalTransferDao.updateTransfer(t.copy(trackingNumbersJson = normTracks, transferCode = normCode))
             }
         }
 
@@ -215,8 +240,8 @@ class VoucherRepository(
         } ?: 0L
 
         val nextSeq = maxOf(config.lastSequenceNumber, maxFromDb + 1, maxFromTracking + 1)
-        val prefix = config.trackingPrefix.ifBlank { "LT-" }
-        val generated = "$prefix${String.format(Locale.US, "%06d", nextSeq)}"
+        val prefix = config.trackingPrefix.trim()
+        val generated = Voucher.formatTrackingNumber(prefix, nextSeq)
 
         // Advance sequence number in database configuration so future calls and UI advance immediately
         agencyConfigDao.saveConfig(config.copy(lastSequenceNumber = nextSeq + 1))
@@ -235,7 +260,7 @@ class VoucherRepository(
         val current = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
         agencyConfigDao.saveConfig(
             current.copy(
-                trackingPrefix = prefix.trim(),
+                trackingPrefix = prefix.trim().uppercase(Locale.ROOT),
                 lastSequenceNumber = nextSequence
             )
         )
@@ -415,16 +440,21 @@ class VoucherRepository(
     }
 
     suspend fun findByTrackingNumber(tracking: String): Voucher? = withContext(Dispatchers.IO) {
-        val clean = tracking.trim()
+        val clean = Voucher.normalizeTrackingNumber(tracking)
+        if (clean.isBlank()) return@withContext null
         val direct = voucherDao.findByTrackingNumber(clean)
+            ?: voucherDao.findByTrackingNumber(tracking.trim())
         if (direct != null) return@withContext direct
 
+        val targetKey = Voucher.trackingMatchKey(clean)
+        val targetDigits = clean.filter { it.isDigit() }.trimStart('0').ifEmpty { "" }
         val snapshot = voucherDao.getVouchersSnapshot()
         snapshot.firstOrNull { v ->
+            Voucher.trackingMatchKey(v.trackingNumber) == targetKey ||
             v.trackingNumber.equals(clean, ignoreCase = true) ||
             clean.endsWith(v.trackingNumber, ignoreCase = true) ||
             v.trackingNumber.endsWith(clean, ignoreCase = true) ||
-            (clean.filter { it.isDigit() }.length >= 4 && v.trackingNumber.filter { it.isDigit() } == clean.filter { it.isDigit() })
+            (targetDigits.isNotEmpty() && v.trackingNumber.filter { it.isDigit() }.trimStart('0') == targetDigits)
         }
     }
 
@@ -439,7 +469,7 @@ class VoucherRepository(
     }
 
     private fun normalizeTrackingKey(tracking: String): String =
-        tracking.trim().lowercase(Locale.ROOT)
+        Voucher.trackingMatchKey(tracking)
 
     private fun isDuplicateSyncMessage(message: String): Boolean {
         val m = message.lowercase(Locale.ROOT)
@@ -568,7 +598,7 @@ class VoucherRepository(
         var seq = maxOf(1L, currentNextSeq)
         var candidate: String
         do {
-            candidate = "$prefix${String.format(Locale.US, "%06d", seq)}"
+            candidate = Voucher.formatTrackingNumber(prefix, seq)
             seq++
         } while (takenTrackings.contains(normalizeTrackingKey(candidate)))
         takenTrackings.add(normalizeTrackingKey(candidate))
@@ -628,7 +658,7 @@ class VoucherRepository(
         var serverList = cachedServerVouchers
         var nextSeq = cachedNextSeq
         val cfg = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
-        val prefix = cfg.trackingPrefix.ifBlank { "LT-" }
+        val prefix = cfg.trackingPrefix.trim()
 
         if (taken == null || nextSeq == null) {
             val built = buildTakenTrackingsAndNextSeq(url, session.token, session.expiresAt, cfg)
@@ -1417,19 +1447,24 @@ class VoucherRepository(
 
     suspend fun createAndSyncVoucher(voucher: Voucher): SyncOutcome = withContext(Dispatchers.IO) {
         val session = sessionManager?.getSession()
+        val normalizedTracking = Voucher.normalizeTrackingNumber(voucher.trackingNumber)
         val reqId = voucher.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
 
-        // Vérifier absence de doublon local sur le N° Suivi
-        val existingLocal = voucherDao.findByTrackingIgnoreCase(voucher.trackingNumber)
+        // Vérifier absence de doublon local sur le N° Suivi (comparaison normalisée 6 chiffres)
+        val existingLocal = voucherDao.findByTrackingIgnoreCase(normalizedTracking)
+            ?: voucherDao.getVouchersSnapshot().firstOrNull {
+                normalizeTrackingKey(it.trackingNumber) == normalizeTrackingKey(normalizedTracking)
+            }
         if (existingLocal != null && existingLocal.syncStatus != Voucher.SYNC_STATUS_PENDING_DELETE) {
             return@withContext SyncOutcome.Rejected(
                 code = "DUPLICATE_TRACKING",
-                message = "Un bon avec le N° Suivi ${voucher.trackingNumber} existe déjà localement."
+                message = "Un bon avec le N° Suivi $normalizedTracking existe déjà localement."
             )
         }
 
         val ownerUserId = voucher.userId.ifBlank { session?.userId ?: "" }
         val localVoucher = voucher.copy(
+            trackingNumber = normalizedTracking,
             userId = ownerUserId,
             updatedByUserId = ownerUserId,
             version = 1L,
@@ -1548,6 +1583,7 @@ class VoucherRepository(
         val modifierId = session?.userId ?: updatedVoucher.updatedByUserId
 
         val localUpdated = updatedVoucher.copy(
+            trackingNumber = Voucher.normalizeTrackingNumber(updatedVoucher.trackingNumber),
             userId = oldVoucher.userId,
             updatedByUserId = modifierId,
             version = oldVoucher.version,
@@ -2100,6 +2136,11 @@ class VoucherRepository(
                     } else {
                         syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
                     }
+                    if (bundle.hasTransfers) {
+                        applyServerTransfers(bundle.transfers)
+                    } else {
+                        syncTransfersFromServerInternal(url, session.token)
+                    }
 
                     // Envoyer les photos en attente après que les données principales soient enregistrées
                     for (localWithPhotos in pendingPhotoUploads) {
@@ -2229,7 +2270,7 @@ class VoucherRepository(
                     localAll.filter { it.syncStatus != Voucher.SYNC_STATUS_CONFLICT && it.syncStatus != Voucher.SYNC_STATUS_ERROR }
                         .forEach { takenTrackings.add(normalizeTrackingKey(it.trackingNumber)) }
 
-                    val prefix = cfg.trackingPrefix.ifBlank { "LT-" }
+                    val prefix = cfg.trackingPrefix.trim()
                     var nextSeq = maxOf(
                         cfg.lastSequenceNumber,
                         (serverVouchers.maxOfOrNull { it.sequenceNumber } ?: 0L) + 1L,
@@ -2247,7 +2288,7 @@ class VoucherRepository(
                     for (dup in duplicateStuck) {
                         var candidate: String
                         do {
-                            candidate = "$prefix${String.format(Locale.US, "%06d", nextSeq)}"
+                            candidate = Voucher.formatTrackingNumber(prefix, nextSeq)
                             nextSeq++
                         } while (takenTrackings.contains(normalizeTrackingKey(candidate)))
 
@@ -2833,6 +2874,63 @@ class VoucherRepository(
             }
         }
 
+    data class FinalizeDepartureResult(
+        val closedDeparture: DepartureGroup?,
+        val updatedVouchersCount: Int,
+        val autoOpenedDeparture: DepartureGroup? = null,
+        val errorMessage: String? = null
+    )
+
+    data class DepartureStatusUpdateResult(
+        val updatedDeparture: DepartureGroup,
+        val autoOpenedDeparture: DepartureGroup? = null
+    )
+
+    private fun canModifyDeparture(departure: DepartureGroup): Boolean {
+        if (departure.isOpen) return true
+        val session = sessionManager?.getSession()
+        return session == null || session.isAdmin
+    }
+
+    private suspend fun ensureNewOpenDepartureAfterClose(
+        closed: DepartureGroup,
+        authorName: String,
+        nowMs: Long
+    ): DepartureGroup? {
+        val dao = departureGroupDao ?: return null
+        val hasAnotherOpen = dao.getAllDeparturesSnapshot().any {
+            it.id != closed.id &&
+                it.originCountry.equals(closed.originCountry, ignoreCase = true) &&
+                it.isOpen
+        }
+        if (hasAnotherOpen) return null
+        val today = DepartureGroup.todayIso(nowMs)
+        val openTs = nowMs + 1L
+        val newOpen = DepartureGroup(
+            id = UUID.randomUUID().toString(),
+            name = DepartureGroup.buildDepartureName(
+                originCountry = closed.originCountry,
+                startIso = today,
+                endIso = "",
+                isOpen = true
+            ),
+            originCountry = closed.originCountry,
+            startDate = today,
+            endDate = "",
+            status = DepartureGroup.STATUS_OPEN,
+            voucherIdsJson = "[]",
+            trackingNumbersJson = "[]",
+            createdBy = authorName.trim(),
+            createdAt = openTs,
+            updatedAt = openTs,
+            closedAt = 0L,
+            carrierName = ""
+        )
+        dao.upsertDeparture(newOpen)
+        pushDepartureToServer(newOpen)
+        return newOpen
+    }
+
     suspend fun assignVouchersToDeparture(
         departureId: String,
         vouchers: List<Voucher>
@@ -2840,6 +2938,7 @@ class VoucherRepository(
         val dao = departureGroupDao ?: return@withContext null
         if (vouchers.isEmpty()) return@withContext dao.getDepartureById(departureId)
         val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        if (!canModifyDeparture(existing)) return@withContext null
         val compatible = vouchers.filter { existing.matchesOrigin(it) }
         if (compatible.isEmpty()) return@withContext existing
 
@@ -2871,6 +2970,7 @@ class VoucherRepository(
     ): DepartureGroup? = withContext(Dispatchers.IO) {
         val dao = departureGroupDao ?: return@withContext null
         val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        if (!canModifyDeparture(existing)) return@withContext null
         val trackNorm = voucher.trackingNumber.trim().lowercase()
         val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
         val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
@@ -2890,7 +2990,8 @@ class VoucherRepository(
 
     /**
      * Met automatiquement à jour le statut des départs fermés :
-     * - Si tous les bons du départ (non vide) sont LIVRÉ -> statut LIVRE
+     * - Conserve ANNULE et ARRIVE_AGENCE tant que tous les bons non annulés ne sont pas LIVRÉ
+     * - Si tous les bons non annulés du départ (non vide) sont LIVRÉ -> statut LIVRE
      * - Sinon -> statut EN_TRANSIT
      */
     suspend fun refreshDepartureStatusesFromVouchers(pushRemote: Boolean = false) =
@@ -2901,7 +3002,7 @@ class VoucherRepository(
             val vouchers = voucherDao.getVouchersSnapshot()
             val now = System.currentTimeMillis()
             deps.forEach { dep ->
-                if (dep.isOpen) return@forEach
+                if (dep.isOpen || dep.isCancelled) return@forEach
                 val assigned = dep.resolveVouchers(vouchers)
                 val targetStatus = dep.resolveEffectiveStatus(assigned)
                 if (!dep.status.equals(targetStatus, ignoreCase = true)) {
@@ -2919,6 +3020,7 @@ class VoucherRepository(
     ): DepartureGroup? = withContext(Dispatchers.IO) {
         val dao = departureGroupDao ?: return@withContext null
         val existing = dao.getDepartureById(departureId) ?: return@withContext null
+        if (!canModifyDeparture(existing)) return@withContext null
         val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         val cleanStart = startDate.trim().takeIf { it.matches(isoRegex) }
             ?: existing.startDate.ifBlank { DepartureGroup.todayIso() }
@@ -2959,6 +3061,58 @@ class VoucherRepository(
         updated
     }
 
+    suspend fun updateDepartureStatus(
+        departureId: String,
+        newStatus: String,
+        authorName: String
+    ): ApiResponse<DepartureStatusUpdateResult> = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao
+            ?: return@withContext ApiResponse.Error("NO_DB", "Base locale indisponible.")
+        val existing = dao.getDepartureById(departureId)
+            ?: return@withContext ApiResponse.Error("NOT_FOUND", "Départ introuvable.")
+        if (!canModifyDeparture(existing)) {
+            return@withContext ApiResponse.Error(
+                code = "FORBIDDEN",
+                message = "Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier."
+            )
+        }
+        val normalizedTarget = DepartureGroup.normalizeStatus(newStatus)
+        val wasOpen = existing.isOpen
+        val targetOpen = normalizedTarget == DepartureGroup.STATUS_OPEN
+        val now = System.currentTimeMillis()
+        val startIso = DepartureGroup.normalizeIsoDate(existing.startDate).ifBlank { DepartureGroup.todayIso(now) }
+        val endIso = when {
+            targetOpen -> ""
+            existing.endDate.isNotBlank() -> {
+                val normEnd = DepartureGroup.normalizeIsoDate(existing.endDate)
+                if (normEnd.isNotBlank() && normEnd >= startIso) normEnd else DepartureGroup.todayIso(now).coerceAtLeast(startIso)
+            }
+            else -> DepartureGroup.todayIso(now).coerceAtLeast(startIso)
+        }
+        val updated = existing.copy(
+            startDate = startIso,
+            endDate = endIso,
+            status = normalizedTarget,
+            name = DepartureGroup.buildDepartureName(existing.originCountry, startIso, endIso, targetOpen),
+            closedAt = if (targetOpen) 0L else (if (existing.closedAt > 0L) existing.closedAt else now),
+            updatedAt = now
+        )
+        dao.upsertDeparture(updated)
+        pushDepartureToServer(updated)
+        val autoOpened = if (wasOpen && !targetOpen) {
+            ensureNewOpenDepartureAfterClose(updated, authorName, now)
+        } else {
+            null
+        }
+        ApiResponse.Success(
+            DepartureStatusUpdateResult(
+                updatedDeparture = updated,
+                autoOpenedDeparture = autoOpened
+            ),
+            "Statut mis à jour : ${DepartureGroup.statusLabel(normalizedTarget)}"
+        )
+    }
+
     suspend fun finalizeDepartureGroup(
         departureId: String,
         authorName: String,
@@ -2967,9 +3121,18 @@ class VoucherRepository(
         carrierName: String = "",
         carrierTotalEur: Double = 0.0,
         carrierPaidEur: Double = 0.0
-    ): Pair<DepartureGroup?, Int> = withContext(Dispatchers.IO) {
-        val dao = departureGroupDao ?: return@withContext null to 0
-        val existing = dao.getDepartureById(departureId) ?: return@withContext null to 0
+    ): FinalizeDepartureResult = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext FinalizeDepartureResult(null, 0, null, "Base locale indisponible.")
+        val existing = dao.getDepartureById(departureId) ?: return@withContext FinalizeDepartureResult(null, 0, null, "Départ introuvable.")
+        if (!canModifyDeparture(existing)) {
+            return@withContext FinalizeDepartureResult(
+                closedDeparture = null,
+                updatedVouchersCount = 0,
+                autoOpenedDeparture = null,
+                errorMessage = "Ce départ est clôturé et verrouillé. Seul l'administrateur peut le modifier."
+            )
+        }
+        val wasOpen = existing.isOpen
         val now = System.currentTimeMillis()
         val isoRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         val allVouchers = voucherDao.getVouchersSnapshot()
@@ -2990,7 +3153,8 @@ class VoucherRepository(
             endIso = endIso,
             isOpen = false
         )
-        val allDelivered = assigned.isNotEmpty() && assigned.all { it.status.equals("LIVRE", ignoreCase = true) }
+        val nonCancelled = assigned.filter { !it.status.equals("ANNULE", ignoreCase = true) }
+        val allDelivered = nonCancelled.isNotEmpty() && nonCancelled.all { it.status.equals("LIVRE", ignoreCase = true) }
         val closed = existing.copy(
             startDate = startIso,
             endDate = endIso,
@@ -3102,13 +3266,24 @@ class VoucherRepository(
             }
         }
         refreshDepartureStatusesFromVouchers(pushRemote = false)
-        closed to updatedVouchers.size
+        // Automatisation : dès la clôture d'un départ ouvert, ouvrir un nouveau départ à la date du jour
+        val autoOpened = if (wasOpen) {
+            ensureNewOpenDepartureAfterClose(closed, authorName, now)
+        } else {
+            null
+        }
+        FinalizeDepartureResult(
+            closedDeparture = closed,
+            updatedVouchersCount = updatedVouchers.size,
+            autoOpenedDeparture = autoOpened
+        )
     }
 
     suspend fun reopenDepartureGroup(departureId: String): DepartureGroup? =
         withContext(Dispatchers.IO) {
             val dao = departureGroupDao ?: return@withContext null
             val existing = dao.getDepartureById(departureId) ?: return@withContext null
+            if (!canModifyDeparture(existing)) return@withContext null
             val reopened = existing.copy(
                 endDate = "",
                 status = DepartureGroup.STATUS_OPEN,
@@ -3126,9 +3301,12 @@ class VoucherRepository(
             reopened
         }
 
-    suspend fun deleteDepartureGroup(departureId: String) = withContext(Dispatchers.IO) {
-        departureGroupDao?.deleteDepartureById(departureId)
-        val session = sessionManager?.getSession() ?: return@withContext
+    suspend fun deleteDepartureGroup(departureId: String): Boolean = withContext(Dispatchers.IO) {
+        val dao = departureGroupDao ?: return@withContext false
+        val existing = dao.getDepartureById(departureId) ?: return@withContext false
+        if (!canModifyDeparture(existing)) return@withContext false
+        dao.deleteDepartureById(departureId)
+        val session = sessionManager?.getSession() ?: return@withContext true
         val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
         if (url.isNotBlank()) {
             try {
@@ -3137,6 +3315,7 @@ class VoucherRepository(
                 // Best-effort remote delete
             }
         }
+        true
     }
 
     private suspend fun pushDepartureToServer(group: DepartureGroup) {
@@ -3272,6 +3451,397 @@ class VoucherRepository(
             }
         } catch (_: Exception) {
             // Graceful fallback when running against older Code.gs
+            false
+        }
+    }
+
+    // ---------- v2.12.12 : Transferts Externes Nationaux (2ème étape depuis le siège) ----------
+
+    fun observeNationalTransfers(): Flow<List<NationalTransfer>> {
+        val dao = nationalTransferDao ?: return flowOf(emptyList())
+        return dao.observeAllTransfers()
+    }
+
+    fun canModifyTransfer(transfer: NationalTransfer): Boolean {
+        val session = sessionManager?.getSession() ?: return false
+        return session.isAdmin || !transfer.isLockedForNonAdmin
+    }
+
+    data class TransferSaveResult(
+        val transfer: NationalTransfer? = null,
+        val updatedVouchersCount: Int = 0,
+        val message: String = "",
+        val isError: Boolean = false
+    )
+
+    suspend fun saveOrValidateNationalTransfer(
+        existingId: String? = null,
+        carrierName: String,
+        destinationCity: String,
+        transferDate: String,
+        totalCostEur: Double,
+        selectedVouchers: List<Voucher>,
+        notes: String = "",
+        validate: Boolean = false
+    ): TransferSaveResult = withContext(Dispatchers.IO) {
+        val dao = nationalTransferDao
+            ?: return@withContext TransferSaveResult(message = "Base locale indisponible.", isError = true)
+        val session = sessionManager?.getSession()
+            ?: return@withContext TransferSaveResult(message = "Session expirée.", isError = true)
+
+        val cleanCarrier = carrierName.trim()
+        val cleanDest = destinationCity.trim()
+        if (cleanCarrier.isBlank()) {
+            return@withContext TransferSaveResult(message = "Veuillez saisir le nom du transporteur national.", isError = true)
+        }
+        if (selectedVouchers.isEmpty()) {
+            return@withContext TransferSaveResult(message = "Veuillez sélectionner au moins un bon.", isError = true)
+        }
+
+        val allExisting = dao.getAllTransfersSnapshot()
+        val existing = existingId?.let { id -> allExisting.firstOrNull { it.id == id } }
+        if (existing != null && existing.isLockedForNonAdmin && !session.isAdmin) {
+            return@withContext TransferSaveResult(
+                message = "Ce transfert est validé et verrouillé. Seul l'administrateur peut le modifier.",
+                isError = true
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val cleanDate = DepartureGroup.normalizeIsoDate(transferDate).ifBlank { NationalTransfer.todayIso() }
+        val safeCost = Voucher.roundCurrency(totalCostEur.coerceAtLeast(0.0))
+        val (count, colis, weight) = NationalTransfer.computeTotals(selectedVouchers)
+        val normalizedTrackings = selectedVouchers.map { Voucher.normalizeTrackingNumber(it.trackingNumber) }.distinct().sorted()
+        val voucherIds = selectedVouchers.map { it.id }.distinct()
+        val isAlreadyLocked = existing != null && existing.isLockedForNonAdmin
+        val targetStatus = when {
+            validate -> if (existing?.isArchived == true) NationalTransfer.STATUS_ARCHIVED else NationalTransfer.STATUS_VALIDATED
+            isAlreadyLocked -> existing!!.normalizedStatus
+            else -> NationalTransfer.STATUS_DRAFT
+        }
+        val transferCode = when {
+            !existing?.transferCode.isNullOrBlank() -> existing!!.transferCode
+            targetStatus != NationalTransfer.STATUS_DRAFT -> NationalTransfer.formatTransferCode(
+                NationalTransfer.nextTransferSequence(allExisting)
+            )
+            else -> ""
+        }
+
+        val savedTransfer = NationalTransfer(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            transferCode = transferCode,
+            carrierName = cleanCarrier,
+            destinationCity = cleanDest,
+            transferDate = cleanDate,
+            status = targetStatus,
+            totalCostEur = safeCost,
+            voucherCount = count,
+            totalColis = colis,
+            totalWeightKg = weight,
+            voucherIdsJson = DeliveryGroup.serializeStringList(voucherIds),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(normalizedTrackings),
+            notes = notes.trim(),
+            createdByUserId = existing?.createdByUserId?.ifBlank { session.userId } ?: session.userId,
+            createdByName = existing?.createdByName?.ifBlank { session.name.ifBlank { session.username } }
+                ?: session.name.ifBlank { session.username },
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            validatedAt = if (targetStatus != NationalTransfer.STATUS_DRAFT) {
+                if ((existing?.validatedAt ?: 0L) > 0L) existing!!.validatedAt else now
+            } else 0L
+        )
+
+        dao.upsert(savedTransfer)
+        saveCarrierIfNeeded(cleanCarrier, "")
+
+        var updatedCount = 0
+        if (targetStatus != NationalTransfer.STATUS_DRAFT) {
+            val shares = NationalTransfer.distributeCost(selectedVouchers, safeCost)
+            for (voucher in selectedVouchers) {
+                val share = shares[voucher.id] ?: 0.0
+                val destForVoucher = cleanDest.ifBlank { voucher.destinationCity }
+                val updatedVoucher = voucher.copy(
+                    nationalTransferId = transferCode,
+                    nationalCarrierName = cleanCarrier,
+                    nationalDestinationCity = destForVoucher,
+                    nationalTransferCost = share,
+                    updatedAt = now
+                )
+                voucherDao.updateVoucher(updatedVoucher)
+                updatedCount++
+            }
+            // Nettoyer les bons retirés d'un transfert modifié par l'Admin
+            if (existing != null && transferCode.isNotBlank()) {
+                val selectedIds = voucherIds.toSet()
+                val previouslyLinked = voucherDao.getVouchersSnapshot()
+                    .filter { it.nationalTransferId.equals(transferCode, ignoreCase = true) && it.id !in selectedIds }
+                for (removed in previouslyLinked) {
+                    voucherDao.updateVoucher(
+                        removed.copy(
+                            nationalTransferId = "",
+                            nationalCarrierName = "",
+                            nationalDestinationCity = "",
+                            nationalTransferCost = 0.0,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+        }
+
+        // Synchronisation distante avec Google Sheets (onglet TRANSFERTS + propagation BONS)
+        var finalTransfer = savedTransfer
+        val url = agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl?.trim().orEmpty()
+        if (url.isNotBlank() && session.token.isNotBlank()) {
+            when (val remoteRes = apiClient.upsertTransfer(
+                webAppUrl = url,
+                token = session.token,
+                transfer = savedTransfer,
+                propagateToVouchers = targetStatus != NationalTransfer.STATUS_DRAFT
+            )) {
+                is ApiResponse.Success -> {
+                    finalTransfer = remoteRes.data
+                    if (finalTransfer.id == savedTransfer.id) {
+                        dao.upsert(finalTransfer)
+                    }
+                    // Aligner le code officiel attribué par le serveur sur les bons locaux si différent
+                    if (finalTransfer.transferCode.isNotBlank() && finalTransfer.transferCode != transferCode && targetStatus != NationalTransfer.STATUS_DRAFT) {
+                        val serverCode = finalTransfer.transferCode
+                        val currentById = voucherDao.getVouchersSnapshot().associateBy { it.id }
+                        for (voucher in selectedVouchers) {
+                            val cur = currentById[voucher.id] ?: continue
+                            voucherDao.updateVoucher(cur.copy(nationalTransferId = serverCode))
+                        }
+                    }
+                }
+                is ApiResponse.Error -> {
+                    if (remoteRes.code == "FORBIDDEN") {
+                        return@withContext TransferSaveResult(
+                            transfer = existing,
+                            message = remoteRes.message,
+                            isError = true
+                        )
+                    }
+                }
+            }
+        }
+
+        val label = when {
+            finalTransfer.isValidated -> "Transfert validé : ${finalTransfer.transferCode} ($updatedCount bon(s), $colis colis)"
+            finalTransfer.isArchived -> "Transfert archivé : ${finalTransfer.transferCode}"
+            else -> "Brouillon enregistré ($count bon(s), $colis colis)"
+        }
+        TransferSaveResult(transfer = finalTransfer, updatedVouchersCount = updatedCount, message = label)
+    }
+
+    suspend fun archiveNationalTransfer(transferId: String): TransferSaveResult = withContext(Dispatchers.IO) {
+        val dao = nationalTransferDao
+            ?: return@withContext TransferSaveResult(message = "Base locale indisponible.", isError = true)
+        val session = sessionManager?.getSession()
+            ?: return@withContext TransferSaveResult(message = "Session expirée.", isError = true)
+        val existing = dao.getById(transferId)
+            ?: return@withContext TransferSaveResult(message = "Transfert introuvable.", isError = true)
+        if (!session.isAdmin) {
+            return@withContext TransferSaveResult(
+                message = "Seul l'administrateur peut archiver/modifier un transfert validé.",
+                isError = true
+            )
+        }
+        val archived = existing.copy(
+            status = NationalTransfer.STATUS_ARCHIVED,
+            transferCode = existing.transferCode.ifBlank {
+                NationalTransfer.formatTransferCode(NationalTransfer.nextTransferSequence(dao.getAllTransfersSnapshot()))
+            },
+            updatedAt = System.currentTimeMillis(),
+            validatedAt = if (existing.validatedAt > 0L) existing.validatedAt else System.currentTimeMillis()
+        )
+        dao.upsert(archived)
+        val url = agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl?.trim().orEmpty()
+        if (url.isNotBlank() && session.token.isNotBlank()) {
+            val res = apiClient.upsertTransfer(url, session.token, archived, propagateToVouchers = false)
+            if (res is ApiResponse.Success) dao.upsert(res.data)
+        }
+        TransferSaveResult(transfer = archived, message = "Transfert ${archived.transferCode} archivé.")
+    }
+
+    suspend fun deleteNationalTransfer(transferId: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val dao = nationalTransferDao ?: return@withContext false to "Base locale indisponible."
+        val session = sessionManager?.getSession() ?: return@withContext false to "Session expirée."
+        val existing = dao.getById(transferId) ?: return@withContext false to "Transfert introuvable."
+        if (existing.isLockedForNonAdmin && !session.isAdmin) {
+            return@withContext false to "Ce transfert est validé et verrouillé. Seul l'administrateur peut le supprimer."
+        }
+        dao.deleteById(transferId)
+        if (existing.transferCode.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            val linked = voucherDao.getVouchersSnapshot()
+                .filter { it.nationalTransferId.equals(existing.transferCode, ignoreCase = true) }
+            for (v in linked) {
+                voucherDao.updateVoucher(
+                    v.copy(
+                        nationalTransferId = "",
+                        nationalCarrierName = "",
+                        nationalDestinationCity = "",
+                        nationalTransferCost = 0.0,
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+        val url = agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl?.trim().orEmpty()
+        if (url.isNotBlank() && session.token.isNotBlank()) {
+            apiClient.deleteTransfer(url, session.token, transferId)
+        }
+        true to "Transfert supprimé (les bons restent intacts)."
+    }
+
+    suspend fun assignNationalTransferToVoucher(
+        voucher: Voucher,
+        carrierName: String,
+        destinationCity: String,
+        transferCostEur: Double,
+        transferDate: String = NationalTransfer.todayIso(),
+        notes: String = ""
+    ): TransferSaveResult = withContext(Dispatchers.IO) {
+        val dao = nationalTransferDao
+            ?: return@withContext TransferSaveResult(message = "Base locale indisponible.", isError = true)
+        val session = sessionManager?.getSession()
+            ?: return@withContext TransferSaveResult(message = "Session expirée.", isError = true)
+        val cleanCarrier = carrierName.trim()
+        val cleanDest = destinationCity.trim().ifBlank { voucher.destinationCity }
+        if (cleanCarrier.isBlank()) {
+            return@withContext TransferSaveResult(message = "Veuillez indiquer le transporteur national.", isError = true)
+        }
+        if (voucher.nationalTransferId.isNotBlank() && !session.isAdmin) {
+            return@withContext TransferSaveResult(
+                message = "Transfert national déjà validé (${voucher.nationalTransferId}). Seul l'administrateur peut le modifier.",
+                isError = true
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val safeCost = Voucher.roundCurrency(transferCostEur.coerceAtLeast(0.0))
+        val cleanDate = DepartureGroup.normalizeIsoDate(transferDate).ifBlank { NationalTransfer.todayIso() }
+        val allExisting = dao.getAllTransfersSnapshot()
+        val existingForVoucher = voucher.nationalTransferId.takeIf { it.isNotBlank() }?.let { code ->
+            allExisting.firstOrNull { it.transferCode.equals(code, ignoreCase = true) }
+        }
+        val transferCode = voucher.nationalTransferId.ifBlank {
+            NationalTransfer.formatTransferCode(NationalTransfer.nextTransferSequence(allExisting))
+        }
+        val trf = NationalTransfer(
+            id = existingForVoucher?.id ?: UUID.randomUUID().toString(),
+            transferCode = transferCode,
+            carrierName = cleanCarrier,
+            destinationCity = cleanDest,
+            transferDate = cleanDate,
+            status = existingForVoucher?.normalizedStatus?.takeIf { it != NationalTransfer.STATUS_DRAFT }
+                ?: NationalTransfer.STATUS_VALIDATED,
+            totalCostEur = safeCost,
+            voucherCount = 1,
+            totalColis = voucher.totalColis,
+            totalWeightKg = voucher.totalWeightKg,
+            voucherIdsJson = DeliveryGroup.serializeStringList(listOf(voucher.id)),
+            trackingNumbersJson = DeliveryGroup.serializeStringList(listOf(Voucher.normalizeTrackingNumber(voucher.trackingNumber))),
+            notes = notes.trim(),
+            createdByUserId = existingForVoucher?.createdByUserId?.ifBlank { session.userId } ?: session.userId,
+            createdByName = existingForVoucher?.createdByName?.ifBlank { session.name.ifBlank { session.username } }
+                ?: session.name.ifBlank { session.username },
+            createdAt = existingForVoucher?.createdAt ?: now,
+            updatedAt = now,
+            validatedAt = existingForVoucher?.validatedAt?.takeIf { it > 0L } ?: now
+        )
+
+        dao.upsert(trf)
+        saveCarrierIfNeeded(cleanCarrier, "")
+        // Mettre à jour UNIQUEMENT les 4 champs Étape 2 (Étape 1 internationale reste intacte)
+        voucherDao.updateVoucher(
+            voucher.copy(
+                nationalTransferId = transferCode,
+                nationalCarrierName = cleanCarrier,
+                nationalDestinationCity = cleanDest,
+                nationalTransferCost = safeCost,
+                updatedAt = now
+            )
+        )
+
+        var finalTransfer = trf
+        val url = agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl?.trim().orEmpty()
+        if (url.isNotBlank() && session.token.isNotBlank()) {
+            when (val res = apiClient.assignNationalTransferToVoucher(
+                webAppUrl = url,
+                token = session.token,
+                trackingNumber = voucher.trackingNumber,
+                carrierName = cleanCarrier,
+                destinationCity = cleanDest,
+                transferCostEur = safeCost,
+                transferDate = cleanDate,
+                notes = notes.trim(),
+                existingTransferId = trf.id
+            )) {
+                is ApiResponse.Success -> {
+                    val (remoteVoucher, remoteTransfer) = res.data
+                    if (remoteTransfer != null) {
+                        finalTransfer = remoteTransfer
+                        dao.upsert(remoteTransfer)
+                    }
+                    if (remoteVoucher != null) {
+                        val merged = remoteVoucher.copy(
+                            id = voucher.id,
+                            historyJson = voucher.historyJson,
+                            bonReelPhotoUri = remoteVoucher.bonReelPhotoUri ?: voucher.bonReelPhotoUri,
+                            casePhotosJson = if (remoteVoucher.casePhotosJson != "[]") remoteVoucher.casePhotosJson else voucher.casePhotosJson
+                        )
+                        voucherDao.updateVoucher(merged)
+                    }
+                }
+                is ApiResponse.Error -> {
+                    if (res.code == "FORBIDDEN") {
+                        return@withContext TransferSaveResult(message = res.message, isError = true)
+                    }
+                }
+            }
+        }
+
+        TransferSaveResult(
+            transfer = finalTransfer,
+            updatedVouchersCount = 1,
+            message = "Transport externe national ajouté (${finalTransfer.transferCode} • $cleanCarrier)."
+        )
+    }
+
+    private suspend fun applyServerTransfers(serverTransfers: List<NationalTransfer>): Boolean {
+        val dao = nationalTransferDao ?: return false
+        val normalized = serverTransfers.map { srv ->
+            srv.copy(
+                transferCode = NationalTransfer.normalizeTransferCode(srv.transferCode),
+                trackingNumbersJson = Voucher.normalizeTrackingListJson(srv.trackingNumbersJson),
+                transferDate = DepartureGroup.normalizeIsoDate(srv.transferDate).ifBlank { NationalTransfer.todayIso() }
+            )
+        }
+        val serverIds = normalized.map { it.id }.toSet()
+        val localAll = dao.getAllTransfersSnapshot()
+        for (local in localAll) {
+            if (!serverIds.contains(local.id)) {
+                dao.deleteById(local.id)
+            }
+        }
+        if (normalized.isNotEmpty()) {
+            dao.upsertAll(normalized)
+        }
+        return true
+    }
+
+    internal suspend fun syncTransfersFromServerInternal(url: String, token: String): Boolean {
+        nationalTransferDao ?: return false
+        return try {
+            val res = apiClient.listTransfers(url, token)
+            if (res is ApiResponse.Success) {
+                applyServerTransfers(res.data)
+            } else {
+                false
+            }
+        } catch (_: Exception) {
             false
         }
     }

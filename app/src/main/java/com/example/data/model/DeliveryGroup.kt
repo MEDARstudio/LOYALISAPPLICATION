@@ -29,9 +29,9 @@ data class DeliveryGroup(
     fun containsVoucher(voucher: Voucher): Boolean {
         val ids = parseVoucherIds()
         if (voucher.id.isNotBlank() && ids.contains(voucher.id)) return true
-        val trackNorm = voucher.trackingNumber.trim().lowercase()
-        if (trackNorm.isNotBlank()) {
-            return parseTrackingNumbers().any { it.trim().lowercase() == trackNorm }
+        val trackKey = Voucher.trackingMatchKey(voucher.trackingNumber)
+        if (trackKey.isNotBlank()) {
+            return parseTrackingNumbers().any { Voucher.trackingMatchKey(it) == trackKey }
         }
         return false
     }

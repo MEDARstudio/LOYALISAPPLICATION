@@ -205,7 +205,7 @@ class GoogleSheetsApiClient(
         val payload = JSONObject()
             .put("action", "uploadPhoto")
             .put("token", token)
-            .put("trackingNumber", trackingNumber.trim())
+            .put("trackingNumber", Voucher.normalizeTrackingNumber(trackingNumber))
             .put("photoType", photoType.trim().uppercase())
             .put("fileName", fileName.trim())
             .put("base64Data", base64Data)
@@ -244,9 +244,11 @@ class GoogleSheetsApiClient(
         val carriers: List<com.example.data.model.SavedCarrier> = emptyList(),
         val departures: List<com.example.data.model.DepartureGroup> = emptyList(),
         val deliveryGroups: List<com.example.data.model.DeliveryGroup> = emptyList(),
+        val transfers: List<com.example.data.model.NationalTransfer> = emptyList(),
         val hasCarriers: Boolean = false,
         val hasDepartures: Boolean = false,
-        val hasDeliveryGroups: Boolean = false
+        val hasDeliveryGroups: Boolean = false,
+        val hasTransfers: Boolean = false
     )
 
     suspend fun fetchSyncBundle(
@@ -316,15 +318,30 @@ class GoogleSheetsApiClient(
                 }
             } else emptyList()
 
+            val hasTransfers = json.has("transfers") && !json.isNull("transfers")
+            val transfers = if (hasTransfers) {
+                val tArr = json.optJSONArray("transfers") ?: JSONArray()
+                buildList {
+                    for (i in 0 until tArr.length()) {
+                        val obj = tArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isBlank()) continue
+                        add(parseNationalTransfer(obj))
+                    }
+                }
+            } else emptyList()
+
             SyncBundleResult(
                 vouchers = vouchers,
                 user = parsedUser,
                 carriers = carriers,
                 departures = departures,
                 deliveryGroups = deliveryGroups,
+                transfers = transfers,
                 hasCarriers = hasCarriers,
                 hasDepartures = hasDepartures,
-                hasDeliveryGroups = hasDeliveryGroups
+                hasDeliveryGroups = hasDeliveryGroups,
+                hasTransfers = hasTransfers
             )
         }
     }
@@ -585,6 +602,10 @@ class GoogleSheetsApiClient(
             .put("externalCarrierName", if (v.isExternalTransport) v.externalCarrierName else "")
             .put("externalCarrierVoucherRef", if (v.isExternalTransport) v.externalCarrierVoucherRef else "")
             .put("externalCost", if (v.isExternalTransport) v.externalCostEur else 0.0)
+            .put("nationalTransferId", v.nationalTransferId)
+            .put("nationalCarrierName", v.nationalCarrierName)
+            .put("nationalDestinationCity", v.nationalDestinationCity)
+            .put("nationalTransferCost", v.nationalTransferCostEur)
             .put(
                 "detailArticles",
                 if (v.isLegacyDh) {
@@ -612,7 +633,7 @@ class GoogleSheetsApiClient(
     }
 
     fun parseVoucherFromJson(obj: JSONObject, existingLocal: Voucher? = null): Voucher {
-        val tracking = safeOptString(obj, "trackingNumber", existingLocal?.trackingNumber ?: "").trim()
+        val tracking = Voucher.normalizeTrackingNumber(safeOptString(obj, "trackingNumber", existingLocal?.trackingNumber ?: ""))
         val destCity = safeOptString(obj, "destinationCity", existingLocal?.destinationCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
         val depCity = safeOptString(obj, "departureCity", existingLocal?.departureCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
         val status = safeOptString(obj, "status", existingLocal?.status ?: "EN_ATTENTE").trim().ifBlank { "EN_ATTENTE" }
@@ -782,6 +803,12 @@ class GoogleSheetsApiClient(
             externalPaymentStatus = if (isExt) {
                 existingLocal?.externalPaymentStatus ?: "UNPAID"
             } else "UNPAID",
+            nationalTransferId = safeOptString(obj, "nationalTransferId", existingLocal?.nationalTransferId ?: "").trim(),
+            nationalCarrierName = safeOptString(obj, "nationalCarrierName", existingLocal?.nationalCarrierName ?: "").trim(),
+            nationalDestinationCity = safeOptString(obj, "nationalDestinationCity", existingLocal?.nationalDestinationCity ?: "").trim(),
+            nationalTransferCost = Voucher.roundCurrency(
+                safeOptDouble(obj, "nationalTransferCost", existingLocal?.nationalTransferCost ?: 0.0).coerceAtLeast(0.0)
+            ),
             retrievalCode = safeOptString(obj, "retrievalCode", existingLocal?.retrievalCode ?: ""),
             pickupCin = safeOptString(obj, "pickupCin", existingLocal?.pickupCin ?: ""),
             remarks = safeOptString(obj, "remarks", existingLocal?.remarks ?: ""),
@@ -1119,7 +1146,7 @@ class GoogleSheetsApiClient(
             name = safeOptString(obj, "name", "Groupe").trim().ifBlank { "Groupe" },
             ownerUserId = safeOptString(obj, "ownerUserId", "").trim(),
             voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
-            trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = Voucher.normalizeTrackingListJson(safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" }),
             createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
             updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
             sentByName = safeOptString(obj, "sentByName", "").trim(),
@@ -1162,8 +1189,9 @@ class GoogleSheetsApiClient(
         val origin = com.example.data.model.DepartureGroup.normalizeOrigin(
             safeOptString(obj, "originCountry", com.example.data.model.DepartureGroup.ORIGIN_MAROC)
         )
-        val status = safeOptString(obj, "status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase()
-        val isOpen = status == com.example.data.model.DepartureGroup.STATUS_OPEN
+        val rawStatus = safeOptString(obj, "status", com.example.data.model.DepartureGroup.STATUS_OPEN).trim().uppercase()
+        val normalizedStatus = com.example.data.model.DepartureGroup.normalizeStatus(rawStatus)
+        val isOpen = normalizedStatus == com.example.data.model.DepartureGroup.STATUS_OPEN
         val startDate = com.example.data.model.DepartureGroup.normalizeIsoDate(
             safeOptString(obj, "startDate", "")
         ).ifBlank { com.example.data.model.DepartureGroup.todayIso() }
@@ -1174,11 +1202,6 @@ class GoogleSheetsApiClient(
         val finalName = rawName.ifBlank {
             com.example.data.model.DepartureGroup.buildDepartureName(origin, startDate, endDate, isOpen)
         }
-        val normalizedStatus = when (status) {
-            com.example.data.model.DepartureGroup.STATUS_OPEN -> com.example.data.model.DepartureGroup.STATUS_OPEN
-            com.example.data.model.DepartureGroup.STATUS_DELIVERED -> com.example.data.model.DepartureGroup.STATUS_DELIVERED
-            else -> com.example.data.model.DepartureGroup.STATUS_IN_TRANSIT
-        }
         return com.example.data.model.DepartureGroup(
             id = safeOptString(obj, "id", UUID.randomUUID().toString()).trim(),
             name = finalName,
@@ -1187,7 +1210,7 @@ class GoogleSheetsApiClient(
             endDate = endDate,
             status = normalizedStatus,
             voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
-            trackingNumbersJson = safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = Voucher.normalizeTrackingListJson(safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" }),
             createdBy = safeOptString(obj, "createdBy", "").trim(),
             createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
             updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
@@ -1204,6 +1227,142 @@ class GoogleSheetsApiClient(
             overrideRemainingEur = obj.optDouble("overrideRemainingEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
             overrideExternalCostEur = obj.optDouble("overrideExternalCostEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
             overrideNetMarginEur = obj.optDouble("overrideNetMarginEur", 0.0).takeIf { it.isFinite() } ?: 0.0
+        )
+    }
+
+    // ---------- v2.12.12 : Transferts Externes Nationaux (2ème étape depuis le siège) ----------
+
+    suspend fun listTransfers(
+        webAppUrl: String,
+        token: String
+    ): ApiResponse<List<com.example.data.model.NationalTransfer>> {
+        val payload = JSONObject()
+            .put("action", "listTransfers")
+            .put("token", token)
+        return executeJson(webAppUrl, payload) { json ->
+            val arr = json.optJSONArray("transfers") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isBlank()) continue
+                    add(parseNationalTransfer(obj))
+                }
+            }
+        }
+    }
+
+    suspend fun upsertTransfer(
+        webAppUrl: String,
+        token: String,
+        transfer: com.example.data.model.NationalTransfer,
+        propagateToVouchers: Boolean = false
+    ): ApiResponse<com.example.data.model.NationalTransfer> {
+        val payload = JSONObject()
+            .put("action", "upsertTransfer")
+            .put("token", token)
+            .put("transfer", serializeNationalTransfer(transfer))
+            .put("propagateToVouchers", propagateToVouchers)
+        return executeJson(webAppUrl, payload) { json ->
+            val obj = json.optJSONObject("transfer")
+            if (obj != null) parseNationalTransfer(obj) else transfer
+        }
+    }
+
+    suspend fun deleteTransfer(
+        webAppUrl: String,
+        token: String,
+        transferId: String
+    ): ApiResponse<Boolean> {
+        val payload = JSONObject()
+            .put("action", "deleteTransfer")
+            .put("token", token)
+            .put("transferId", transferId)
+        return executeJson(webAppUrl, payload) { true }
+    }
+
+    suspend fun assignNationalTransferToVoucher(
+        webAppUrl: String,
+        token: String,
+        trackingNumber: String,
+        carrierName: String,
+        destinationCity: String,
+        transferCostEur: Double,
+        transferDate: String,
+        notes: String = "",
+        existingTransferId: String = ""
+    ): ApiResponse<Pair<Voucher?, com.example.data.model.NationalTransfer?>> {
+        val payload = JSONObject()
+            .put("action", "assignNationalTransfer")
+            .put("token", token)
+            .put("trackingNumber", Voucher.normalizeTrackingNumber(trackingNumber))
+            .put("carrierName", carrierName.trim())
+            .put("destinationCity", destinationCity.trim())
+            .put("transferCostEur", Voucher.roundCurrency(transferCostEur.coerceAtLeast(0.0)))
+            .put("transferDate", transferDate.trim())
+            .put("notes", notes.trim())
+            .put("transferId", existingTransferId.trim())
+        return executeJson(webAppUrl, payload) { json ->
+            val vObj = json.optJSONObject("voucher")
+            val tObj = json.optJSONObject("transfer")
+            (vObj?.let { parseVoucherFromJson(it) }) to (tObj?.let { parseNationalTransfer(it) })
+        }
+    }
+
+    private fun serializeNationalTransfer(t: com.example.data.model.NationalTransfer): JSONObject {
+        return JSONObject()
+            .put("id", t.id)
+            .put("transferCode", t.transferCode)
+            .put("carrierName", t.carrierName)
+            .put("destinationCity", t.destinationCity)
+            .put("transferDate", t.transferDate)
+            .put("status", t.normalizedStatus)
+            .put("totalCostEur", Voucher.roundCurrency(t.totalCostEur.coerceAtLeast(0.0)))
+            .put("voucherCount", t.voucherCount)
+            .put("totalColis", t.totalColis)
+            .put("totalWeightKg", t.totalWeightKg)
+            .put("voucherIdsJson", t.voucherIdsJson)
+            .put("trackingNumbersJson", t.trackingNumbersJson)
+            .put("notes", t.notes)
+            .put("createdByUserId", t.createdByUserId)
+            .put("createdByName", t.createdByName)
+            .put("createdAt", t.createdAt)
+            .put("updatedAt", t.updatedAt)
+            .put("validatedAt", t.validatedAt)
+    }
+
+    private fun parseNationalTransfer(obj: JSONObject): com.example.data.model.NationalTransfer {
+        val now = System.currentTimeMillis()
+        val status = com.example.data.model.NationalTransfer.normalizeStatus(
+            safeOptString(obj, "status", com.example.data.model.NationalTransfer.STATUS_DRAFT)
+        )
+        val rawDate = safeOptString(obj, "transferDate", "")
+        val normalizedDate = com.example.data.model.DepartureGroup.normalizeIsoDate(rawDate)
+            .ifBlank { com.example.data.model.NationalTransfer.todayIso() }
+        return com.example.data.model.NationalTransfer(
+            id = safeOptString(obj, "id", UUID.randomUUID().toString()).trim(),
+            transferCode = com.example.data.model.NationalTransfer.normalizeTransferCode(
+                safeOptString(obj, "transferCode", "")
+            ),
+            carrierName = safeOptString(obj, "carrierName", "").trim(),
+            destinationCity = safeOptString(obj, "destinationCity", "").trim(),
+            transferDate = normalizedDate,
+            status = status,
+            totalCostEur = safeOptDouble(obj, "totalCostEur", 0.0).coerceAtLeast(0.0),
+            voucherCount = safeOptInt(obj, "voucherCount", 0).coerceAtLeast(0),
+            totalColis = safeOptInt(obj, "totalColis", 0).coerceAtLeast(0),
+            totalWeightKg = safeOptDouble(obj, "totalWeightKg", 0.0).coerceAtLeast(0.0),
+            voucherIdsJson = safeOptString(obj, "voucherIdsJson", "[]").ifBlank { "[]" },
+            trackingNumbersJson = Voucher.normalizeTrackingListJson(
+                safeOptString(obj, "trackingNumbersJson", "[]").ifBlank { "[]" }
+            ),
+            notes = safeOptString(obj, "notes", "").trim(),
+            createdByUserId = safeOptString(obj, "createdByUserId", "").trim(),
+            createdByName = safeOptString(obj, "createdByName", "").trim(),
+            createdAt = parseFlexibleTimestampMillis(obj, "createdAt", now),
+            updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
+            validatedAt = if (status == com.example.data.model.NationalTransfer.STATUS_DRAFT) 0L
+                else parseFlexibleTimestampMillis(obj, "validatedAt", 0L)
         )
     }
 }

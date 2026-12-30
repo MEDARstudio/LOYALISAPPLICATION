@@ -19,7 +19,7 @@ data class DepartureGroup(
     val originCountry: String = ORIGIN_MAROC, // 'MAROC' | 'FRANCE'
     val startDate: String = todayIso(),       // yyyy-MM-dd
     val endDate: String = "",                 // yyyy-MM-dd (renseigné au passage Chargé / En transit)
-    val status: String = STATUS_OPEN,         // 'OUVERT' | 'EN_TRANSIT'
+    val status: String = STATUS_OPEN,         // 'OUVERT' | 'EN_TRANSIT' | 'ARRIVE_AGENCE' | 'LIVRE' | 'ANNULE'
     val voucherIdsJson: String = "[]",
     val trackingNumbersJson: String = "[]",
     val createdBy: String = "",
@@ -62,14 +62,31 @@ data class DepartureGroup(
     val isOpen: Boolean
         get() = status.equals(STATUS_OPEN, ignoreCase = true)
 
+    val isClosed: Boolean
+        get() = !isOpen
+
+    val isLockedForNonAdmin: Boolean
+        get() = !isOpen
+
+    val isArrived: Boolean
+        get() = status.equals(STATUS_ARRIVED, ignoreCase = true)
+
     val isDelivered: Boolean
         get() = status.equals(STATUS_DELIVERED, ignoreCase = true)
 
+    val isCancelled: Boolean
+        get() = status.equals(STATUS_CANCELLED, ignoreCase = true)
+
     fun resolveEffectiveStatus(assignedVouchers: List<Voucher>): String {
-        if (isOpen) return STATUS_OPEN
-        if (assignedVouchers.isNotEmpty() && assignedVouchers.all { it.status.equals("LIVRE", ignoreCase = true) }) {
+        val norm = normalizeStatus(status)
+        if (norm == STATUS_OPEN) return STATUS_OPEN
+        if (norm == STATUS_CANCELLED) return STATUS_CANCELLED
+        val nonCancelled = assignedVouchers.filter { !it.status.equals("ANNULE", ignoreCase = true) }
+        if (nonCancelled.isNotEmpty() && nonCancelled.all { it.status.equals("LIVRE", ignoreCase = true) }) {
             return STATUS_DELIVERED
         }
+        if (norm == STATUS_ARRIVED) return STATUS_ARRIVED
+        if (norm == STATUS_DELIVERED && nonCancelled.isEmpty()) return STATUS_DELIVERED
         return STATUS_IN_TRANSIT
     }
 
@@ -89,9 +106,9 @@ data class DepartureGroup(
     fun containsVoucher(voucher: Voucher): Boolean {
         val ids = parseVoucherIds()
         if (voucher.id.isNotBlank() && ids.contains(voucher.id)) return true
-        val trackNorm = voucher.trackingNumber.trim().lowercase()
-        if (trackNorm.isNotBlank()) {
-            return parseTrackingNumbers().any { it.trim().lowercase() == trackNorm }
+        val trackKey = Voucher.trackingMatchKey(voucher.trackingNumber)
+        if (trackKey.isNotBlank()) {
+            return parseTrackingNumbers().any { Voucher.trackingMatchKey(it) == trackKey }
         }
         return false
     }
@@ -128,7 +145,38 @@ data class DepartureGroup(
         const val ORIGIN_FRANCE = "FRANCE"
         const val STATUS_OPEN = "OUVERT"
         const val STATUS_IN_TRANSIT = "EN_TRANSIT"
+        const val STATUS_ARRIVED = "ARRIVE_AGENCE"
         const val STATUS_DELIVERED = "LIVRE"
+        const val STATUS_CANCELLED = "ANNULE"
+
+        val ALL_STATUSES: List<String> = listOf(
+            STATUS_OPEN,
+            STATUS_IN_TRANSIT,
+            STATUS_ARRIVED,
+            STATUS_DELIVERED,
+            STATUS_CANCELLED
+        )
+
+        fun normalizeStatus(raw: String?): String {
+            return when (raw.orEmpty().trim().uppercase(Locale.ROOT)) {
+                STATUS_OPEN -> STATUS_OPEN
+                STATUS_ARRIVED, "ARRIVE", "ARRIVÉ", "ARRIVÉ EN AGENCE", "ARRIVE_EN_AGENCE" -> STATUS_ARRIVED
+                STATUS_DELIVERED, "LIVRÉ" -> STATUS_DELIVERED
+                STATUS_CANCELLED, "ANNULÉ" -> STATUS_CANCELLED
+                else -> STATUS_IN_TRANSIT
+            }
+        }
+
+        fun statusLabel(status: String): String {
+            return when (normalizeStatus(status)) {
+                STATUS_OPEN -> "OUVERT"
+                STATUS_IN_TRANSIT -> "EN TRANSIT"
+                STATUS_ARRIVED -> "ARRIVÉ EN AGENCE"
+                STATUS_DELIVERED -> "LIVRÉ"
+                STATUS_CANCELLED -> "ANNULÉ"
+                else -> "EN TRANSIT"
+            }
+        }
 
         const val DEFAULT_FRANCE_CARRIER = "Ali Oubaha Transport"
         const val DEFAULT_FRANCE_RATE_PER_KG = 1.0

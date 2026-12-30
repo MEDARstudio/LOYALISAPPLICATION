@@ -567,7 +567,7 @@ fun ObsidianTopBar(
                     HorizontalDivider(color = ObsidianSurface)
 
                     // Paramètres du Numéro de Suivi (déplacé ici depuis la barre du haut)
-                    val nextTrackingPreview = "${config.trackingPrefix}${String.format(Locale.US, "%06d", config.lastSequenceNumber)}"
+                    val nextTrackingPreview = com.example.data.model.Voucher.formatTrackingNumber(config.trackingPrefix, config.lastSequenceNumber)
                     Surface(
                         onClick = {
                             showProfileDialog = false
@@ -687,7 +687,7 @@ fun ObsidianTopBar(
                     OutlinedTextField(
                         value = inputPrefix,
                         onValueChange = { inputPrefix = it.uppercase() },
-                        label = { Text("Préfixe (ex: LT-, LOY-, AG-)") },
+                        label = { Text("Préfixe (optionnel, vide = 000120)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -702,7 +702,7 @@ fun ObsidianTopBar(
                     )
 
                     val previewSeq = inputSeq.toLongOrNull() ?: 1001L
-                    val previewTracking = "$inputPrefix${String.format(Locale.US, "%06d", previewSeq)}"
+                    val previewTracking = com.example.data.model.Voucher.formatTrackingNumber(inputPrefix, previewSeq)
 
                     Box(
                         modifier = Modifier

@@ -15,6 +15,7 @@ val EmeraldSuccess = Color(0xFF10B981)  // #10b981 - validation, payé, livré
 val AmberWarning = Color(0xFFF59E0B)    // #f59e0b - avance, en cours
 val RoseDanger = Color(0xFFF43F5E)      // #f43f5e - non payé, litige, suppression
 val FranceBlue = Color(0xFF3B82F6)      // #3b82f6 - origine France
+val NationalPurple = Color(0xFF8B5CF6)  // #8b5cf6 - étape 2 transfert externe national
 
 // Textes
 val TextPrimary = Color(0xFFF8FAFC)

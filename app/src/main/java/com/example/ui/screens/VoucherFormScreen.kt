@@ -215,7 +215,9 @@ fun VoucherFormScreen(
 
     // 1. Numéro de bon & Paramètres
     var isManualTracking by remember(editingVoucher) { mutableStateOf(isEditMode) }
-    var manualTrackingNumber by remember(editingVoucher) { mutableStateOf(editingVoucher?.trackingNumber ?: "") }
+    var manualTrackingNumber by remember(editingVoucher) {
+        mutableStateOf(editingVoucher?.trackingNumber?.let { Voucher.normalizeTrackingNumber(it) } ?: "")
+    }
     var voucherDate by remember(editingVoucher) {
         mutableStateOf(
             if (editingVoucher != null) DepartureGroup.normalizeIsoDate(editingVoucher!!.date)
@@ -227,8 +229,7 @@ fun VoucherFormScreen(
     var dialogSequence by remember(config) { mutableStateOf(config.lastSequenceNumber.toString()) }
 
     val autoTrackingPreview = remember(config) {
-        val nextSeq = config.lastSequenceNumber
-        "${config.trackingPrefix}${String.format(java.util.Locale.US, "%06d", nextSeq)}"
+        Voucher.formatTrackingNumber(config.trackingPrefix, config.lastSequenceNumber)
     }
 
     // 2. Trajet : pays d'origine (Maroc / France) + mémorisation automatique de la ville de départ
@@ -644,7 +645,9 @@ fun VoucherFormScreen(
         if (isEditMode && editingVoucher != null) {
             viewModel.updateVoucherFull(
                 existingId = editingVoucher!!.id,
-                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) manualTrackingNumber else null,
+                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) {
+                    Voucher.normalizeTrackingNumber(manualTrackingNumber)
+                } else null,
                 departureCity = safeDep,
                 destinationCity = safeDest,
                 senderName = safeSender,
@@ -680,7 +683,9 @@ fun VoucherFormScreen(
             )
         } else {
             viewModel.createVoucher(
-                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) manualTrackingNumber else null,
+                manualTrackingNumber = if (isManualTracking && manualTrackingNumber.isNotBlank()) {
+                    Voucher.normalizeTrackingNumber(manualTrackingNumber)
+                } else null,
                 departureCity = safeDep,
                 destinationCity = safeDest,
                 senderName = safeSender,
@@ -823,7 +828,7 @@ fun VoucherFormScreen(
             // 1. Identifiant du Bon & Trajet
             ObsidianSectionCard(title = "1. Numéro & Trajet", icon = Icons.Default.AltRoute) {
                 val activeTrackingDisplay = if (isManualTracking && manualTrackingNumber.isNotBlank()) {
-                    manualTrackingNumber
+                    Voucher.normalizeTrackingNumber(manualTrackingNumber)
                 } else {
                     autoTrackingPreview
                 }
@@ -882,8 +887,16 @@ fun VoucherFormScreen(
                     OutlinedTextField(
                         value = manualTrackingNumber,
                         onValueChange = { manualTrackingNumber = it },
-                        label = { Text("Modifier le N° de bon pour cette expédition") },
+                        label = { Text("N° de bon (format 6 chiffres, ex: 120 → 000120)") },
                         placeholder = { Text(autoTrackingPreview) },
+                        supportingText = {
+                            val normalizedPreview = Voucher.normalizeTrackingNumber(manualTrackingNumber)
+                            if (manualTrackingNumber.isNotBlank() && normalizedPreview != manualTrackingNumber.trim()) {
+                                Text("Sera enregistré automatiquement : $normalizedPreview", color = SafetyOrange, fontSize = 11.sp)
+                            } else {
+                                Text("Toujours normalisé sur 6 chiffres (ex : 120 → 000120)", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -993,7 +1006,7 @@ fun VoucherFormScreen(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, tint = SafetyOrange, modifier = Modifier.size(15.dp))
                     Text(
-                        text = "Paramètres N° Suivi (Préfixe: ${config.trackingPrefix}, Compteur: ${config.lastSequenceNumber})",
+                        text = "Paramètres N° Suivi (Préfixe: ${config.trackingPrefix.ifBlank { "Aucun" }}, Compteur: ${config.lastSequenceNumber})",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = SafetyOrange
@@ -2504,7 +2517,7 @@ fun VoucherFormScreen(
                     OutlinedTextField(
                         value = dialogPrefix,
                         onValueChange = { dialogPrefix = it.uppercase() },
-                        label = { Text("Préfixe (ex: LT-, LOY-)") },
+                        label = { Text("Préfixe (optionnel, vide = 000120)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -2520,7 +2533,7 @@ fun VoucherFormScreen(
 
                     val previewNum = dialogSequence.toLongOrNull() ?: 1001L
                     Text(
-                        text = "Aperçu : $dialogPrefix${String.format(java.util.Locale.US, "%06d", previewNum)}",
+                        text = "Aperçu : ${Voucher.formatTrackingNumber(dialogPrefix, previewNum)}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = SafetyOrange

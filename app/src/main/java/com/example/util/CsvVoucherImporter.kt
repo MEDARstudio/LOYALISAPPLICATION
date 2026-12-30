@@ -132,7 +132,8 @@ object CsvVoucherImporter {
         val idxItemsDetail = findCol("detailarticles", "articles", fallback = if (idxStudent >= 0) 28 else 27)
 
         val seenTracking = existingTrackingNumbers
-            .map { it.trim().uppercase(Locale.US) }
+            .map { Voucher.trackingMatchKey(it) }
+            .filter { it.isNotBlank() }
             .toMutableSet()
 
         val vouchers = mutableListOf<Voucher>()
@@ -147,13 +148,13 @@ object CsvVoucherImporter {
             val cols = splitCsvLine(rawLine, delimiter)
             fun cell(index: Int): String = if (index in cols.indices) cols[index].trim() else ""
 
-            val tracking = cell(idxTracking)
+            val tracking = Voucher.normalizeTrackingNumber(cell(idxTracking))
             if (tracking.isBlank()) {
                 skippedInvalid++
                 continue
             }
 
-            val trackingKey = tracking.uppercase(Locale.US)
+            val trackingKey = Voucher.trackingMatchKey(tracking)
             if (seenTracking.contains(trackingKey)) {
                 skippedDuplicates++
                 continue
