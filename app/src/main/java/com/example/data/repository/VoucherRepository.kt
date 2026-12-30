@@ -14,6 +14,7 @@ import com.example.data.model.AgentProfile
 import com.example.data.model.AuditEntry
 import com.example.data.model.DeliveryGroup
 import com.example.data.model.DepartureGroup
+import com.example.data.model.DepartureStats
 import com.example.data.model.SavedCarrier
 import com.example.data.model.SavedCity
 import com.example.data.model.Voucher
@@ -812,7 +813,7 @@ class VoucherRepository(
                 if (outcome is SyncOutcome.Confirmed) syncedCount++
             }
         }
-        refreshDepartureStatusesFromVouchers(pushRemote = true)
+        refreshDepartureStatusesFromVouchers(pushRemote = false)
         syncedCount
     }
 
@@ -1439,11 +1440,12 @@ class VoucherRepository(
         voucherDao.insertVoucher(localVoucher)
         setLastDepartureCity(localVoucher.departureCity)
         if (localVoucher.isExternalTransport && localVoucher.externalCarrierName.isNotBlank()) {
-            saveCarrierIfNeeded(localVoucher.externalCarrierName, localVoucher.externalCarrierPhone)
+            saveCarrierIfNeeded(localVoucher.externalCarrierName, localVoucher.externalCarrierPhone, pushRemote = false)
         }
         autoAssignVoucherToOpenDeparture(
             voucher = localVoucher,
-            forceOriginCountry = if (session?.isMarocOnlyAgency == true) DepartureGroup.ORIGIN_MAROC else null
+            forceOriginCountry = if (session?.isMarocOnlyAgency == true) DepartureGroup.ORIGIN_MAROC else null,
+            pushRemote = false
         )
 
         val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
@@ -1556,15 +1558,15 @@ class VoucherRepository(
         voucherDao.updateVoucher(localUpdated)
         setLastDepartureCity(localUpdated.departureCity)
         if (localUpdated.isExternalTransport && localUpdated.externalCarrierName.isNotBlank()) {
-            saveCarrierIfNeeded(localUpdated.externalCarrierName, localUpdated.externalCarrierPhone)
+            saveCarrierIfNeeded(localUpdated.externalCarrierName, localUpdated.externalCarrierPhone, pushRemote = false)
         }
         if (!oldVoucher.date.equals(localUpdated.date, ignoreCase = true) ||
             !oldVoucher.departureCity.equals(localUpdated.departureCity, ignoreCase = true)
         ) {
-            autoAssignVoucherToOpenDeparture(localUpdated)
+            autoAssignVoucherToOpenDeparture(localUpdated, pushRemote = false)
         }
         if (!oldVoucher.status.equals(localUpdated.status, ignoreCase = true)) {
-            refreshDepartureStatusesFromVouchers(pushRemote = true)
+            refreshDepartureStatusesFromVouchers(pushRemote = false)
         }
 
         pushVoucherChangeToServer(
@@ -1752,7 +1754,7 @@ class VoucherRepository(
         )
     }
 
-    suspend fun syncAllWithGoogleSheets(): FullSyncSummary = withContext(Dispatchers.IO) {
+    suspend fun syncAllWithGoogleSheets(silent: Boolean = false): FullSyncSummary = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val session = sessionManager?.getSession()
                 ?: return@withLock FullSyncSummary(unauthorized = true, message = "Session expirée. Veuillez vous reconnecter.")
@@ -1782,10 +1784,14 @@ class VoucherRepository(
                     else -> 2
                 }
             }
+            val localSnapshotById = if (pendingList.isNotEmpty()) {
+                voucherDao.getAllVouchersIncludingDeletedSnapshot().associateBy { it.id }.toMutableMap()
+            } else {
+                mutableMapOf()
+            }
             for (pending in pendingList) {
                 // Vérifier que ce bon n'a pas déjà été fusionné/supprimé comme doublon pendant cette même boucle
-                val stillExists = voucherDao.getAllVouchersIncludingDeletedSnapshot().firstOrNull { it.id == pending.id }
-                    ?: continue
+                val stillExists = localSnapshotById[pending.id] ?: continue
                 if (stillExists.syncStatus == Voucher.SYNC_STATUS_SYNCED) continue
 
                 val reqId = stillExists.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
@@ -1803,6 +1809,7 @@ class VoucherRepository(
                         when (val res = apiClient.createVoucher(url, session.token, reqId, stillExists)) {
                             is ApiResponse.Success -> {
                                 val confirmed = upsertSyncedAndDeduplicate(stillExists, res.data)
+                                localSnapshotById[confirmed.id] = confirmed
                                 cachedTaken?.add(normalizeTrackingKey(confirmed.trackingNumber))
                                 pushed++
                             }
@@ -1887,7 +1894,8 @@ class VoucherRepository(
                             )
                         ) {
                             is ApiResponse.Success -> {
-                                upsertSyncedAndDeduplicate(stillExists, res.data)
+                                val confirmed = upsertSyncedAndDeduplicate(stillExists, res.data)
+                                localSnapshotById[confirmed.id] = confirmed
                                 pushed++
                             }
                             is ApiResponse.Error -> {
@@ -1924,6 +1932,7 @@ class VoucherRepository(
                         when (val res = apiClient.deleteVoucher(url, session.token, reqId, stillExists.trackingNumber)) {
                             is ApiResponse.Success -> {
                                 voucherDao.deleteVoucherById(stillExists.id)
+                                localSnapshotById.remove(stillExists.id)
                                 pushed++
                             }
                             is ApiResponse.Error -> {
@@ -1952,11 +1961,31 @@ class VoucherRepository(
                 }
             }
 
-            // 2. Récupérer les bons autorisés + profil/statut utilisateur actualisé depuis Google Sheets
-            when (val pullRes = apiClient.listVouchersWithUser(url, session.token, session.expiresAt)) {
+            // 2. Récupération rapide en 1 seul appel réseau (syncBundle) avec repli automatique vers les appels séparés
+            val bundleRes = apiClient.fetchSyncBundle(url, session.token, session.expiresAt)
+            val fallbackPullRes: ApiResponse<GoogleSheetsApiClient.SyncBundleResult> = when {
+                bundleRes is ApiResponse.Success -> bundleRes
+                bundleRes is ApiResponse.Error && bundleRes.code == "UNKNOWN_ACTION" -> {
+                    when (val legacy = apiClient.listVouchersWithUser(url, session.token, session.expiresAt)) {
+                        is ApiResponse.Success -> ApiResponse.Success(
+                            GoogleSheetsApiClient.SyncBundleResult(
+                                vouchers = legacy.data.vouchers,
+                                user = legacy.data.user
+                            ),
+                            legacy.message,
+                            legacy.duplicatePrevented
+                        )
+                        is ApiResponse.Error -> legacy
+                    }
+                }
+                else -> bundleRes
+            }
+
+            when (fallbackPullRes) {
                 is ApiResponse.Success -> {
-                    val serverVouchers = pullRes.data.vouchers
-                    val refreshedUser = pullRes.data.user?.let { srvUser ->
+                    val bundle = fallbackPullRes.data
+                    val serverVouchers = bundle.vouchers
+                    val refreshedUser = bundle.user?.let { srvUser ->
                         sessionManager.saveSession(srvUser)
                         agentProfileDao.insertProfile(srvUser.toAgentProfile())
                         srvUser
@@ -2014,19 +2043,20 @@ class VoucherRepository(
                         pulled++
                     }
 
-                    // Nettoyer les bons SYNCED supprimés côté serveur (tous les utilisateurs voient tous les bons actifs)
+                    // Nettoyer les bons SYNCED supprimés côté serveur et collecter les photos en attente
                     val postPullLocalAll = voucherDao.getAllVouchersIncludingDeletedSnapshot()
+                    val pendingPhotoUploads = mutableListOf<Voucher>()
                     for (local in postPullLocalAll) {
                         val key = normalizeTrackingKey(local.trackingNumber)
                         if (local.syncStatus == Voucher.SYNC_STATUS_SYNCED && !serverTrackings.contains(key)) {
                             voucherDao.deleteVoucherById(local.id)
-                        } else if (local.syncStatus == Voucher.SYNC_STATUS_SYNCED && serverTrackings.contains(key)) {
+                        } else if (!silent && local.syncStatus == Voucher.SYNC_STATUS_SYNCED && serverTrackings.contains(key)) {
                             val hasLocalPendingBon = !local.bonReelPhotoUri.isNullOrBlank() &&
                                 !PhotoStorageHelper.isRemoteUrl(local.bonReelPhotoUri)
                             val hasLocalPendingParcel = PhotoStorageHelper.parseParcelPhotoPaths(local.casePhotosJson)
                                 .any { !PhotoStorageHelper.isRemoteUrl(it) && File(it).exists() }
                             if (hasLocalPendingBon || hasLocalPendingParcel) {
-                                uploadPendingPhotosForVoucher(local)
+                                pendingPhotoUploads.add(local)
                             }
                         }
                     }
@@ -2042,21 +2072,39 @@ class VoucherRepository(
                         )
                     )
 
-                    // Synchronisation secondaire autoritaire depuis Google Sheets (tolérante aux anciennes versions de Code.gs)
-                    val carriersSynced = syncCarriersFromServerInternal(url, session.token)
+                    // Appliquer immédiatement transporteurs, départs et groupes reçus dans le même appel (sinon repli legacy)
+                    val carriersSynced = if (bundle.hasCarriers) {
+                        applyServerCarriers(bundle.carriers)
+                    } else {
+                        syncCarriersFromServerInternal(url, session.token)
+                    }
                     if (!carriersSynced) {
                         seedCarriersFromVouchers(pushRemote = false)
                     }
-                    val departuresSynced = syncDeparturesFromServerInternal(url, session.token)
+                    val departuresSynced = if (bundle.hasDepartures) {
+                        applyServerDepartures(bundle.departures)
+                    } else {
+                        syncDeparturesFromServerInternal(url, session.token)
+                    }
                     if (!departuresSynced) {
                         seedConfiguredDeparturesIfEmpty(pushRemote = false)
                     }
-                    reconcileDeparturesWithVoucherDates(pushRemote = departuresSynced)
+                    // Réconciliation locale instantanée (le serveur réconcilie déjà côté Sheet à chaque écriture)
+                    reconcileDeparturesWithVoucherDates(pushRemote = false)
                     if (!departuresSynced) {
                         refreshDepartureStatusesFromVouchers(pushRemote = false)
                     }
                     val activeUser = refreshedUser ?: session
-                    syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
+                    if (bundle.hasDeliveryGroups) {
+                        mergeServerDeliveryGroups(activeUser.userId, bundle.deliveryGroups)
+                    } else {
+                        syncDeliveryGroupsFromServerInternal(url, session.token, activeUser.userId)
+                    }
+
+                    // Envoyer les photos en attente après que les données principales soient enregistrées
+                    for (localWithPhotos in pendingPhotoUploads) {
+                        uploadPendingPhotosForVoucher(localWithPhotos)
+                    }
 
                     val summaryMsg = when {
                         errors > 0 || conflicts > 0 -> {
@@ -2078,17 +2126,17 @@ class VoucherRepository(
                     )
                 }
                 is ApiResponse.Error -> {
-                    if (pullRes.isUnauthorized) {
+                    if (fallbackPullRes.isUnauthorized) {
                         sessionManager.clearSession()
-                        if (pullRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
-                        FullSyncSummary(unauthorized = true, message = pullRes.message)
+                        if (fallbackPullRes.isAccountSuspended) sessionManager.clearUserAccountBackup()
+                        FullSyncSummary(unauthorized = true, message = fallbackPullRes.message)
                     } else {
                         FullSyncSummary(
                             pushedCount = pushed,
                             conflictCount = conflicts,
                             errorCount = errors + 1,
                             autoResolvedCount = autoResolved,
-                            message = pullRes.message
+                            message = fallbackPullRes.message
                         )
                     }
                 }
@@ -2619,24 +2667,27 @@ class VoucherRepository(
             }
         }
 
-    internal suspend fun syncCarriersFromServerInternal(url: String, token: String): Boolean {
+    private suspend fun applyServerCarriers(serverCarriers: List<SavedCarrier>): Boolean {
         val dao = savedCarrierDao ?: return false
+        val serverKeys = serverCarriers.map { SavedCarrier.normalizeKey(it.name) }.toSet()
+        val localAll = dao.getAllCarriersSnapshot()
+        for (local in localAll) {
+            if (!serverKeys.contains(SavedCarrier.normalizeKey(local.name))) {
+                dao.deleteCarrierByName(local.name)
+            }
+        }
+        if (serverCarriers.isNotEmpty()) {
+            dao.upsertAll(serverCarriers)
+        }
+        return true
+    }
+
+    internal suspend fun syncCarriersFromServerInternal(url: String, token: String): Boolean {
+        savedCarrierDao ?: return false
         return try {
             val res = apiClient.listCarriers(url, token)
             if (res is ApiResponse.Success) {
-                val serverKeys = res.data.map { SavedCarrier.normalizeKey(it.name) }.toSet()
-                val localAll = dao.getAllCarriersSnapshot()
-                // Toute suppression sur la feuille TRANSPORTEURS est répercutée localement
-                for (local in localAll) {
-                    if (!serverKeys.contains(SavedCarrier.normalizeKey(local.name))) {
-                        dao.deleteCarrierByName(local.name)
-                    }
-                }
-                if (res.data.isNotEmpty()) {
-                    // Toute modification sur la feuille TRANSPORTEURS (y compris téléphone vidé) prévaut
-                    dao.upsertAll(res.data)
-                }
-                true
+                applyServerCarriers(res.data)
             } else {
                 false
             }
@@ -2708,7 +2759,8 @@ class VoucherRepository(
 
     suspend fun autoAssignVoucherToOpenDeparture(
         voucher: Voucher,
-        forceOriginCountry: String? = null
+        forceOriginCountry: String? = null,
+        pushRemote: Boolean = true
     ): DepartureGroup? =
         withContext(Dispatchers.IO) {
             val dao = departureGroupDao ?: return@withContext null
@@ -2757,7 +2809,7 @@ class VoucherRepository(
                 updatedAt = System.currentTimeMillis()
             )
             dao.upsertDeparture(updated)
-            pushDepartureToServer(updated)
+            if (pushRemote) pushDepartureToServer(updated)
             updated
         }
 
@@ -3098,39 +3150,123 @@ class VoucherRepository(
         }
     }
 
-    internal suspend fun syncDeparturesFromServerInternal(url: String, token: String): Boolean {
+    suspend fun updateDepartureStatsOverride(
+        departureId: String,
+        overrideStats: DepartureStats?,
+        carrierName: String,
+        carrierTotalEur: Double,
+        carrierPaidEur: Double
+    ): ApiResponse<DepartureGroup> = withContext(Dispatchers.IO) {
+        val session = sessionManager?.getSession()
+        if (session?.isAdmin != true) {
+            return@withContext ApiResponse.Error(
+                code = "FORBIDDEN",
+                message = "Modification des chiffres réservée à l'administrateur."
+            )
+        }
+        val dao = departureGroupDao
+            ?: return@withContext ApiResponse.Error("NO_DB", "Base locale indisponible.")
+        val existing = dao.getDepartureById(departureId)
+            ?: return@withContext ApiResponse.Error("NOT_FOUND", "Départ introuvable.")
+        val cleanCarrier = carrierName.trim().replace(Regex("\\s+"), " ")
+        val safeTotal = Voucher.roundCurrency(carrierTotalEur.coerceAtLeast(0.0))
+        val safePaid = Voucher.roundCurrency(carrierPaidEur.coerceAtLeast(0.0))
+        val now = System.currentTimeMillis()
+        val updated = if (overrideStats != null) {
+            existing.copy(
+                carrierName = cleanCarrier,
+                carrierTotalEur = safeTotal,
+                carrierPaidEur = safePaid,
+                hasStatsOverride = true,
+                overrideVoucherCount = overrideStats.voucherCount.coerceAtLeast(0),
+                overrideTotalPackages = overrideStats.totalPackages.coerceAtLeast(0),
+                overrideTotalWeightKg = overrideStats.totalWeightKg.coerceAtLeast(0.0),
+                overrideRevenueEur = Voucher.roundCurrency(overrideStats.totalRevenueEur),
+                overrideCollectedEur = Voucher.roundCurrency(overrideStats.totalCollectedEur),
+                overrideRemainingEur = Voucher.roundCurrency(overrideStats.totalRemainingEur),
+                overrideExternalCostEur = Voucher.roundCurrency(overrideStats.totalExternalCostEur),
+                overrideNetMarginEur = Voucher.roundCurrency(overrideStats.netMarginEur),
+                updatedAt = now
+            )
+        } else {
+            existing.copy(
+                carrierName = cleanCarrier,
+                carrierTotalEur = safeTotal,
+                carrierPaidEur = safePaid,
+                hasStatsOverride = false,
+                overrideVoucherCount = 0,
+                overrideTotalPackages = 0,
+                overrideTotalWeightKg = 0.0,
+                overrideRevenueEur = 0.0,
+                overrideCollectedEur = 0.0,
+                overrideRemainingEur = 0.0,
+                overrideExternalCostEur = 0.0,
+                overrideNetMarginEur = 0.0,
+                updatedAt = now
+            )
+        }
+        dao.upsertDeparture(updated)
+        if (cleanCarrier.isNotBlank()) {
+            saveCarrierIfNeeded(cleanCarrier, "", pushRemote = false)
+        }
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (url.isBlank()) {
+            return@withContext ApiResponse.Success(updated, "Chiffres enregistrés localement.")
+        }
+        when (
+            val res = apiClient.upsertDeparture(
+                webAppUrl = url,
+                token = session.token,
+                departure = updated,
+                applyCarrierToVouchers = false,
+                updateStatsOverride = true
+            )
+        ) {
+            is ApiResponse.Success -> {
+                val synced = res.data
+                dao.upsertDeparture(synced)
+                ApiResponse.Success(synced, "Chiffres mis à jour sur Google Sheets.")
+            }
+            is ApiResponse.Error -> res
+        }
+    }
+
+    private suspend fun applyServerDepartures(serverDepartures: List<DepartureGroup>): Boolean {
         val dao = departureGroupDao ?: return false
+        val normalized = serverDepartures.map { srv ->
+            val startIso = DepartureGroup.normalizeIsoDate(srv.startDate)
+                .ifBlank { DepartureGroup.todayIso() }
+            val endIso = if (srv.isOpen) "" else DepartureGroup.normalizeIsoDate(srv.endDate)
+            srv.copy(
+                startDate = startIso,
+                endDate = endIso,
+                name = DepartureGroup.buildDepartureName(
+                    originCountry = srv.originCountry,
+                    startIso = startIso,
+                    endIso = endIso,
+                    isOpen = srv.isOpen
+                )
+            )
+        }
+        val serverIds = normalized.map { it.id }.toSet()
+        val localAll = dao.getAllDeparturesSnapshot()
+        for (local in localAll) {
+            if (!serverIds.contains(local.id)) {
+                dao.deleteDepartureById(local.id)
+            }
+        }
+        if (normalized.isNotEmpty()) {
+            dao.upsertAll(normalized)
+        }
+        return true
+    }
+
+    internal suspend fun syncDeparturesFromServerInternal(url: String, token: String): Boolean {
+        departureGroupDao ?: return false
         return try {
             val res = apiClient.listDepartures(url, token)
             if (res is ApiResponse.Success) {
-                // Toute modification ou suppression faite sur Google Sheets = modification administrateur :
-                // on applique toujours les données distantes (dates, statuts, noms, transporteur, bons).
-                val normalized = res.data.map { srv ->
-                    val startIso = DepartureGroup.normalizeIsoDate(srv.startDate)
-                        .ifBlank { DepartureGroup.todayIso() }
-                    val endIso = if (srv.isOpen) "" else DepartureGroup.normalizeIsoDate(srv.endDate)
-                    srv.copy(
-                        startDate = startIso,
-                        endDate = endIso,
-                        name = DepartureGroup.buildDepartureName(
-                            originCountry = srv.originCountry,
-                            startIso = startIso,
-                            endIso = endIso,
-                            isOpen = srv.isOpen
-                        )
-                    )
-                }
-                val serverIds = normalized.map { it.id }.toSet()
-                val localAll = dao.getAllDeparturesSnapshot()
-                for (local in localAll) {
-                    if (!serverIds.contains(local.id)) {
-                        dao.deleteDepartureById(local.id)
-                    }
-                }
-                if (normalized.isNotEmpty()) {
-                    dao.upsertAll(normalized)
-                }
-                true
+                applyServerDepartures(res.data)
             } else {
                 false
             }

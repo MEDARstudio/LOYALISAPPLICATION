@@ -77,9 +77,11 @@ sealed class ApiResponse<out T> {
 
 class GoogleSheetsApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -235,6 +237,97 @@ class GoogleSheetsApiClient(
         val vouchers: List<Voucher>,
         val user: UserSession? = null
     )
+
+    data class SyncBundleResult(
+        val vouchers: List<Voucher>,
+        val user: UserSession? = null,
+        val carriers: List<com.example.data.model.SavedCarrier> = emptyList(),
+        val departures: List<com.example.data.model.DepartureGroup> = emptyList(),
+        val deliveryGroups: List<com.example.data.model.DeliveryGroup> = emptyList(),
+        val hasCarriers: Boolean = false,
+        val hasDepartures: Boolean = false,
+        val hasDeliveryGroups: Boolean = false
+    )
+
+    suspend fun fetchSyncBundle(
+        webAppUrl: String,
+        token: String,
+        currentExpiresAt: Long = System.currentTimeMillis() + 30L * 24 * 3600 * 1000
+    ): ApiResponse<SyncBundleResult> {
+        val payload = JSONObject()
+            .put("action", "syncBundle")
+            .put("token", token)
+
+        return executeJson(webAppUrl, payload) { json ->
+            val vouchersArr = json.optJSONArray("vouchers") ?: JSONArray()
+            val vouchers = buildList {
+                for (i in 0 until vouchersArr.length()) {
+                    val obj = vouchersArr.optJSONObject(i) ?: continue
+                    add(parseVoucherFromJson(obj))
+                }
+            }
+            val userObj = json.optJSONObject("user")
+            val parsedUser = if (userObj != null) {
+                parseUserSession(token, currentExpiresAt, userObj)
+            } else null
+
+            val hasCarriers = json.has("carriers") && !json.isNull("carriers")
+            val carriers = if (hasCarriers) {
+                val cArr = json.optJSONArray("carriers") ?: JSONArray()
+                buildList {
+                    for (i in 0 until cArr.length()) {
+                        val obj = cArr.optJSONObject(i) ?: continue
+                        val name = safeOptString(obj, "name", "").trim()
+                        if (name.isBlank()) continue
+                        add(
+                            com.example.data.model.SavedCarrier(
+                                name = name,
+                                phone = safeOptString(obj, "phone", "").trim(),
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            } else emptyList()
+
+            val hasDepartures = json.has("departures") && !json.isNull("departures")
+            val departures = if (hasDepartures) {
+                val dArr = json.optJSONArray("departures") ?: JSONArray()
+                buildList {
+                    for (i in 0 until dArr.length()) {
+                        val obj = dArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isBlank()) continue
+                        add(parseDepartureGroup(obj))
+                    }
+                }
+            } else emptyList()
+
+            val hasDeliveryGroups = json.has("deliveryGroups") && !json.isNull("deliveryGroups")
+            val deliveryGroups = if (hasDeliveryGroups) {
+                val gArr = json.optJSONArray("deliveryGroups") ?: JSONArray()
+                buildList {
+                    for (i in 0 until gArr.length()) {
+                        val obj = gArr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id", "").trim()
+                        if (id.isBlank()) continue
+                        add(parseDeliveryGroup(obj))
+                    }
+                }
+            } else emptyList()
+
+            SyncBundleResult(
+                vouchers = vouchers,
+                user = parsedUser,
+                carriers = carriers,
+                departures = departures,
+                deliveryGroups = deliveryGroups,
+                hasCarriers = hasCarriers,
+                hasDepartures = hasDepartures,
+                hasDeliveryGroups = hasDeliveryGroups
+            )
+        }
+    }
 
     suspend fun listVouchers(webAppUrl: String, token: String): ApiResponse<List<Voucher>> {
         return when (val res = listVouchersWithUser(webAppUrl, token)) {
@@ -879,13 +972,15 @@ class GoogleSheetsApiClient(
         webAppUrl: String,
         token: String,
         departure: com.example.data.model.DepartureGroup,
-        applyCarrierToVouchers: Boolean = false
+        applyCarrierToVouchers: Boolean = false,
+        updateStatsOverride: Boolean = false
     ): ApiResponse<com.example.data.model.DepartureGroup> {
         val payload = JSONObject()
             .put("action", "upsertDeparture")
             .put("token", token)
             .put("departure", serializeDepartureGroup(departure))
             .put("applyCarrierToVouchers", applyCarrierToVouchers)
+            .put("updateStatsOverride", updateStatsOverride)
         return executeJson(webAppUrl, payload) { json ->
             val obj = json.optJSONObject("departure")
             if (obj != null) parseDepartureGroup(obj) else departure
@@ -1051,6 +1146,15 @@ class GoogleSheetsApiClient(
             .put("carrierTotalEur", d.carrierTotalEur)
             .put("carrierPaidEur", d.carrierPaidEur)
             .put("carrierRemainingEur", d.carrierRemainingEur)
+            .put("hasStatsOverride", d.hasStatsOverride)
+            .put("overrideVoucherCount", d.overrideVoucherCount)
+            .put("overrideTotalPackages", d.overrideTotalPackages)
+            .put("overrideTotalWeightKg", d.overrideTotalWeightKg)
+            .put("overrideRevenueEur", d.overrideRevenueEur)
+            .put("overrideCollectedEur", d.overrideCollectedEur)
+            .put("overrideRemainingEur", d.overrideRemainingEur)
+            .put("overrideExternalCostEur", d.overrideExternalCostEur)
+            .put("overrideNetMarginEur", d.overrideNetMarginEur)
     }
 
     private fun parseDepartureGroup(obj: JSONObject): com.example.data.model.DepartureGroup {
@@ -1090,7 +1194,16 @@ class GoogleSheetsApiClient(
             closedAt = if (isOpen) 0L else parseFlexibleTimestampMillis(obj, "closedAt", 0L),
             carrierName = safeOptString(obj, "carrierName", "").trim(),
             carrierTotalEur = obj.optDouble("carrierTotalEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-            carrierPaidEur = obj.optDouble("carrierPaidEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            carrierPaidEur = obj.optDouble("carrierPaidEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            hasStatsOverride = obj.optBoolean("hasStatsOverride", false),
+            overrideVoucherCount = obj.optInt("overrideVoucherCount", 0).coerceAtLeast(0),
+            overrideTotalPackages = obj.optInt("overrideTotalPackages", 0).coerceAtLeast(0),
+            overrideTotalWeightKg = obj.optDouble("overrideTotalWeightKg", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            overrideRevenueEur = obj.optDouble("overrideRevenueEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            overrideCollectedEur = obj.optDouble("overrideCollectedEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            overrideRemainingEur = obj.optDouble("overrideRemainingEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            overrideExternalCostEur = obj.optDouble("overrideExternalCostEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            overrideNetMarginEur = obj.optDouble("overrideNetMarginEur", 0.0).takeIf { it.isFinite() } ?: 0.0
         )
     }
 }

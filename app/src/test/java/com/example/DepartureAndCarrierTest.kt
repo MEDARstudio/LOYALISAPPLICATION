@@ -233,5 +233,63 @@ class DepartureAndCarrierTest {
         assertTrue(byId["d-ma-open"]!!.parseTrackingNumbers().contains("LT-MA-1"))
         assertFalse(byId["d-fr-open"]!!.parseTrackingNumbers().contains("LT-FR-1"))
     }
+
+    @Test
+    fun deliveryGroupStringList_roundTripsPureKotlinWithoutAndroidJson() {
+        val input = listOf("  LT-001 ", "LT-002", "LT-001", "A\"B\\C\nD", "Évry-2026", "")
+        val encoded = com.example.data.model.DeliveryGroup.serializeStringList(input)
+        assertEquals(
+            listOf("LT-001", "LT-002", "A\"B\\C\nD", "Évry-2026"),
+            com.example.data.model.DeliveryGroup.parseStringList(encoded)
+        )
+        assertEquals("[]", com.example.data.model.DeliveryGroup.serializeStringList(emptyList()))
+        assertEquals(emptyList<String>(), com.example.data.model.DeliveryGroup.parseStringList("[]"))
+        assertEquals(emptyList<String>(), com.example.data.model.DeliveryGroup.parseStringList(""))
+        assertEquals(emptyList<String>(), com.example.data.model.DeliveryGroup.parseStringList("invalid"))
+    }
+
+    @Test
+    fun applyStatsOverride_respectsFlagAndPreservesStatusCounters() {
+        val computed = com.example.data.model.DepartureStats(
+            voucherCount = 5,
+            totalPackages = 12,
+            totalWeightKg = 80.0,
+            totalRevenueEur = 400.0,
+            totalCollectedEur = 250.0,
+            totalRemainingEur = 150.0,
+            totalExternalCostEur = 100.0,
+            netMarginEur = 300.0,
+            deliveredCount = 2,
+            inTransitCount = 3,
+            pendingCount = 0,
+            externalVouchersCount = 5
+        )
+        val autoDep = DepartureGroup(id = "a1", hasStatsOverride = false, overrideRevenueEur = 999.0)
+        assertEquals(computed, autoDep.applyStatsOverride(computed))
+
+        val manualDep = DepartureGroup(
+            id = "m1",
+            hasStatsOverride = true,
+            overrideVoucherCount = 7,
+            overrideTotalPackages = 15,
+            overrideTotalWeightKg = 105.5,
+            overrideRevenueEur = 520.0,
+            overrideCollectedEur = 400.0,
+            overrideRemainingEur = 120.0,
+            overrideExternalCostEur = 140.0,
+            overrideNetMarginEur = 380.0
+        )
+        val overridden = manualDep.applyStatsOverride(computed)
+        assertEquals(7, overridden.voucherCount)
+        assertEquals(15, overridden.totalPackages)
+        assertEquals(105.5, overridden.totalWeightKg, 0.001)
+        assertEquals(520.0, overridden.totalRevenueEur, 0.001)
+        assertEquals(400.0, overridden.totalCollectedEur, 0.001)
+        assertEquals(120.0, overridden.totalRemainingEur, 0.001)
+        assertEquals(140.0, overridden.totalExternalCostEur, 0.001)
+        assertEquals(380.0, overridden.netMarginEur, 0.001)
+        assertEquals(2, overridden.deliveredCount)
+        assertEquals(3, overridden.inTransitCount)
+    }
 }
 

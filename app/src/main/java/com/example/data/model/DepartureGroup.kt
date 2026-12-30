@@ -28,13 +28,36 @@ data class DepartureGroup(
     val closedAt: Long = 0L,
     val carrierName: String = "",
     val carrierTotalEur: Double = 0.0,
-    val carrierPaidEur: Double = 0.0
+    val carrierPaidEur: Double = 0.0,
+    val hasStatsOverride: Boolean = false,
+    val overrideVoucherCount: Int = 0,
+    val overrideTotalPackages: Int = 0,
+    val overrideTotalWeightKg: Double = 0.0,
+    val overrideRevenueEur: Double = 0.0,
+    val overrideCollectedEur: Double = 0.0,
+    val overrideRemainingEur: Double = 0.0,
+    val overrideExternalCostEur: Double = 0.0,
+    val overrideNetMarginEur: Double = 0.0
 ) {
     val carrierRemainingEur: Double
         get() = Voucher.roundCurrency((carrierTotalEur - carrierPaidEur).coerceAtLeast(0.0))
 
     val hasCarrierPaymentInfo: Boolean
         get() = carrierTotalEur > 0.0 || carrierPaidEur > 0.0
+
+    fun applyStatsOverride(computed: DepartureStats): DepartureStats {
+        if (!hasStatsOverride) return computed
+        return computed.copy(
+            voucherCount = overrideVoucherCount.coerceAtLeast(0),
+            totalPackages = overrideTotalPackages.coerceAtLeast(0),
+            totalWeightKg = overrideTotalWeightKg.coerceAtLeast(0.0),
+            totalRevenueEur = Voucher.roundCurrency(overrideRevenueEur),
+            totalCollectedEur = Voucher.roundCurrency(overrideCollectedEur),
+            totalRemainingEur = Voucher.roundCurrency(overrideRemainingEur),
+            totalExternalCostEur = Voucher.roundCurrency(overrideExternalCostEur),
+            netMarginEur = Voucher.roundCurrency(overrideNetMarginEur)
+        )
+    }
 
     val isOpen: Boolean
         get() = status.equals(STATUS_OPEN, ignoreCase = true)

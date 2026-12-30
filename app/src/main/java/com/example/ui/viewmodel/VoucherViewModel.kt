@@ -150,6 +150,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     // Sync Google Sheets state
     val isSheetsSyncing = MutableStateFlow(false)
+    private val isBackgroundSyncing = MutableStateFlow(false)
     val lastSheetsSyncMessage = MutableStateFlow<String?>(null)
     val unsyncedCount: StateFlow<Int> = repository.unsyncedCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -391,13 +392,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Actualisation périodique automatique toutes les 60 secondes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
+        // Actualisation périodique automatique toutes les 2 minutes quand connecté (+ contrôle mise à jour auto espacé de 5 min)
         viewModelScope.launch {
             while (isActive) {
-                delay(60_000L)
+                delay(120_000L)
                 if (_currentSession.value != null &&
                     networkStatus.value == NetworkStatus.ONLINE &&
                     !isSheetsSyncing.value &&
+                    !isBackgroundSyncing.value &&
                     pendingConflict.value == null
                 ) {
                     syncGoogleSheetsNow(silent = true)
@@ -779,15 +781,23 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncGoogleSheetsNow(silent: Boolean = false) {
-        if (_currentSession.value == null || isSheetsSyncing.value) return
+        if (_currentSession.value == null || isSheetsSyncing.value || isBackgroundSyncing.value) return
         viewModelScope.launch {
-            isSheetsSyncing.value = true
+            if (silent) {
+                isBackgroundSyncing.value = true
+            } else {
+                isSheetsSyncing.value = true
+            }
             val summary: FullSyncSummary = try {
-                repository.syncAllWithGoogleSheets()
+                repository.syncAllWithGoogleSheets(silent = silent)
             } catch (e: Exception) {
                 FullSyncSummary(errorCount = 1, message = e.message ?: "Erreur de synchronisation.")
             } finally {
-                isSheetsSyncing.value = false
+                if (silent) {
+                    isBackgroundSyncing.value = false
+                } else {
+                    isSheetsSyncing.value = false
+                }
             }
 
             if (summary.unauthorized) {
@@ -2301,6 +2311,46 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             )
             if (updated != null) {
                 showToast("Dates mises à jour : ${updated.name}")
+            }
+        }
+    }
+
+    fun updateDepartureStatsOverride(
+        departureId: String,
+        overrideStats: com.example.data.model.DepartureStats?,
+        carrierName: String,
+        carrierTotalEur: Double,
+        carrierPaidEur: Double
+    ) {
+        if (_currentSession.value?.isAdmin != true) {
+            showToast("Modification des chiffres réservée à l'administrateur.")
+            return
+        }
+        viewModelScope.launch {
+            when (
+                val res = repository.updateDepartureStatsOverride(
+                    departureId = departureId,
+                    overrideStats = overrideStats,
+                    carrierName = carrierName,
+                    carrierTotalEur = carrierTotalEur,
+                    carrierPaidEur = carrierPaidEur
+                )
+            ) {
+                is ApiResponse.Success -> {
+                    val label = if (overrideStats == null) {
+                        "Chiffres recalculés automatiquement et synchronisés."
+                    } else {
+                        res.message.ifBlank { "Chiffres modifiés et synchronisés sur Google Sheets." }
+                    }
+                    showToast(label)
+                }
+                is ApiResponse.Error -> {
+                    if (res.isUnauthorized) {
+                        clearSessionState(res.message)
+                    } else {
+                        showToast(res.message)
+                    }
+                }
             }
         }
     }

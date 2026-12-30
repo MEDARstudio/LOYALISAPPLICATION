@@ -37,6 +37,7 @@ import android.app.DatePickerDialog
 import android.content.Context
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocalShipping
@@ -192,6 +193,7 @@ fun DeparturesScreen(
     val currentSession by viewModel.currentSession.collectAsState()
     val isRegularUser = currentSession?.isRegularUser == true
     val isMarocOnly = currentSession?.isMarocOnlyAgency == true
+    val isAdmin = currentSession?.isAdmin == true
     val canDeleteDeparture = currentSession?.isAdmin == true || currentSession?.isSuperUser == true
 
     val carrierSuggestions = remember(savedCarriers, allVouchers) {
@@ -214,6 +216,7 @@ fun DeparturesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var assignTargetDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var editDatesDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
+    var editStatsDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var closeConfirmDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var deleteConfirmDeparture by remember { mutableStateOf<DepartureGroup?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
@@ -388,8 +391,14 @@ fun DeparturesScreen(
                             if (isRegularUser) assignedVouchers.filter { it.isAttributedTo(currentSession) }
                             else assignedVouchers
                         }
-                        val physicalStats = remember(assignedVouchers) { DepartureStats.compute(assignedVouchers) }
-                        val financialStats = remember(financialScopeVouchers) { DepartureStats.compute(financialScopeVouchers) }
+                        val computedPhysicalStats = remember(assignedVouchers) { DepartureStats.compute(assignedVouchers) }
+                        val computedFinancialStats = remember(financialScopeVouchers) { DepartureStats.compute(financialScopeVouchers) }
+                        val physicalStats = remember(dep, computedPhysicalStats) {
+                            dep.applyStatsOverride(computedPhysicalStats)
+                        }
+                        val financialStats = remember(dep, computedFinancialStats, isRegularUser) {
+                            if (isRegularUser) computedFinancialStats else dep.applyStatsOverride(computedFinancialStats)
+                        }
                         val isExpanded = expandedId == dep.id
 
                         DepartureCard(
@@ -398,6 +407,7 @@ fun DeparturesScreen(
                             physicalStats = physicalStats,
                             financialStats = financialStats,
                             hideStats = isRegularUser,
+                            isAdmin = isAdmin,
                             canDelete = canDeleteDeparture,
                             isExpanded = isExpanded,
                             onToggleExpand = {
@@ -405,6 +415,7 @@ fun DeparturesScreen(
                             },
                             onAssignOldVouchers = { assignTargetDeparture = dep },
                             onEditDates = { editDatesDeparture = dep },
+                            onEditStats = { editStatsDeparture = dep },
                             onFinalize = { closeConfirmDeparture = dep },
                             onReopen = { viewModel.reopenDepartureGroup(dep.id) },
                             onDelete = { deleteConfirmDeparture = dep },
@@ -442,6 +453,27 @@ fun DeparturesScreen(
                 editDatesDeparture = null
             },
             onDismiss = { editDatesDeparture = null }
+        )
+    }
+
+    if (editStatsDeparture != null && isAdmin) {
+        val dep = editStatsDeparture!!
+        val assigned = remember(dep, allVouchers) { dep.resolveVouchers(allVouchers) }
+        val computedStats = remember(assigned) { DepartureStats.compute(assigned) }
+        EditDepartureStatsDialog(
+            departure = dep,
+            computedStats = computedStats,
+            onSave = { overrideStats, carrierName, carrierTotalEur, carrierPaidEur ->
+                viewModel.updateDepartureStatsOverride(
+                    departureId = dep.id,
+                    overrideStats = overrideStats,
+                    carrierName = carrierName,
+                    carrierTotalEur = carrierTotalEur,
+                    carrierPaidEur = carrierPaidEur
+                )
+                editStatsDeparture = null
+            },
+            onDismiss = { editStatsDeparture = null }
         )
     }
 
@@ -824,11 +856,13 @@ private fun DepartureCard(
     physicalStats: DepartureStats,
     financialStats: DepartureStats,
     hideStats: Boolean,
+    isAdmin: Boolean,
     canDelete: Boolean,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onAssignOldVouchers: () -> Unit,
     onEditDates: () -> Unit,
+    onEditStats: () -> Unit,
     onFinalize: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
@@ -964,6 +998,19 @@ private fun DepartureCard(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isAdmin) {
+                        IconButton(
+                            onClick = onEditStats,
+                            modifier = Modifier.testTag("departure_edit_stats_btn_${departure.id}")
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "Modifier les chiffres du départ (Admin)",
+                                tint = SafetyOrange,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onEditDates,
                         modifier = Modifier.testTag("departure_edit_dates_btn_${departure.id}")
@@ -1001,6 +1048,27 @@ private fun DepartureCard(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (departure.hasStatsOverride) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AmberWarning.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "Chiffres modifiés (Admin)",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AmberWarning,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DepartureMetricBox("CA Total", Formatters.formatEuro(financialStats.totalRevenueEur), EmeraldSuccess, Modifier.weight(1f))
                         DepartureMetricBox("Encaissé", Formatters.formatEuro(financialStats.totalCollectedEur), FranceBlue, Modifier.weight(1f))
@@ -1277,8 +1345,12 @@ fun ActiveDeparturesBanner(
                 val finScope = remember(assigned, isRegularUser, session) {
                     if (isRegularUser) assigned.filter { it.isAttributedTo(session) } else assigned
                 }
-                val physStats = remember(assigned) { DepartureStats.compute(assigned) }
-                val finStats = remember(finScope) { DepartureStats.compute(finScope) }
+                val computedPhys = remember(assigned) { DepartureStats.compute(assigned) }
+                val computedFin = remember(finScope) { DepartureStats.compute(finScope) }
+                val physStats = remember(dep, computedPhys) { dep.applyStatsOverride(computedPhys) }
+                val finStats = remember(dep, computedFin, isRegularUser) {
+                    if (isRegularUser) computedFin else dep.applyStatsOverride(computedFin)
+                }
                 val accent = if (dep.isFrance) FranceBlue else EmeraldSuccess
 
                 Surface(

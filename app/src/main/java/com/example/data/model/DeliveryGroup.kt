@@ -2,7 +2,6 @@ package com.example.data.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import org.json.JSONArray
 import java.util.UUID
 
 /**
@@ -44,26 +43,99 @@ data class DeliveryGroup(
 
     companion object {
         fun parseStringList(json: String): List<String> {
-            return try {
-                val arr = JSONArray(json.ifBlank { "[]" })
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val value = arr.optString(i, "").trim()
-                        if (value.isNotBlank()) add(value)
+            val s = json.trim()
+            if (s.isEmpty() || s == "[]") return emptyList()
+            if (!s.startsWith("[") || !s.endsWith("]")) return emptyList()
+            val result = mutableListOf<String>()
+            var i = 1
+            val end = s.length - 1
+            while (i < end) {
+                while (i < end && (s[i].isWhitespace() || s[i] == ',')) i++
+                if (i >= end) break
+                if (s[i] == '"') {
+                    i++
+                    val sb = StringBuilder()
+                    while (i < end) {
+                        val c = s[i]
+                        if (c == '\\' && i + 1 < end) {
+                            val next = s[i + 1]
+                            when (next) {
+                                '"' -> { sb.append('"'); i += 2 }
+                                '\\' -> { sb.append('\\'); i += 2 }
+                                '/' -> { sb.append('/'); i += 2 }
+                                'n' -> { sb.append('\n'); i += 2 }
+                                'r' -> { sb.append('\r'); i += 2 }
+                                't' -> { sb.append('\t'); i += 2 }
+                                'b' -> { sb.append('\b'); i += 2 }
+                                'f' -> { sb.append('\u000C'); i += 2 }
+                                'u' -> {
+                                    if (i + 5 < end) {
+                                        val hex = s.substring(i + 2, i + 6)
+                                        val code = hex.toIntOrNull(16)
+                                        if (code != null) {
+                                            sb.append(code.toChar())
+                                            i += 6
+                                        } else {
+                                            sb.append(next)
+                                            i += 2
+                                        }
+                                    } else {
+                                        sb.append(next)
+                                        i += 2
+                                    }
+                                }
+                                else -> { sb.append(next); i += 2 }
+                            }
+                        } else if (c == '"') {
+                            i++
+                            break
+                        } else {
+                            sb.append(c)
+                            i++
+                        }
                     }
+                    val value = sb.toString().trim()
+                    if (value.isNotBlank()) result.add(value)
+                } else {
+                    val start = i
+                    while (i < end && s[i] != ',') i++
+                    val raw = s.substring(start, i).trim().trim('"')
+                    if (raw.isNotBlank() && raw != "null") result.add(raw)
                 }
-            } catch (_: Exception) {
-                emptyList()
             }
+            return result
         }
 
         fun serializeStringList(items: List<String>): String {
-            val arr = JSONArray()
-            items.map { it.trim() }
+            val cleaned = items.map { it.trim() }
                 .filter { it.isNotBlank() }
                 .distinct()
-                .forEach { arr.put(it) }
-            return arr.toString()
+            if (cleaned.isEmpty()) return "[]"
+            return buildString {
+                append('[')
+                cleaned.forEachIndexed { idx, value ->
+                    if (idx > 0) append(',')
+                    append('"')
+                    for (c in value) {
+                        when (c) {
+                            '"' -> append("\\\"")
+                            '\\' -> append("\\\\")
+                            '\n' -> append("\\n")
+                            '\r' -> append("\\r")
+                            '\t' -> append("\\t")
+                            '\b' -> append("\\b")
+                            '\u000C' -> append("\\f")
+                            else -> if (c.code < 0x20) {
+                                append(String.format("\\u%04x", c.code))
+                            } else {
+                                append(c)
+                            }
+                        }
+                    }
+                    append('"')
+                }
+                append(']')
+            }
         }
 
         /**
