@@ -51,6 +51,60 @@ jobs:
       - name: Vérifier les droits sur gradlew
         run: chmod +x ./gradlew
 
+      - name: Mettre en cache le SDK Robolectric (si tests activés)
+        if: github.event.inputs.run_tests == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository/org/robolectric
+            ~/.robolectric-deps
+          key: ${{ runner.os }}-robolectric-sdk36-16-robolectric-13921718-i7
+
+      - name: Pré-télécharger et vérifier le SDK Robolectric (si tests activés)
+        if: github.event.inputs.run_tests == 'true'
+        run: |
+          set -euo pipefail
+          ART_VER="16-robolectric-13921718-i7"
+          JAR_NAME="android-all-instrumented-${ART_VER}.jar"
+          EXPECTED_SHA512="0576318b89abb0a1c9a760a61bb68ccd2d509b33164b8265d6b1fb587a4b7629e1e805b6c7f8fbefab94fc03c8db8100b1d4856a32728803c242d2677aa7ec76"
+          M2_DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/${ART_VER}"
+          ROBO_DIR="$HOME/.robolectric-deps"
+          mkdir -p "$M2_DIR" "$ROBO_DIR"
+
+          verify_sha512() {
+            local file="$1"
+            [ -s "$file" ] || return 1
+            local actual
+            actual="$(sha512sum "$file" | awk '{print $1}')"
+            [ "$actual" = "$EXPECTED_SHA512" ]
+          }
+
+          if ! verify_sha512 "$ROBO_DIR/$JAR_NAME"; then
+            if verify_sha512 "$M2_DIR/$JAR_NAME"; then
+              cp -f "$M2_DIR/$JAR_NAME" "$ROBO_DIR/$JAR_NAME"
+            else
+              for BASE_URL in \
+                "https://maven-central.storage-download.googleapis.com/maven2" \
+                "https://repo.maven.apache.org/maven2" \
+                "https://repo1.maven.org/maven2"; do
+                URL="${BASE_URL}/org/robolectric/android-all-instrumented/${ART_VER}"
+                if curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 \
+                  -o "$M2_DIR/${JAR_NAME}.tmp" "${URL}/${JAR_NAME}" && verify_sha512 "$M2_DIR/${JAR_NAME}.tmp"; then
+                  mv -f "$M2_DIR/${JAR_NAME}.tmp" "$M2_DIR/${JAR_NAME}"
+                  cp -f "$M2_DIR/${JAR_NAME}" "$ROBO_DIR/${JAR_NAME}"
+                  break
+                fi
+                rm -f "$M2_DIR/${JAR_NAME}.tmp"
+              done
+            fi
+          fi
+
+          if verify_sha512 "$ROBO_DIR/$JAR_NAME"; then
+            echo "ROBOLECTRIC_DEPENDENCY_DIR=$ROBO_DIR" >> "$GITHUB_ENV"
+          else
+            echo "ROBOLECTRIC_DEPENDENCY_REPO_URL=https://maven-central.storage-download.googleapis.com/maven2" >> "$GITHUB_ENV"
+          fi
+
       - name: Exécuter les tests unitaires (optionnel)
         if: github.event.inputs.run_tests == 'true'
         run: ./gradlew :app:testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs=-Xmx3g

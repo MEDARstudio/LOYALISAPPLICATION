@@ -15,8 +15,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class RolesAndPhotosTest {
 
     private fun session(role: String, userId: String = "USR-001", name: String = "Test User") =

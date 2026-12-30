@@ -63,7 +63,22 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        val roboDir = providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_DIR").orNull?.trim()
+        if (!roboDir.isNullOrEmpty()) {
+          testTask.systemProperty("robolectric.offline", "true")
+          testTask.systemProperty("robolectric.dependency.dir", roboDir)
+        }
+        val roboRepo = providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_REPO_URL").orNull?.trim()
+        if (!roboRepo.isNullOrEmpty()) {
+          testTask.systemProperty("robolectric.dependency.repo.url", roboRepo)
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
