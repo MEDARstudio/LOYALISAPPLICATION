@@ -1261,7 +1261,7 @@ fun HistoryStatementsScreen(
                             }
 
                             Text(
-                                text = "Version installée : v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Contrôle via GitHub Releases (update.json).",
+                                text = "Version installée : v${BuildConfig.VERSION_NAME} • Contrôle via GitHub Releases (update.json).",
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )

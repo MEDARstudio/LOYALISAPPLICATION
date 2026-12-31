@@ -105,7 +105,7 @@ fun UpdateAvailableDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Version ${manifest.latestVersionName} (build ${manifest.latestVersionCode})",
+                        text = "Version v${manifest.latestVersionName}",
                         color = SafetyOrange,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp
@@ -116,7 +116,7 @@ fun UpdateAvailableDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Version actuelle : ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    text = "Version actuelle : v${BuildConfig.VERSION_NAME}",
                     color = TextSecondary,
                     fontSize = 11.5.sp
                 )

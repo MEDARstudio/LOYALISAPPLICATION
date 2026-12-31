@@ -1934,7 +1934,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     val manifest = result.manifest
                     val wasAlreadyPresent = availableUpdate.value?.latestVersionCode == manifest.latestVersionCode
                     availableUpdate.value = manifest
-                    updateStatusMessage.value = "Nouvelle version disponible : v${manifest.latestVersionName} (build ${manifest.latestVersionCode})."
+                    updateStatusMessage.value = "Nouvelle version disponible : v${manifest.latestVersionName}."
 
                     // Déclenche la notification système Android (une seule fois par version publiée)
                     UpdateNotificationHelper.postUpdateAvailableNotification(
