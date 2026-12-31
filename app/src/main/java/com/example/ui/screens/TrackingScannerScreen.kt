@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.data.model.Voucher
 import com.example.data.model.VoucherItem
 import com.example.ui.components.LoyalisBarcodeView
@@ -449,8 +450,8 @@ fun TrackingScannerScreen(
                         }
                     }
 
-                    // Test Barcode Quick Action Chips for Emulators & Testing
-                    if (allVouchers.isNotEmpty()) {
+                    // Test Barcode Quick Action Chips (Debug builds only — hidden in production)
+                    if (BuildConfig.DEBUG && allVouchers.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
