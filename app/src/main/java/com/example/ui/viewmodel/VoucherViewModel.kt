@@ -496,6 +496,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         return session.isAdmin || session.isSuperUser || voucher.isOwnedBy(session) || voucher.isAttributedTo(session)
     }
 
+    fun canUpdateStatusOrPickupCin(voucher: Voucher): Boolean {
+        return _currentSession.value != null
+    }
+
     fun canAssignNationalTransfer(voucher: Voucher): Boolean {
         val session = _currentSession.value ?: return false
         if (session.isAdmin) return true
@@ -1165,8 +1169,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateVoucherStatus(voucher: Voucher, newStatus: String) {
-        if (!canEditVoucher(voucher)) {
-            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+        if (!canUpdateStatusOrPickupCin(voucher)) {
+            showToast("Veuillez vous connecter pour modifier le statut.")
             return
         }
         viewModelScope.launch {
@@ -1223,13 +1227,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         newAdvanceAmount: Double,
         updatePayment: Boolean = true
     ) {
-        if (!canEditVoucher(voucher)) {
-            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+        if (!canUpdateStatusOrPickupCin(voucher)) {
+            showToast("Veuillez vous connecter pour modifier le statut.")
             return
         }
         val statusChanged = !voucher.status.equals(newStatus, ignoreCase = true)
         val isAlreadyPaid = voucher.paymentStatus.equals("PAYE", ignoreCase = true)
-        val canUpdatePay = updatePayment && !isAlreadyPaid
+        val canUpdatePay = updatePayment && !isAlreadyPaid && canEditVoucher(voucher)
         val normalizedPay = when (newPaymentStatus.uppercase(Locale.US)) {
             "PAYE" -> "PAYE"
             "AVANCE" -> "AVANCE"
@@ -1328,8 +1332,8 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         pickupCin: String,
         markAsDelivered: Boolean = true
     ) {
-        if (!canEditVoucher(voucher)) {
-            showToast("Accès refusé : vous ne pouvez modifier que vos propres bons.")
+        if (!canUpdateStatusOrPickupCin(voucher)) {
+            showToast("Veuillez vous connecter pour enregistrer la CIN ou la livraison.")
             return
         }
         viewModelScope.launch {

@@ -1176,7 +1176,7 @@ fun TrackingScannerScreen(
             onUpdatePhotos = { bonReelUri, casePhotosJson ->
                 viewModel.updateVoucherPhotos(currentScanned, bonReelUri, casePhotosJson)
             },
-            onSavePickupCin = if (viewModel.canEditVoucher(currentScanned)) {
+            onSavePickupCin = if (viewModel.canUpdateStatusOrPickupCin(currentScanned)) {
                 { pickupCin, markDelivered ->
                     viewModel.confirmPickupWithCin(currentScanned, pickupCin, markDelivered)
                 }

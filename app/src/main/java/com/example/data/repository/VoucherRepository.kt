@@ -1477,10 +1477,13 @@ class VoucherRepository(
         if (localVoucher.isExternalTransport && localVoucher.externalCarrierName.isNotBlank()) {
             saveCarrierIfNeeded(localVoucher.externalCarrierName, localVoucher.externalCarrierPhone, pushRemote = false)
         }
+        val forceOrigin = if (session?.isMarocOnlyAgency == true) DepartureGroup.ORIGIN_MAROC else null
         autoAssignVoucherToOpenDeparture(
             voucher = localVoucher,
-            forceOriginCountry = if (session?.isMarocOnlyAgency == true) DepartureGroup.ORIGIN_MAROC else null,
-            pushRemote = false
+            forceOriginCountry = forceOrigin,
+            pushRemote = false,
+            preferOpenDeparture = true,
+            createOpenIfMissing = true
         )
 
         val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
@@ -1504,6 +1507,14 @@ class VoucherRepository(
                     syncError = ""
                 )
                 voucherDao.insertVoucher(confirmed)
+                autoAssignVoucherToOpenDeparture(
+                    voucher = confirmed,
+                    forceOriginCountry = forceOrigin,
+                    pushRemote = true,
+                    preferOpenDeparture = true,
+                    createOpenIfMissing = true,
+                    forcePushIfAlreadyPresent = true
+                )
                 val withUploadedPhotos = uploadPendingPhotosForVoucher(confirmed)
                 val msg = if (apiRes.duplicatePrevented) {
                     "Bon ${withUploadedPhotos.trackingNumber} déjà présent sur Google Sheets (doublon évité)."
@@ -1680,6 +1691,10 @@ class VoucherRepository(
                             localVoucher = conflicted,
                             serverVoucher = apiRes.serverVoucher
                         )
+                    }
+                    apiRes.code == "FORBIDDEN" -> {
+                        voucherDao.updateVoucher(oldVoucher)
+                        SyncOutcome.Rejected(apiRes.code, apiRes.message)
                     }
                     else -> {
                         val errored = updatedVoucher.copy(
@@ -2801,7 +2816,10 @@ class VoucherRepository(
     suspend fun autoAssignVoucherToOpenDeparture(
         voucher: Voucher,
         forceOriginCountry: String? = null,
-        pushRemote: Boolean = true
+        pushRemote: Boolean = true,
+        preferOpenDeparture: Boolean = false,
+        createOpenIfMissing: Boolean = false,
+        forcePushIfAlreadyPresent: Boolean = false
     ): DepartureGroup? =
         withContext(Dispatchers.IO) {
             val dao = departureGroupDao ?: return@withContext null
@@ -2816,21 +2834,48 @@ class VoucherRepository(
             val allDeps = dao.getAllDeparturesSnapshot()
                 .filter { it.originCountry.equals(targetOrigin, ignoreCase = true) }
 
-            // 1. Si la date du bon tombe dans un départ fermé existant, le placer dedans sans modifier ses dates
-            val closedMatch = if (voucherIso.isNotBlank()) {
-                allDeps
-                    .filter { !it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
-                    .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
-            } else null
+            val activeOpen = allDeps
+                .filter { it.isOpen }
+                .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
+                ?: dao.getOpenDepartureForOrigin(targetOrigin)
 
-            // 2. Sinon, le placer dans le départ ouvert le plus récent dont la date de début <= date du bon (ou départ ouvert actif)
-            val openMatch = if (voucherIso.isNotBlank()) {
-                allDeps
-                    .filter { it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
-                    .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
-            } else null
-            val targetDep = closedMatch ?: openMatch ?: dao.getOpenDepartureForOrigin(targetOrigin) ?: return@withContext null
-            if (targetDep.containsVoucher(voucher)) return@withContext targetDep
+            val targetDep = if (preferOpenDeparture) {
+                activeOpen ?: if (createOpenIfMissing) {
+                    createOpenDepartureForOrigin(
+                        originCountry = targetOrigin,
+                        authorName = sessionManager?.getSession()?.name.orEmpty(),
+                        nowMs = System.currentTimeMillis(),
+                        pushRemote = false
+                    )
+                } else null
+            } else {
+                // 1. Si la date du bon tombe dans un départ fermé existant, le placer dedans sans modifier ses dates
+                val closedMatch = if (voucherIso.isNotBlank()) {
+                    allDeps
+                        .filter { !it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+                        .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
+                } else null
+
+                // 2. Sinon, le placer dans le départ ouvert le plus récent dont la date de début <= date du bon (ou départ ouvert actif)
+                val openMatch = if (voucherIso.isNotBlank()) {
+                    allDeps
+                        .filter { it.isOpen && DepartureGroup.matchesDateWindow(it, voucherIso) }
+                        .maxByOrNull { DepartureGroup.normalizeIsoDate(it.startDate) }
+                } else null
+                closedMatch ?: openMatch ?: activeOpen ?: if (createOpenIfMissing) {
+                    createOpenDepartureForOrigin(
+                        originCountry = targetOrigin,
+                        authorName = sessionManager?.getSession()?.name.orEmpty(),
+                        nowMs = System.currentTimeMillis(),
+                        pushRemote = false
+                    )
+                } else null
+            } ?: return@withContext null
+
+            if (targetDep.containsVoucher(voucher)) {
+                if (forcePushIfAlreadyPresent && pushRemote) pushDepartureToServer(targetDep)
+                return@withContext targetDep
+            }
             val updatedIds = (targetDep.parseVoucherIds() + voucher.id).filter { it.isNotBlank() }.distinct()
             val updatedTracks = (targetDep.parseTrackingNumbers() + voucher.trackingNumber)
                 .filter { it.isNotBlank() }
@@ -2892,29 +2937,25 @@ class VoucherRepository(
         return session == null || session.isAdmin
     }
 
-    private suspend fun ensureNewOpenDepartureAfterClose(
-        closed: DepartureGroup,
+    private suspend fun createOpenDepartureForOrigin(
+        originCountry: String,
         authorName: String,
-        nowMs: Long
+        nowMs: Long,
+        pushRemote: Boolean = true
     ): DepartureGroup? {
         val dao = departureGroupDao ?: return null
-        val hasAnotherOpen = dao.getAllDeparturesSnapshot().any {
-            it.id != closed.id &&
-                it.originCountry.equals(closed.originCountry, ignoreCase = true) &&
-                it.isOpen
-        }
-        if (hasAnotherOpen) return null
+        val normOrigin = DepartureGroup.normalizeOrigin(originCountry)
         val today = DepartureGroup.todayIso(nowMs)
         val openTs = nowMs + 1L
         val newOpen = DepartureGroup(
             id = UUID.randomUUID().toString(),
             name = DepartureGroup.buildDepartureName(
-                originCountry = closed.originCountry,
+                originCountry = normOrigin,
                 startIso = today,
                 endIso = "",
                 isOpen = true
             ),
-            originCountry = closed.originCountry,
+            originCountry = normOrigin,
             startDate = today,
             endDate = "",
             status = DepartureGroup.STATUS_OPEN,
@@ -2927,8 +2968,28 @@ class VoucherRepository(
             carrierName = ""
         )
         dao.upsertDeparture(newOpen)
-        pushDepartureToServer(newOpen)
+        if (pushRemote) pushDepartureToServer(newOpen)
         return newOpen
+    }
+
+    private suspend fun ensureNewOpenDepartureAfterClose(
+        closed: DepartureGroup,
+        authorName: String,
+        nowMs: Long
+    ): DepartureGroup? {
+        val dao = departureGroupDao ?: return null
+        val hasAnotherOpen = dao.getAllDeparturesSnapshot().any {
+            it.id != closed.id &&
+                it.originCountry.equals(closed.originCountry, ignoreCase = true) &&
+                it.isOpen
+        }
+        if (hasAnotherOpen) return null
+        return createOpenDepartureForOrigin(
+            originCountry = closed.originCountry,
+            authorName = authorName,
+            nowMs = nowMs,
+            pushRemote = true
+        )
     }
 
     suspend fun assignVouchersToDeparture(
@@ -3099,7 +3160,7 @@ class VoucherRepository(
         )
         dao.upsertDeparture(updated)
         pushDepartureToServer(updated)
-        val autoOpened = if (wasOpen && !targetOpen) {
+        val autoOpened = if (normalizedTarget == DepartureGroup.STATUS_IN_TRANSIT || (wasOpen && !targetOpen)) {
             ensureNewOpenDepartureAfterClose(updated, authorName, now)
         } else {
             null
@@ -3266,8 +3327,8 @@ class VoucherRepository(
             }
         }
         refreshDepartureStatusesFromVouchers(pushRemote = false)
-        // Automatisation : dès la clôture d'un départ ouvert, ouvrir un nouveau départ à la date du jour
-        val autoOpened = if (wasOpen) {
+        // Automatisation : dès la clôture / mise en transit d'un départ, ouvrir un nouveau départ à la date du jour si aucun n'est ouvert
+        val autoOpened = if (wasOpen || closed.status == DepartureGroup.STATUS_IN_TRANSIT) {
             ensureNewOpenDepartureAfterClose(closed, authorName, now)
         } else {
             null

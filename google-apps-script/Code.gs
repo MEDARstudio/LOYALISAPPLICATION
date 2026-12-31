@@ -1669,6 +1669,11 @@ function onEdit(e) {
         }
         sheet.getRange(dr, 14, 1, 4).setNumberFormat('#,##0.00" €"').setValues([[effectiveExtCost, cPaidEdit, cSubRem, effMargin]]);
         sheet.getRange(dr, 19).setNumberFormat('@').setValue(dNowStr);
+        if (effectiveStatus === 'EN_TRANSIT' && touchedStatusOrCarrier) {
+          try {
+            ensureOpenDepartureForOrigin_(ss, origin, formatSheetDateIso_(new Date()), String(depRow[17] || '').trim());
+          } catch (ignoredAutoOpen) {}
+        }
         depTouched = true;
       }
       if (depTouched) {
@@ -1782,7 +1787,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '3.0',
+    version: '3.1',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1803,9 +1808,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '3.0',
+        version: '3.1',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v3.0 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v3.1 • PIN 4 chiffres)'
       });
     }
 
@@ -2603,6 +2608,7 @@ function handleCreateVoucher_(user, body) {
     try { ensureCarrierSaved_(ss, voucherObj.externalCarrierName, voucherObj.externalCarrierPhone || ''); } catch (ignoredCarrier) {}
   }
   markRequestProcessed_(requestId);
+  try { attachVoucherToOpenDeparture_(ss, voucherObj); } catch (ignoredAttach) {}
   safeRefreshDerivedSheets_(ss);
 
   voucherObj.createdByName = formatUserDisplayName_(user);
@@ -2653,17 +2659,21 @@ function handleUpdateVoucher_(user, body) {
 
   var existing = found.voucher;
 
-  // Restriction stricte v2.12.12 : un profil USER ne peut modifier que SES propres bons
-  // (ADMIN et SUPER_USER conservent le droit complet). Pour ajouter un transport national, utiliser assignNationalTransfer.
+  // Restriction v3.0 : un profil USER ne peut modifier les détails complets que de SES propres bons.
+  // En revanche, TOUS les profils (y compris USER) peuvent mettre à jour le STATUT et la CIN Retrait (facultative)
+  // de n'importe quel bon. Pour ajouter un transport national, utiliser assignNationalTransfer.
   var actorRole = String((user && user.role) || 'USER').trim().toUpperCase();
-  if (actorRole === 'USER') {
-    var existingOwnerId = String(existing.userId || '').trim().toLowerCase();
-    var actorUserId = String((user && user.userId) || '').trim().toLowerCase();
-    if (existingOwnerId && existingOwnerId !== actorUserId) {
+  var existingOwnerId = String(existing.userId || '').trim().toLowerCase();
+  var actorUserId = String((user && user.userId) || '').trim().toLowerCase();
+  var isNonOwnerUser = (actorRole === 'USER' && existingOwnerId && existingOwnerId !== actorUserId);
+  var candidateInput = normalizeVoucherInput_(input);
+  var wasMaskedForUser = shouldMaskVoucherAmountsForUser_(user, existing);
+  if (isNonOwnerUser) {
+    if (hasNonStatusCinVoucherChanges_(existing, candidateInput, wasMaskedForUser, originalTracking, newTracking)) {
       return jsonResponse_({
         success: false,
         code: 'FORBIDDEN',
-        message: 'Accès refusé : un profil USER ne peut pas modifier le bon d\'un autre utilisateur. Utilisez l\'action Transport Externe National.'
+        message: 'Accès refusé : un profil USER peut mettre à jour le Statut et la CIN Retrait, mais ne peut pas modifier les autres informations du bon d\'un autre utilisateur.'
       });
     }
   }
@@ -2692,36 +2702,41 @@ function handleUpdateVoucher_(user, body) {
   }
 
   var nowIso = formatIsoNow_();
-  var updated = normalizeVoucherInput_(input);
-  updated.trackingNumber = newTracking;
+  var updated;
+  if (isNonOwnerUser) {
+    // Protection stricte serveur : seuls status et pickupCin sont appliqués sur le bon existant
+    updated = Object.assign({}, existing);
+    updated.status = candidateInput.status || existing.status;
+    updated.pickupCin = String(candidateInput.pickupCin || '').trim().toUpperCase();
+    updated.trackingNumber = existing.trackingNumber;
+  } else {
+    updated = candidateInput;
+    updated.trackingNumber = newTracking;
+    // Préserver les URLs Google Drive existantes si le client n'envoie pas d'URLs distantes
+    updated.bonReelPhotoUri = mergePhotoUrlValue_(updated.bonReelPhotoUri, existing.bonReelPhotoUri);
+    updated.casePhotosJson = mergeCasePhotosJson_(updated.casePhotosJson, existing.casePhotosJson);
+    // Protection serveur : un USER ne peut ni voir ni écraser les prix d'un bon PAYÉ d'un autre utilisateur
+    if (wasMaskedForUser) {
+      updated.totalPrice = existing.totalPrice;
+      updated.advanceAmount = existing.advanceAmount;
+      updated.remainingAmount = existing.remainingAmount;
+      updated.externalCost = existing.externalCost;
+      updated.paymentStatus = existing.paymentStatus;
+      updated.paymentMethod = existing.paymentMethod;
+      updated.detailArticles = existing.detailArticles;
+    }
+    // Seul ADMIN ou agent ayant canValidate peut marquer Validé Direction
+    if (!user.canValidate && user.role !== 'ADMIN') {
+      updated.isValidated = existing.isValidated;
+      updated.validatedBy = existing.validatedBy;
+    }
+  }
   // Conserver strictement le créateur d'origine (repli sur l'historique CREATION si la cellule était vide)
   updated.userId = String(existing.userId || '').trim() || findCreatorUserIdFromHistory_(ss, originalTracking) || '';
   updated.createdAt = existing.createdAt || nowIso;
   updated.updatedAt = nowIso;
   updated.updatedByUserId = user.userId;
   updated.version = Number(existing.version || 1) + 1;
-
-  // Préserver les URLs Google Drive existantes si le client n'envoie pas d'URLs distantes
-  updated.bonReelPhotoUri = mergePhotoUrlValue_(updated.bonReelPhotoUri, existing.bonReelPhotoUri);
-  updated.casePhotosJson = mergeCasePhotosJson_(updated.casePhotosJson, existing.casePhotosJson);
-
-  // Protection serveur : un USER ne peut ni voir ni écraser les prix d'un bon PAYÉ d'un autre utilisateur
-  var wasMaskedForUser = shouldMaskVoucherAmountsForUser_(user, existing);
-  if (wasMaskedForUser) {
-    updated.totalPrice = existing.totalPrice;
-    updated.advanceAmount = existing.advanceAmount;
-    updated.remainingAmount = existing.remainingAmount;
-    updated.externalCost = existing.externalCost;
-    updated.paymentStatus = existing.paymentStatus;
-    updated.paymentMethod = existing.paymentMethod;
-    updated.detailArticles = existing.detailArticles;
-  }
-
-  // Seul ADMIN ou agent ayant canValidate peut marquer Validé Direction
-  if (!user.canValidate && user.role !== 'ADMIN') {
-    updated.isValidated = existing.isValidated;
-    updated.validatedBy = existing.validatedBy;
-  }
 
   var updatedRowArray = voucherToRow_(updated, layout);
   writeVoucherRowSafe_(bonsSheet, found.rowIndex, updatedRowArray, layout);
@@ -4097,6 +4112,142 @@ function recalculateVoucherRowFinancials_(sheet, rowIdx, layout, editedColIdx) {
   sheet.getRange(rowIdx, layout.paymentStatus + 1).setValue(paySt);
 }
 
+function hasNonStatusCinVoucherChanges_(existing, candidate, ignoreMaskedFields, originalTracking, newTracking) {
+  if (trackingMatchKey_(newTracking) !== trackingMatchKey_(originalTracking)) return true;
+  var strEq = function(a, b) {
+    return String(a || '').trim() === String(b || '').trim();
+  };
+  var strUpperEq = function(a, b) {
+    return String(a || '').trim().toUpperCase() === String(b || '').trim().toUpperCase();
+  };
+  var numEq = function(a, b) {
+    return Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.01;
+  };
+  if (formatSheetDateIso_(existing.date) !== formatSheetDateIso_(candidate.date)) return true;
+  if (!strEq(existing.departureCity, candidate.departureCity)) return true;
+  if (!strEq(existing.destinationCity, candidate.destinationCity)) return true;
+  if (!strEq(existing.senderName, candidate.senderName)) return true;
+  if (!strEq(existing.senderCin, candidate.senderCin)) return true;
+  if (!strEq(existing.senderPhone, candidate.senderPhone)) return true;
+  if (!strEq(existing.senderAddress, candidate.senderAddress)) return true;
+  if (!strEq(existing.recipientName, candidate.recipientName)) return true;
+  if (!strEq(existing.recipientPhone, candidate.recipientPhone)) return true;
+  if (!strEq(existing.recipientAddress, candidate.recipientAddress)) return true;
+  if (!numEq(existing.totalColis, candidate.totalColis)) return true;
+  if (!numEq(existing.totalWeightKg, candidate.totalWeightKg)) return true;
+  if (!strEq(existing.remarks, candidate.remarks)) return true;
+  if (!strEq(existing.retrievalCode, candidate.retrievalCode)) return true;
+  if (Boolean(existing.isExternalTransport) !== Boolean(candidate.isExternalTransport)) return true;
+  if (!strEq(existing.externalCarrierName, candidate.externalCarrierName)) return true;
+  if (!strEq(existing.externalCarrierVoucherRef, candidate.externalCarrierVoucherRef)) return true;
+  if (Boolean(existing.isValidated) !== Boolean(candidate.isValidated)) return true;
+  if (!ignoreMaskedFields) {
+    if (!numEq(existing.totalPrice, candidate.totalPrice)) return true;
+    if (!numEq(existing.advanceAmount, candidate.advanceAmount)) return true;
+    if (!numEq(existing.remainingAmount, candidate.remainingAmount)) return true;
+    if (!numEq(existing.externalCost, candidate.externalCost)) return true;
+    if (!strUpperEq(existing.currency, candidate.currency)) return true;
+    if (!strUpperEq(existing.paymentStatus, candidate.paymentStatus)) return true;
+    if (!strUpperEq(existing.paymentMethod, candidate.paymentMethod)) return true;
+    if (!strEq(existing.detailArticles, candidate.detailArticles)) return true;
+  }
+  return false;
+}
+
+function ensureOpenDepartureForOrigin_(ss, originCountry, preferredStartIso, excludeDepId) {
+  var depSheet = ensureSheetWithHeaders_(ss, SHEET_DEPARTS, DEPARTS_HEADERS);
+  ensureDepartsStatusValidation_(depSheet);
+  var normOrigin = String(originCountry || 'MAROC').trim().toUpperCase().indexOf('F') === 0 ? 'FRANCE' : 'MAROC';
+  var excludeKey = String(excludeDepId || '').trim();
+  var lastRow = depSheet.getLastRow();
+  var bestOpen = null;
+  if (lastRow >= 2) {
+    var rows = depSheet.getRange(2, 1, lastRow - 1, DEPARTS_HEADERS.length).getValues();
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var rId = String(r[17] || '').trim();
+      if (!rId || (excludeKey && rId === excludeKey)) continue;
+      var rOrigin = String(r[1] || 'MAROC').trim().toUpperCase().indexOf('F') === 0 ? 'FRANCE' : 'MAROC';
+      var rStatus = normalizeDepartureStatus_(r[4]);
+      if (rOrigin === normOrigin && rStatus === 'OUVERT') {
+        var rStart = formatSheetDateIso_(r[2]);
+        if (!bestOpen || rStart >= bestOpen.startIso) {
+          bestOpen = {
+            sheet: depSheet,
+            rowIndex: i + 2,
+            id: rId,
+            origin: rOrigin,
+            startIso: rStart,
+            tracks: parseTrackingListCell_(r[8]),
+            rowVals: r,
+            created: false
+          };
+        }
+      }
+    }
+  }
+  if (bestOpen) return bestOpen;
+
+  var startIso = formatSheetDateIso_(preferredStartIso) || formatSheetDateIso_(new Date());
+  var shortCode = (typeof Utilities !== 'undefined' && Utilities.getUuid)
+    ? Utilities.getUuid().substring(0, 8).toUpperCase()
+    : (String(Date.now()).slice(-6) + String(Math.floor(Math.random() * 90 + 10)));
+  var newId = 'DEP-' + (normOrigin === 'FRANCE' ? 'FR' : 'MA') + '-' + shortCode;
+  var newName = buildDepartureName_(normOrigin, startIso, '', true);
+  var nowStr = formatTimestampDateTime_(Date.now());
+  var newRow = [
+    newName, normOrigin, startIso, '', 'OUVERT',
+    0, 0, 0, '',
+    0, 0, 0,
+    '', 0, 0, 0, 0,
+    newId, nowStr, ''
+  ];
+  safeAppendRowWithValidationRecovery_(depSheet, newRow);
+  var appRow = depSheet.getLastRow();
+  depSheet.getRange(appRow, 3, 1, 2).setNumberFormat('@');
+  depSheet.getRange(appRow, 9, 1, 1).setNumberFormat('@').setWrap(true);
+  depSheet.getRange(appRow, 10, 1, 3).setNumberFormat('#,##0.00" €"');
+  depSheet.getRange(appRow, 14, 1, 4).setNumberFormat('#,##0.00" €"');
+  depSheet.getRange(appRow, 18, 1, 2).setNumberFormat('@');
+  return {
+    sheet: depSheet,
+    rowIndex: appRow,
+    id: newId,
+    origin: normOrigin,
+    startIso: startIso,
+    tracks: [],
+    rowVals: newRow,
+    created: true
+  };
+}
+
+function attachVoucherToOpenDeparture_(ss, voucherObj) {
+  if (!voucherObj) return { attached: false, departureId: '', createdDeparture: false };
+  var trkRaw = normalizeTrackingNumber_(voucherObj.trackingNumber);
+  var trkKey = trackingMatchKey_(trkRaw);
+  if (!trkKey) return { attached: false, departureId: '', createdDeparture: false };
+  var vOrigin = resolveOriginCountry_(
+    voucherObj.departureCity || '',
+    voucherObj.senderPhone || '',
+    voucherObj.senderAddress || '',
+    voucherObj.destinationCity || ''
+  );
+  var openDep = ensureOpenDepartureForOrigin_(ss, vOrigin, voucherObj.date || new Date(), '');
+  var tracks = openDep.tracks || [];
+  for (var i = 0; i < tracks.length; i++) {
+    if (trackingMatchKey_(tracks[i]) === trkKey) {
+      return { attached: false, departureId: openDep.id, createdDeparture: openDep.created };
+    }
+  }
+  tracks.push(trkRaw);
+  var tracksCell = formatTrackingListCell_(tracks.join(', '));
+  var cellRange = openDep.sheet.getRange(openDep.rowIndex, 9, 1, 1);
+  cellRange.setNumberFormat('@').setWrap(true);
+  safeSetValuesWithValidationRecovery_(openDep.sheet, cellRange, [[tracksCell]]);
+  openDep.sheet.getRange(openDep.rowIndex, 19, 1, 1).setNumberFormat('@').setValue(formatTimestampDateTime_(Date.now()));
+  return { attached: true, departureId: openDep.id, createdDeparture: openDep.created };
+}
+
 function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
   var depSheet = ss.getSheetByName(SHEET_DEPARTS);
   if (!depSheet || depSheet.getLastRow() < 2) return 0;
@@ -4108,6 +4259,7 @@ function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
   var depRange = depSheet.getRange(2, 1, numDepRows, DEPARTS_HEADERS.length);
   var depRows = depRange.getValues();
   var depsMeta = [];
+  var globalAssignedSet = {};
   for (var di = 0; di < numDepRows; di++) {
     var dr = depRows[di];
     var dId = String(dr[17] || '').trim();
@@ -4121,7 +4273,10 @@ function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
     var trackSet = {};
     for (var ti = 0; ti < tracks.length; ti++) {
       var tk = trackingMatchKey_(tracks[ti]);
-      if (tk) trackSet[tk] = true;
+      if (tk) {
+        trackSet[tk] = true;
+        globalAssignedSet[tk] = true;
+      }
     }
     depsMeta.push({
       rowIdx: di,
@@ -4145,6 +4300,7 @@ function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
     var trkRaw = bLayout.tracking >= 0 ? normalizeTrackingNumber_(br[bLayout.tracking]) : '';
     if (!trkRaw) continue;
     var trkKey = trackingMatchKey_(trkRaw);
+    if (globalAssignedSet[trkKey]) continue;
     var vDate = bLayout.date >= 0 ? formatSheetDateIso_(br[bLayout.date]) : '';
     if (!vDate) continue;
     var depCity = bLayout.departureCity >= 0 ? String(br[bLayout.departureCity] || '') : '';
@@ -4172,6 +4328,7 @@ function reconcileDepartsVouchersByDateWindow_(ss, preloadedBons) {
     if (!target || target.trackSet[trkKey]) continue;
     target.tracks.push(trkRaw);
     target.trackSet[trkKey] = true;
+    globalAssignedSet[trkKey] = true;
     target.changed = true;
   }
 
@@ -7520,6 +7677,13 @@ function handleUpsertDeparture_(user, body) {
       });
     } catch (ignoredAdminHist) {}
   }
+  var autoOpenedObj = null;
+  if (effectiveStatus === 'EN_TRANSIT' || (existingRow && existingStatus === 'OUVERT' && !isOpen)) {
+    try {
+      autoOpenedObj = ensureOpenDepartureForOrigin_(ss, origin, formatSheetDateIso_(new Date()), id);
+    } catch (ignoredAutoOpenUp) {}
+  }
+
   if (applyResult.updatedCount > 0) {
     safeRefreshDerivedSheets_(ss, preloadedBons);
   } else {
@@ -7530,6 +7694,7 @@ function handleUpsertDeparture_(user, body) {
   return jsonResponse_({
     success: true,
     departure: rowToDepartureObj_(rowVals),
+    autoOpenedDeparture: (autoOpenedObj && autoOpenedObj.created) ? rowToDepartureObj_(autoOpenedObj.rowVals) : null,
     stats: stats,
     updatedVouchersCount: applyResult.updatedCount,
     message: (isAdmin && wantsStatsUpdate)

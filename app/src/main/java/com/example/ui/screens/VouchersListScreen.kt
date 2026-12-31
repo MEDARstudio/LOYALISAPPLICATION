@@ -1095,6 +1095,7 @@ fun VouchersListScreen(
                     items(vouchers, key = { it.id }) { voucher ->
                         val isSelected = selectedIds.contains(voucher.id)
                         val canEditThis = viewModel.canEditVoucher(voucher)
+                        val canUpdateStatusOrCinThis = viewModel.canUpdateStatusOrPickupCin(voucher)
                         val canDeleteThis = viewModel.canDeleteVoucher(voucher)
                         val canSeeAmountsThis = viewModel.canViewVoucherAmounts(voucher)
                         Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -1106,6 +1107,7 @@ fun VouchersListScreen(
                             canDelete = canDeleteThis,
                             canValidate = currentAgent.canValidate,
                             canEdit = canEditThis,
+                            canUpdateStatusOrCin = canUpdateStatusOrCinThis,
                             canSeeAmounts = canSeeAmountsThis,
                             onClick = {
                                 if (isMultiSelect || selectedIds.isNotEmpty()) {
@@ -1134,7 +1136,7 @@ fun VouchersListScreen(
                                     onNavigateToNewVoucher()
                                 }
                             } else null,
-                            onPickupCinClick = if (canEditThis) {
+                            onPickupCinClick = if (canUpdateStatusOrCinThis) {
                                 { voucherForPickupCin = voucher }
                             } else null
                             )
@@ -1165,7 +1167,7 @@ fun VouchersListScreen(
             onUpdatePhotos = { bonReelUri, casePhotosJson ->
                 viewModel.updateVoucherPhotos(currentActive, bonReelUri, casePhotosJson)
             },
-            onSavePickupCin = if (viewModel.canEditVoucher(currentActive)) {
+            onSavePickupCin = if (viewModel.canUpdateStatusOrPickupCin(currentActive)) {
                 { pickupCin, markDelivered ->
                     viewModel.confirmPickupWithCin(currentActive, pickupCin, markDelivered)
                 }
@@ -1211,16 +1213,17 @@ fun VouchersListScreen(
     // Single Voucher Status & Payment Modal
     if (voucherForStatusModal != null) {
         val currentVoucher = voucherForStatusModal!!
+        val canEditThis = viewModel.canEditVoucher(currentVoucher)
         val isPaid = currentVoucher.paymentStatus.equals("PAYE", ignoreCase = true)
-        val canManagePayment = !isPaid
+        val canManagePayment = canEditThis && !isPaid
         val canSeeAmountsForModal = viewModel.canViewVoucherAmounts(currentVoucher)
         StatusDialog(
             currentStatus = currentVoucher.status,
             title = "Statut du Bon #${currentVoucher.trackingNumber}",
-            subtitle = if (canManagePayment) {
-                "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis) et le statut de paiement."
-            } else {
-                "Bon déjà payé — modifiez uniquement le statut d'acheminement (${currentVoucher.totalColis} colis)."
+            subtitle = when {
+                canManagePayment -> "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis) et le statut de paiement."
+                !canEditThis -> "Modifiez le statut d'acheminement (${currentVoucher.totalColis} colis) ou saisissez la CIN retrait (facultatif)."
+                else -> "Bon déjà payé — modifiez uniquement le statut d'acheminement (${currentVoucher.totalColis} colis)."
             },
             showPaymentSection = canManagePayment,
             showPaymentAmounts = canSeeAmountsForModal,

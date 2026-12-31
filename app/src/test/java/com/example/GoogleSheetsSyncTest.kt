@@ -271,15 +271,48 @@ class GoogleSheetsSyncTest {
                 return JSONObject().put("success", false).put("code", "NOT_FOUND").put("message", "Not found")
             }
             val existing = voucherRows[idx]
-            // v2.12.12: USER cannot edit another user's voucher (only ADMIN/SUPER_USER or creator)
+            val input = req.getJSONObject("voucher")
+            // v3.0: USER can update status & optional pickupCin on another user's voucher, but NOT other fields
             val callerRole = user.optString("role").uppercase()
             val callerUserId = user.optString("userId")
             val ownerUserId = existing.optString("userId")
-            if (callerRole == "USER" && ownerUserId.isNotBlank() && ownerUserId != callerUserId) {
-                return JSONObject()
-                    .put("success", false)
-                    .put("code", "FORBIDDEN")
-                    .put("message", "Seul le créateur, un Super Utilisateur ou l'Admin peut modifier ce bon.")
+            val isNonOwnerUser = callerRole == "USER" && ownerUserId.isNotBlank() && ownerUserId != callerUserId
+            if (isNonOwnerUser) {
+                val strKeys = listOf(
+                    "trackingNumber", "date", "departureCity", "destinationCity",
+                    "senderName", "senderCin", "senderPhone", "senderAddress",
+                    "recipientName", "recipientPhone", "recipientAddress",
+                    "currency", "paymentStatus", "paymentMethod",
+                    "remarks", "retrievalCode", "externalCarrierName",
+                    "externalCarrierVoucherRef", "detailArticles"
+                )
+                val numKeys = listOf("totalColis", "totalWeightKg", "totalPrice", "advanceAmount", "remainingAmount", "externalCost")
+                val boolKeys = listOf("isExternalTransport", "isValidated")
+                val strTampered = strKeys.any { key ->
+                    input.optString(key, "").trim() != existing.optString(key, "").trim()
+                }
+                val numTampered = numKeys.any { key ->
+                    val a = input.optDouble(key, 0.0)
+                    val b = existing.optDouble(key, 0.0)
+                    kotlin.math.abs(a - b) >= 0.01
+                }
+                val boolTampered = boolKeys.any { key ->
+                    input.optBoolean(key, false) != existing.optBoolean(key, false)
+                }
+                if (strTampered || numTampered || boolTampered) {
+                    val diff = buildString {
+                        strKeys.filter { input.optString(it, "").trim() != existing.optString(it, "").trim() }
+                            .forEach { append("$it('${existing.optString(it)}'->'${input.optString(it)}') ") }
+                        numKeys.filter { kotlin.math.abs(input.optDouble(it, 0.0) - existing.optDouble(it, 0.0)) >= 0.01 }
+                            .forEach { append("$it(${existing.optDouble(it, 0.0)}->${input.optDouble(it, 0.0)}) ") }
+                        boolKeys.filter { input.optBoolean(it, false) != existing.optBoolean(it, false) }
+                            .forEach { append("$it(${existing.optBoolean(it, false)}->${input.optBoolean(it, false)}) ") }
+                    }
+                    return JSONObject()
+                        .put("success", false)
+                        .put("code", "FORBIDDEN")
+                        .put("message", "Seul le créateur, un Super Utilisateur ou l'Admin peut modifier ce bon. [$diff]")
+                }
             }
             val currentVersion = existing.optLong("version", 1L)
             if (!force && currentVersion != expectedVersion) {
@@ -290,14 +323,22 @@ class GoogleSheetsSyncTest {
                     .put("serverVoucher", existing)
             }
 
-            val input = req.getJSONObject("voucher")
             val nextVersion = currentVersion + 1L
-            val saved = JSONObject(input.toString())
-                .put("userId", existing.optString("userId"))
-                .put("createdAt", existing.optString("createdAt"))
-                .put("updatedAt", "2026-12-18 12:05:00")
-                .put("updatedByUserId", user.optString("userId"))
-                .put("version", nextVersion)
+            val saved = if (isNonOwnerUser) {
+                JSONObject(existing.toString())
+                    .put("status", input.optString("status", existing.optString("status")))
+                    .put("pickupCin", input.optString("pickupCin", "").trim().uppercase())
+                    .put("updatedAt", "2026-12-18 12:05:00")
+                    .put("updatedByUserId", user.optString("userId"))
+                    .put("version", nextVersion)
+            } else {
+                JSONObject(input.toString())
+                    .put("userId", existing.optString("userId"))
+                    .put("createdAt", existing.optString("createdAt"))
+                    .put("updatedAt", "2026-12-18 12:05:00")
+                    .put("updatedByUserId", user.optString("userId"))
+                    .put("version", nextVersion)
+            }
             voucherRows[idx] = saved
             processedRequests.add(reqId)
             history.add(
@@ -810,6 +851,30 @@ class GoogleSheetsSyncTest {
             val deleteBySara = repo.deleteAndSyncVoucher(repo.getVouchersSnapshot().first { it.trackingNumber == "LT-002002" })
             assertTrue(deleteBySara is SyncOutcome.Rejected)
             assertEquals("FORBIDDEN", (deleteBySara as SyncOutcome.Rejected).code)
+
+            // 7d. v3.0: Sara (USER) PEUT traiter le STATUT et la CIN Retrait (facultative) sur le bon d'Omar
+            val v2002ForStatus = repo.getVouchersSnapshot().first { it.trackingNumber == "LT-002002" }
+            val statusAndCinBySara = repo.updateAndSyncVoucher(
+                oldVoucher = v2002ForStatus,
+                updatedVoucher = v2002ForStatus.copy(status = "ARRIVE_AGENCE", pickupCin = "AB987654"),
+                changedFields = "Statut, CIN Retrait"
+            )
+            assertTrue("Expected Confirmed but got $statusAndCinBySara", statusAndCinBySara is SyncOutcome.Confirmed)
+            val afterCinServer = backend.voucherRows.first { it.optString("trackingNumber") == "LT-002002" }
+            assertEquals("ARRIVE_AGENCE", afterCinServer.optString("status"))
+            assertEquals("AB987654", afterCinServer.optString("pickupCin"))
+            assertEquals("", afterCinServer.optString("remarks"))
+            assertEquals("USR-AGENT-01", afterCinServer.optString("userId"))
+
+            // CIN facultative : livraison sans CIN autorisée
+            val v2002ForDeliver = repo.getVouchersSnapshot().first { it.trackingNumber == "LT-002002" }
+            val deliverWithoutCinBySara = repo.updateAndSyncVoucher(
+                oldVoucher = v2002ForDeliver,
+                updatedVoucher = v2002ForDeliver.copy(status = "LIVRE", pickupCin = ""),
+                changedFields = "Statut (LIVRE sans CIN)"
+            )
+            assertTrue("Expected Confirmed but got $deliverWithoutCinBySara", deliverWithoutCinBySara is SyncOutcome.Confirmed)
+            assertEquals("LIVRE", backend.voucherRows.first { it.optString("trackingNumber") == "LT-002002" }.optString("status"))
 
             // 8. Connexion ADMIN (ville fixée à Agadir) -> peut voir l'historique (y compris SUPPRESSION_UTILISATEUR) et supprimer définitivement la ligne active
             val adminLogin = repo.loginWithGoogleSheets("admin.casa", "1234", testUrl)
@@ -1753,6 +1818,76 @@ class GoogleSheetsSyncTest {
             assertTrue(statusRes is ApiResponse.Success)
             assertEquals(DepartureGroup.STATUS_ARRIVED, (statusRes as ApiResponse.Success).data.updatedDeparture.status)
             assertNotNull(repo.reopenDepartureGroup(closed.id))
+        } finally {
+            sessionManager.clearSession()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `creating voucher auto-creates and attaches to open departure by origin country`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val backend = FakeAppsScriptBackend()
+        val client = GoogleSheetsApiClient(OkHttpClient.Builder().addInterceptor(backend).build())
+        val sessionManager = SessionManager(context)
+        sessionManager.clearSession()
+
+        try {
+            val repo = VoucherRepository(
+                voucherDao = db.voucherDao(),
+                agentProfileDao = db.agentProfileDao(),
+                agencyConfigDao = db.agencyConfigDao(),
+                savedCityDao = db.savedCityDao(),
+                apiClient = client,
+                sessionManager = sessionManager,
+                departureGroupDao = db.departureGroupDao()
+            )
+            val today = DepartureGroup.todayIso()
+            // Un départ fermé couvre aujourd'hui, aucun départ OUVERT n'existe encore pour FRANCE
+            db.departureGroupDao().upsertDeparture(
+                DepartureGroup(
+                    id = "dep-fr-closed-today",
+                    name = DepartureGroup.buildDepartureName(DepartureGroup.ORIGIN_FRANCE, today, today, false),
+                    originCountry = DepartureGroup.ORIGIN_FRANCE,
+                    startDate = today,
+                    endDate = today,
+                    status = DepartureGroup.STATUS_IN_TRANSIT,
+                    voucherIdsJson = "[]",
+                    trackingNumbersJson = "[]"
+                )
+            )
+            val vFrance = Voucher(
+                id = "v-fr-auto-1",
+                trackingNumber = "555123",
+                date = today,
+                departureCity = "Paris",
+                recipientDestination = "Casablanca",
+                senderName = "Client Paris",
+                senderPhone = "+33611223344",
+                recipientName = "Dest Casa",
+                recipientPhone = "+212611223344",
+                totalColis = 2,
+                totalWeightKg = 10.0,
+                totalPrice = 50.0,
+                advanceAmount = 50.0,
+                remainingAmount = 0.0,
+                paymentStatus = "PAYE",
+                currency = "EUR",
+                itemsJson = "[]"
+            )
+            repo.createAndSyncVoucher(vFrance)
+
+            val franceDeps = db.departureGroupDao().getAllDeparturesSnapshot()
+                .filter { it.originCountry == DepartureGroup.ORIGIN_FRANCE }
+            val openFr = franceDeps.firstOrNull { it.isOpen }
+            val closedFr = franceDeps.firstOrNull { it.id == "dep-fr-closed-today" }
+            assertNotNull(openFr)
+            assertTrue(openFr!!.containsVoucher(vFrance))
+            assertNotNull(closedFr)
+            assertFalse(closedFr!!.containsVoucher(vFrance))
         } finally {
             sessionManager.clearSession()
             db.close()

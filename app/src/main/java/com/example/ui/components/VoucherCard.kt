@@ -86,6 +86,7 @@ fun VoucherCard(
     canDelete: Boolean,
     canValidate: Boolean,
     canEdit: Boolean = true,
+    canUpdateStatusOrCin: Boolean = true,
     canSeeAmounts: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -353,7 +354,7 @@ fun VoucherCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(statusColor.copy(alpha = 0.18f))
-                        .then(if (canEdit) Modifier.clickable(onClick = onStatusClick) else Modifier)
+                        .then(if (canUpdateStatusOrCin) Modifier.clickable(onClick = onStatusClick) else Modifier)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                         .testTag("voucher_status_pill_${voucher.trackingNumber}")
                 ) {
@@ -394,7 +395,7 @@ fun VoucherCard(
                 )
             }
 
-            if (voucher.pickupCin.isNotBlank() && !(canEdit && onPickupCinClick != null)) {
+            if (voucher.pickupCin.isNotBlank() && !(canUpdateStatusOrCin && onPickupCinClick != null)) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -645,7 +646,7 @@ fun VoucherCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (canEdit && onPickupCinClick != null) {
+                if (canUpdateStatusOrCin && onPickupCinClick != null) {
                     val hasPickupCin = voucher.pickupCin.isNotBlank()
                     val cinAccent = if (hasPickupCin) EmeraldSuccess else SafetyOrange
                     OutlinedButton(
@@ -728,7 +729,7 @@ fun VoucherCard(
                         Text("QR", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
 
-                    if (canEdit) {
+                    if (canUpdateStatusOrCin) {
                         OutlinedButton(
                             onClick = onStatusClick,
                             modifier = Modifier
