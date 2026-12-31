@@ -1893,4 +1893,84 @@ class GoogleSheetsSyncTest {
             db.close()
         }
     }
+
+    @Test
+    fun `marking departure LIVRE forces LIVRE on listed non-cancelled vouchers and keeps departure LIVRE`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val backend = FakeAppsScriptBackend()
+        val client = GoogleSheetsApiClient(OkHttpClient.Builder().addInterceptor(backend).build())
+        val sessionManager = SessionManager(context)
+        sessionManager.clearSession()
+
+        try {
+            val repo = VoucherRepository(
+                voucherDao = db.voucherDao(),
+                agentProfileDao = db.agentProfileDao(),
+                agencyConfigDao = db.agencyConfigDao(),
+                savedCityDao = db.savedCityDao(),
+                apiClient = client,
+                sessionManager = sessionManager,
+                departureGroupDao = db.departureGroupDao()
+            )
+            sessionManager.saveSession(
+                com.example.data.remote.UserSession(
+                    token = "tok-admin",
+                    expiresAt = Long.MAX_VALUE,
+                    userId = "USR-ADMIN-1",
+                    username = "admin",
+                    name = "Admin",
+                    role = "ADMIN",
+                    agencyCity = "Agadir",
+                    canDelete = true,
+                    canValidate = true
+                )
+            )
+            val vTransit = Voucher(
+                id = "v-dep-1", trackingNumber = "100001", date = "2026-12-20",
+                departureCity = "Paris", recipientDestination = "Casa",
+                senderName = "A", senderPhone = "+33600000001",
+                recipientName = "B", recipientPhone = "+212600000001",
+                status = "EN_TRANSIT"
+            )
+            val vArrived = vTransit.copy(id = "v-dep-2", trackingNumber = "100002", status = "ARRIVE_AGENCE")
+            val vCancelled = vTransit.copy(id = "v-dep-3", trackingNumber = "100003", status = "ANNULE")
+            val vOther = vTransit.copy(id = "v-other", trackingNumber = "999999", status = "EN_TRANSIT")
+            db.voucherDao().insertVoucher(vTransit)
+            db.voucherDao().insertVoucher(vArrived)
+            db.voucherDao().insertVoucher(vCancelled)
+            db.voucherDao().insertVoucher(vOther)
+
+            val dep = DepartureGroup(
+                id = "dep-force-livre",
+                name = "Départ France du 20/12/2026 au 25/12/2026",
+                originCountry = DepartureGroup.ORIGIN_FRANCE,
+                startDate = "2026-12-20",
+                endDate = "2026-12-25",
+                status = DepartureGroup.STATUS_IN_TRANSIT,
+                voucherIdsJson = DeliveryGroup.serializeStringList(listOf("v-dep-1", "v-dep-2", "v-dep-3")),
+                trackingNumbersJson = DeliveryGroup.serializeStringList(listOf("100001", "100002", "100003"))
+            )
+            db.departureGroupDao().upsertDeparture(dep)
+
+            val res = repo.updateDepartureStatus(dep.id, DepartureGroup.STATUS_DELIVERED, "Admin")
+            assertTrue(res is ApiResponse.Success)
+            val success = (res as ApiResponse.Success).data
+            assertEquals(DepartureGroup.STATUS_DELIVERED, success.updatedDeparture.status)
+            assertEquals(2, success.updatedVouchersCount)
+
+            val reloadedDep = db.departureGroupDao().getDepartureById(dep.id)
+            assertEquals(DepartureGroup.STATUS_DELIVERED, reloadedDep!!.status)
+            val byId = db.voucherDao().getVouchersSnapshot().associateBy { it.id }
+            assertEquals("LIVRE", byId.getValue("v-dep-1").status)
+            assertEquals("LIVRE", byId.getValue("v-dep-2").status)
+            assertEquals("ANNULE", byId.getValue("v-dep-3").status)
+            assertEquals("EN_TRANSIT", byId.getValue("v-other").status)
+        } finally {
+            sessionManager.clearSession()
+            db.close()
+        }
+    }
 }

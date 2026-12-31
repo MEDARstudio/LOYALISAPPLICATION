@@ -86,7 +86,7 @@ data class DepartureGroup(
             return STATUS_DELIVERED
         }
         if (norm == STATUS_ARRIVED) return STATUS_ARRIVED
-        if (norm == STATUS_DELIVERED && nonCancelled.isEmpty()) return STATUS_DELIVERED
+        if (norm == STATUS_DELIVERED) return STATUS_DELIVERED
         return STATUS_IN_TRANSIT
     }
 

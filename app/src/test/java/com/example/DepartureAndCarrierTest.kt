@@ -313,6 +313,8 @@ class DepartureAndCarrierTest {
         assertEquals(DepartureGroup.STATUS_ARRIVED, arrived.resolveEffectiveStatus(listOf(vDelivered, vTransit)))
         assertEquals(DepartureGroup.STATUS_DELIVERED, arrived.resolveEffectiveStatus(listOf(vDelivered, vCancelled)))
         assertEquals(DepartureGroup.STATUS_CANCELLED, cancelled.resolveEffectiveStatus(listOf(vDelivered)))
+        val delivered = DepartureGroup(id = "dl1", status = DepartureGroup.STATUS_DELIVERED)
+        assertEquals(DepartureGroup.STATUS_DELIVERED, delivered.resolveEffectiveStatus(listOf(vTransit)))
 
         assertEquals(DepartureGroup.STATUS_ARRIVED, DepartureGroup.normalizeStatus("arrivé en agence"))
         assertEquals(DepartureGroup.STATUS_CANCELLED, DepartureGroup.normalizeStatus("annulé"))

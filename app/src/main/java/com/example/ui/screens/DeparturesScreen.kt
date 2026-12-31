@@ -1543,10 +1543,10 @@ private fun DepartureStatusDialog(
     var selected by remember(departure.id, currentStatus) { mutableStateOf(currentStatus) }
     val options = listOf(
         DepartureGroup.STATUS_OPEN to "Ouvert (reçoit les nouveaux bons automatiquement)",
-        DepartureGroup.STATUS_IN_TRANSIT to "Chargé / En transit (clôturé, verrouillé sauf Admin)",
-        DepartureGroup.STATUS_ARRIVED to "Arrivé en agence (prêt pour livraisons)",
-        DepartureGroup.STATUS_DELIVERED to "Livré (tous les colis remis aux clients)",
-        DepartureGroup.STATUS_CANCELLED to "Annulé"
+        DepartureGroup.STATUS_IN_TRANSIT to "Chargé / En transit (force EN_TRANSIT sur les bons du départ)",
+        DepartureGroup.STATUS_ARRIVED to "Arrivé en agence (force ARRIVE_AGENCE sur les bons du départ)",
+        DepartureGroup.STATUS_DELIVERED to "Livré (force LIVRÉ sur tous les bons non annulés du départ)",
+        DepartureGroup.STATUS_CANCELLED to "Annulé (force ANNULÉ sur les bons du départ)"
     )
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -2928,7 +2928,8 @@ class VoucherRepository(
 
     data class DepartureStatusUpdateResult(
         val updatedDeparture: DepartureGroup,
-        val autoOpenedDeparture: DepartureGroup? = null
+        val autoOpenedDeparture: DepartureGroup? = null,
+        val updatedVouchersCount: Int = 0
     )
 
     private fun canModifyDeparture(departure: DepartureGroup): Boolean {
@@ -3159,18 +3160,131 @@ class VoucherRepository(
             updatedAt = now
         )
         dao.upsertDeparture(updated)
-        pushDepartureToServer(updated)
+
+        val targetVoucherStatus = when (normalizedTarget) {
+            DepartureGroup.STATUS_IN_TRANSIT -> "EN_TRANSIT"
+            DepartureGroup.STATUS_ARRIVED -> "ARRIVE_AGENCE"
+            DepartureGroup.STATUS_DELIVERED -> "LIVRE"
+            DepartureGroup.STATUS_CANCELLED -> "ANNULE"
+            else -> null
+        }
+
+        val updatedVouchers = mutableListOf<Voucher>()
+        if (targetVoucherStatus != null) {
+            val allVouchers = voucherDao.getVouchersSnapshot()
+            val assigned = updated.resolveVouchers(allVouchers)
+            assigned.forEach { v ->
+                val isCancelled = v.status.equals("ANNULE", ignoreCase = true)
+                if (targetVoucherStatus != "ANNULE" && isCancelled) return@forEach
+                if (v.status.equals(targetVoucherStatus, ignoreCase = true)) return@forEach
+
+                val currentHistory = v.parseHistory().toMutableList()
+                currentHistory.add(
+                    AuditEntry(
+                        timestamp = now,
+                        authorName = authorName,
+                        actionType = "DEPART_STATUT_UPDATE",
+                        title = "Statut forcé depuis groupe départ",
+                        motif = updated.name,
+                        changes = "Statut (${v.status} -> $targetVoucherStatus)"
+                    )
+                )
+                val updatedV = v.copy(
+                    status = targetVoucherStatus,
+                    historyJson = Voucher.serializeHistory(currentHistory),
+                    updatedAt = now,
+                    syncStatus = nextPendingSyncStatus(v),
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = ""
+                )
+                voucherDao.updateVoucher(updatedV)
+                updatedVouchers.add(updatedV)
+            }
+        }
+
+        val session = sessionManager?.getSession()
+        val url = (agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl ?: "").trim()
+        if (session != null && url.isNotBlank()) {
+            try {
+                val res = apiClient.upsertDepartureWithMeta(
+                    webAppUrl = url,
+                    token = session.token,
+                    departure = updated,
+                    applyCarrierToVouchers = false,
+                    updateStatsOverride = false,
+                    applyStatusToVouchers = (targetVoucherStatus != null)
+                )
+                if (res is ApiResponse.Success) {
+                    if (res.data.statusAppliedToVouchers || targetVoucherStatus == null) {
+                        updatedVouchers.forEach { uv ->
+                            if (uv.syncStatus == Voucher.SYNC_STATUS_PENDING_UPDATE) {
+                                voucherDao.updateVoucher(
+                                    uv.copy(
+                                        syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                                        pendingRequestId = "",
+                                        syncError = ""
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        // Repli compatible ancien script Code.gs : pousser chaque bon mis à jour directement vers BONS
+                        updatedVouchers.forEach { uv ->
+                            if (uv.syncStatus == Voucher.SYNC_STATUS_PENDING_UPDATE) {
+                                try {
+                                    val reqId = uv.pendingRequestId.ifBlank { UUID.randomUUID().toString() }
+                                    val vRes = apiClient.updateVoucher(
+                                        webAppUrl = url,
+                                        token = session.token,
+                                        requestId = reqId,
+                                        originalTrackingNumber = uv.trackingNumber,
+                                        expectedVersion = uv.version,
+                                        changedFields = "Statut forcé depuis départ ${updated.name} -> $targetVoucherStatus",
+                                        forceOverwrite = true,
+                                        voucher = uv
+                                    )
+                                    if (vRes is ApiResponse.Success) {
+                                        voucherDao.updateVoucher(
+                                            vRes.data.copy(
+                                                id = uv.id,
+                                                bonReelPhotoUri = uv.bonReelPhotoUri,
+                                                casePhotosJson = uv.casePhotosJson,
+                                                historyJson = uv.historyJson,
+                                                syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                                                pendingRequestId = "",
+                                                syncError = ""
+                                            )
+                                        )
+                                    }
+                                } catch (_: Exception) {
+                                    // Reste PENDING_UPDATE pour la prochaine synchronisation automatique
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Hors ligne : les bons restent en attente de synchro et seront envoyés automatiquement
+            }
+        }
+
         val autoOpened = if (normalizedTarget == DepartureGroup.STATUS_IN_TRANSIT || (wasOpen && !targetOpen)) {
             ensureNewOpenDepartureAfterClose(updated, authorName, now)
         } else {
             null
         }
+        val countSuffix = if (updatedVouchers.isNotEmpty()) {
+            " (${updatedVouchers.size} bon(s) mis à jour)"
+        } else {
+            ""
+        }
         ApiResponse.Success(
             DepartureStatusUpdateResult(
                 updatedDeparture = updated,
-                autoOpenedDeparture = autoOpened
+                autoOpenedDeparture = autoOpened,
+                updatedVouchersCount = updatedVouchers.size
             ),
-            "Statut mis à jour : ${DepartureGroup.statusLabel(normalizedTarget)}"
+            "Statut mis à jour : ${DepartureGroup.statusLabel(normalizedTarget)}$countSuffix"
         )
     }
 

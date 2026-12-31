@@ -1623,10 +1623,17 @@ function onEdit(e) {
 
         var cCostEdit = Math.round(Math.max(0, parseMoneySafe_(depRow[13])) * 100) / 100;
         var cPaidEdit = Math.round(Math.max(0, parseMoneySafe_(depRow[14])) * 100) / 100;
-        var touchedStatusOrCarrier = (dStartCol <= 5 && dStartCol + dNumCols - 1 >= 5) ||
+        var touchedStatus = (dStartCol <= 5 && dStartCol + dNumCols - 1 >= 5);
+        var touchedStatusOrCarrier = touchedStatus ||
           (dStartCol <= 13 && dStartCol + dNumCols - 1 >= 13) ||
           (dStartCol <= 14 && dStartCol + dNumCols - 1 >= 14);
-        if (!isOpen && touchedStatusOrCarrier) {
+        if (!isOpen && touchedStatus) {
+          try {
+            var stPropRes = applyDepartureStatusToBonsBatch_(ss, cleanTracksCell, rawStatus, null, newName, null);
+            if (stPropRes.updatedCount > 0) depPropagatedBons = true;
+          } catch (ignoredStProp) {}
+        }
+        if (!isOpen && touchedStatusOrCarrier && (rawStatus === 'EN_TRANSIT' || !touchedStatus)) {
           try {
             var propRes = applyDepartureCarrierToBonsBatch_(ss, cleanTracksCell, cCarrierEdit, cCostEdit, null, newName);
             if (propRes.updatedCount > 0) depPropagatedBons = true;
@@ -5918,11 +5925,9 @@ function resolveEffectiveDepartureStatus_(rawStatus, stats) {
   var clean = String(rawStatus || 'OUVERT').trim().toUpperCase();
   if (clean === 'OUVERT') return 'OUVERT';
   if (clean === 'ANNULE' || clean === 'ANNULÉ') return 'ANNULE';
+  if (clean === 'LIVRE' || clean === 'LIVRÉ') return 'LIVRE';
   if (stats && stats.allDelivered) return 'LIVRE';
   if (clean === 'ARRIVE_AGENCE' || clean === 'ARRIVE' || clean === 'ARRIVÉ' || clean === 'ARRIVÉ EN AGENCE') return 'ARRIVE_AGENCE';
-  if (clean === 'LIVRE' || clean === 'LIVRÉ') {
-    if (!stats || stats.nonCancelledCount === 0) return 'LIVRE';
-  }
   return 'EN_TRANSIT';
 }
 
@@ -7508,6 +7513,78 @@ function applyDepartureCarrierToBonsBatch_(ss, trackingNumbersCell, carrierName,
   };
 }
 
+function applyDepartureStatusToBonsBatch_(ss, trackingNumbersCell, targetDepStatus, user, departureLabel, existingBonsData) {
+  var depSt = normalizeDepartureStatus_(targetDepStatus);
+  var targetVoucherStatus = '';
+  if (depSt === 'EN_TRANSIT') targetVoucherStatus = 'EN_TRANSIT';
+  else if (depSt === 'ARRIVE_AGENCE') targetVoucherStatus = 'ARRIVE_AGENCE';
+  else if (depSt === 'LIVRE') targetVoucherStatus = 'LIVRE';
+  else if (depSt === 'ANNULE') targetVoucherStatus = 'ANNULE';
+  if (!targetVoucherStatus) {
+    return { updatedCount: 0, bonsData: existingBonsData || null };
+  }
+
+  var tracks = parseTrackingListCell_(trackingNumbersCell);
+  var trackSet = {};
+  for (var t = 0; t < tracks.length; t++) {
+    var k = trackingMatchKey_(tracks[t]);
+    if (k) trackSet[k] = true;
+  }
+
+  var bonsSheet = (existingBonsData && existingBonsData.sheet) || ss.getSheetByName(SHEET_BONS);
+  if (!bonsSheet || bonsSheet.getLastRow() < 2) return { updatedCount: 0, bonsData: existingBonsData || null };
+  var layout = (existingBonsData && existingBonsData.layout) || getBonsLayout_(bonsSheet);
+  if (layout.status < 0) return { updatedCount: 0, bonsData: existingBonsData || null };
+  var range = bonsSheet.getDataRange();
+  var values = (existingBonsData && existingBonsData.values) || range.getValues();
+
+  var nowIso = formatIsoNow_();
+  var updatedCount = 0;
+  var anyRowChanged = false;
+
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i];
+    if (isVoucherRowDeleted_(row, layout)) continue;
+    var trk = layout.tracking >= 0 ? trackingMatchKey_(row[layout.tracking]) : '';
+    if (!trk || !trackSet[trk]) continue;
+    var curSt = String(row[layout.status] || '').trim().toUpperCase();
+    if (targetVoucherStatus !== 'ANNULE' && curSt === 'ANNULE') continue;
+    if (curSt === targetVoucherStatus) continue;
+
+    row[layout.status] = targetVoucherStatus;
+    if (layout.updatedAt >= 0) row[layout.updatedAt] = nowIso;
+    if (layout.updatedByUserId >= 0 && user) row[layout.updatedByUserId] = user.userId || user.name || '';
+    if (layout.version >= 0) row[layout.version] = Math.max(1, (Number(row[layout.version]) || 1) + 1);
+    anyRowChanged = true;
+    updatedCount++;
+  }
+
+  if (anyRowChanged) {
+    range.setValues(values);
+    try {
+      appendHistory_(ss, {
+        action: 'DEPART_STATUT_UPDATE',
+        trackingNumber: departureLabel || '',
+        user: {
+          userId: (user && user.userId) || '',
+          name: (user && user.name) || '',
+          role: (user && user.role) || ''
+        },
+        oldVersion: 0,
+        newVersion: 0,
+        changedFields: 'Statut forcé -> ' + targetVoucherStatus,
+        details: updatedCount + ' bon(s) mis à jour depuis le groupe départ',
+        requestId: ''
+      });
+    } catch (ignoredStHist) {}
+  }
+
+  return {
+    updatedCount: updatedCount,
+    bonsData: { sheet: bonsSheet, layout: layout, values: values }
+  };
+}
+
 function handleUpsertDeparture_(user, body) {
   var raw = body.departure || {};
   var id = String(raw.id || '').trim();
@@ -7570,10 +7647,16 @@ function handleUpsertDeparture_(user, body) {
   }
 
   var applyResult = { updatedCount: 0, bonsData: null };
+  var statusApplyResult = { updatedCount: 0, bonsData: null };
   if (body.applyCarrierToVouchers === true && !isOpen) {
     applyResult = applyDepartureCarrierToBonsBatch_(ss, cleanTracksCell, carrierName, carrierTotalEur, user, computedName);
   }
-  var preloadedBons = applyResult.bonsData || loadPreloadedBonsData_(ss);
+  var shouldApplyStatus = (body.applyStatusToVouchers === true && !isOpen);
+  if (shouldApplyStatus) {
+    statusApplyResult = applyDepartureStatusToBonsBatch_(ss, cleanTracksCell, rawStatus, user, computedName, applyResult.bonsData);
+  }
+  var preloadedBons = statusApplyResult.bonsData || applyResult.bonsData || loadPreloadedBonsData_(ss);
+  var totalUpdatedVouchers = applyResult.updatedCount + statusApplyResult.updatedCount;
   var stats = computeDepartureStatsFromBons_(ss, cleanTracksCell, preloadedBons);
   var effectiveStatus = resolveEffectiveDepartureStatus_(rawStatus, stats);
 
@@ -7684,7 +7767,7 @@ function handleUpsertDeparture_(user, body) {
     } catch (ignoredAutoOpenUp) {}
   }
 
-  if (applyResult.updatedCount > 0) {
+  if (totalUpdatedVouchers > 0) {
     safeRefreshDerivedSheets_(ss, preloadedBons);
   } else {
     try { reconcileDepartsVouchersByDateWindow_(ss, preloadedBons); } catch (ignoredRecUp) {}
@@ -7696,7 +7779,8 @@ function handleUpsertDeparture_(user, body) {
     departure: rowToDepartureObj_(rowVals),
     autoOpenedDeparture: (autoOpenedObj && autoOpenedObj.created) ? rowToDepartureObj_(autoOpenedObj.rowVals) : null,
     stats: stats,
-    updatedVouchersCount: applyResult.updatedCount,
+    statusAppliedToVouchers: shouldApplyStatus,
+    updatedVouchersCount: totalUpdatedVouchers,
     message: (isAdmin && wantsStatsUpdate)
       ? (useManualStats ? 'Chiffres modifiés (Admin) et enregistrés sur Google Sheets.' : 'Chiffres recalculés automatiquement sur Google Sheets.')
       : 'Départ synchronisé sur Google Sheets.'

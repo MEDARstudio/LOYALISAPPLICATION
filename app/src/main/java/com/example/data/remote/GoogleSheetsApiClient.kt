@@ -995,22 +995,58 @@ class GoogleSheetsApiClient(
         }
     }
 
+    data class DepartureUpsertResult(
+        val departure: com.example.data.model.DepartureGroup,
+        val statusAppliedToVouchers: Boolean,
+        val updatedVouchersCount: Int
+    )
+
     suspend fun upsertDeparture(
         webAppUrl: String,
         token: String,
         departure: com.example.data.model.DepartureGroup,
         applyCarrierToVouchers: Boolean = false,
-        updateStatsOverride: Boolean = false
+        updateStatsOverride: Boolean = false,
+        applyStatusToVouchers: Boolean = false
     ): ApiResponse<com.example.data.model.DepartureGroup> {
+        return when (
+            val res = upsertDepartureWithMeta(
+                webAppUrl = webAppUrl,
+                token = token,
+                departure = departure,
+                applyCarrierToVouchers = applyCarrierToVouchers,
+                updateStatsOverride = updateStatsOverride,
+                applyStatusToVouchers = applyStatusToVouchers
+            )
+        ) {
+            is ApiResponse.Success -> ApiResponse.Success(res.data.departure, res.message)
+            is ApiResponse.Error -> res
+        }
+    }
+
+    suspend fun upsertDepartureWithMeta(
+        webAppUrl: String,
+        token: String,
+        departure: com.example.data.model.DepartureGroup,
+        applyCarrierToVouchers: Boolean = false,
+        updateStatsOverride: Boolean = false,
+        applyStatusToVouchers: Boolean = false
+    ): ApiResponse<DepartureUpsertResult> {
         val payload = JSONObject()
             .put("action", "upsertDeparture")
             .put("token", token)
             .put("departure", serializeDepartureGroup(departure))
             .put("applyCarrierToVouchers", applyCarrierToVouchers)
             .put("updateStatsOverride", updateStatsOverride)
+            .put("applyStatusToVouchers", applyStatusToVouchers)
         return executeJson(webAppUrl, payload) { json ->
             val obj = json.optJSONObject("departure")
-            if (obj != null) parseDepartureGroup(obj) else departure
+            val dep = if (obj != null) parseDepartureGroup(obj) else departure
+            DepartureUpsertResult(
+                departure = dep,
+                statusAppliedToVouchers = json.optBoolean("statusAppliedToVouchers", false),
+                updatedVouchersCount = json.optInt("updatedVouchersCount", 0)
+            )
         }
     }
 
