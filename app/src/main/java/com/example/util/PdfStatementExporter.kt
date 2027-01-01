@@ -54,11 +54,12 @@ object PdfStatementExporter {
             style = Paint.Style.STROKE
         }
 
-        // Totals calculation (tout converti en EUR : 10 DH = 1 €)
-        val totalExpeditions = vouchers.size
-        val totalColis = vouchers.sumOf { it.totalColis }
-        val totalWeight = vouchers.sumOf { it.totalWeightKg }
-        val visibleVouchers = vouchers.filter { !it.amountsHidden }
+        // Totals calculation (tout converti en EUR : 10 DH = 1 €, bons annulés exclus)
+        val activeVouchers = vouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+        val totalExpeditions = activeVouchers.size
+        val totalColis = activeVouchers.sumOf { it.totalColis }
+        val totalWeight = activeVouchers.sumOf { it.totalWeightKg }
+        val visibleVouchers = activeVouchers.filter { !it.amountsHidden }
         val totalCA = visibleVouchers.sumOf { it.totalPriceEur }
         val totalAvances = visibleVouchers.sumOf { it.advanceAmountEur }
         val totalReste = visibleVouchers.sumOf { it.remainingAmountEur }
@@ -75,67 +76,70 @@ object PdfStatementExporter {
         var currentIndex = 0
         var pageNumber = 1
 
-        while (pageNumber <= totalPages) {
-            val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-            val page = document.startPage(pageInfo)
-            val canvas = page.canvas
+        try {
+            while (pageNumber <= totalPages) {
+                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
+                val page = document.startPage(pageInfo)
+                val canvas = page.canvas
 
-            var currentY = 24f
+                var currentY = 24f
 
-            if (pageNumber == 1) {
-                // First Page Full Header
-                currentY = drawFullHeader(canvas, config, periodTitle, currentY, paintBg, paintText)
-                currentY = drawKpiCards(
-                    canvas,
-                    totalExpeditions,
-                    totalColis,
-                    totalWeight,
-                    totalCA,
-                    totalAvances,
-                    totalReste,
-                    reportCurrency,
-                    currentY,
-                    paintBg,
-                    paintText
-                )
-            } else {
-                // Subsequent pages mini header
-                currentY = drawMiniHeader(canvas, config, periodTitle, currentY, paintBg, paintText)
+                if (pageNumber == 1) {
+                    // First Page Full Header
+                    currentY = drawFullHeader(canvas, config, periodTitle, currentY, paintBg, paintText)
+                    currentY = drawKpiCards(
+                        canvas,
+                        totalExpeditions,
+                        totalColis,
+                        totalWeight,
+                        totalCA,
+                        totalAvances,
+                        totalReste,
+                        reportCurrency,
+                        currentY,
+                        paintBg,
+                        paintText
+                    )
+                } else {
+                    // Subsequent pages mini header
+                    currentY = drawMiniHeader(canvas, config, periodTitle, currentY, paintBg, paintText)
+                }
+
+                // Table Header
+                currentY = drawTableHeader(canvas, currentY, paintBg, paintHeader)
+
+                // Table Rows
+                val maxRowsThisPage = if (pageNumber == 1) rowsPerPageFirst else rowsPerPageSubsequent
+                var rowsDrawn = 0
+
+                while (currentIndex < vouchers.size && rowsDrawn < maxRowsThisPage) {
+                    val v = vouchers[currentIndex]
+                    val isEven = rowsDrawn % 2 == 0
+                    drawTableRow(canvas, v, currentY, isEven, paintBg, paintText, paintLine, reportCurrency)
+                    currentY += 18f
+                    rowsDrawn++
+                    currentIndex++
+                }
+
+                // If last page, draw Totals Summary and Signature
+                if (pageNumber == totalPages) {
+                    currentY += 4f
+                    drawTableTotals(canvas, totalColis, totalWeight, totalCA, totalAvances, totalReste, reportCurrency, currentY, paintBg, paintText)
+                    currentY += 28f
+                    drawSignatureSection(canvas, config, currentY, paintBg, paintText, context)
+                }
+
+                // Page Footer
+                drawPageFooter(canvas, pageNumber, totalPages, paintText, paintLine)
+
+                document.finishPage(page)
+                pageNumber++
             }
 
-            // Table Header
-            currentY = drawTableHeader(canvas, currentY, paintBg, paintHeader)
-
-            // Table Rows
-            val maxRowsThisPage = if (pageNumber == 1) rowsPerPageFirst else rowsPerPageSubsequent
-            var rowsDrawn = 0
-
-            while (currentIndex < vouchers.size && rowsDrawn < maxRowsThisPage) {
-                val v = vouchers[currentIndex]
-                val isEven = rowsDrawn % 2 == 0
-                drawTableRow(canvas, v, currentY, isEven, paintBg, paintText, paintLine, reportCurrency)
-                currentY += 18f
-                rowsDrawn++
-                currentIndex++
-            }
-
-            // If last page, draw Totals Summary and Signature
-            if (pageNumber == totalPages) {
-                currentY += 4f
-                drawTableTotals(canvas, totalColis, totalWeight, totalCA, totalAvances, totalReste, reportCurrency, currentY, paintBg, paintText)
-                currentY += 28f
-                drawSignatureSection(canvas, config, currentY, paintBg, paintText, context)
-            }
-
-            // Page Footer
-            drawPageFooter(canvas, pageNumber, totalPages, paintText, paintLine)
-
-            document.finishPage(page)
-            pageNumber++
+            document.writeTo(outputStream)
+        } finally {
+            document.close()
         }
-
-        document.writeTo(outputStream)
-        document.close()
     }
 
     private fun drawFullHeader(
@@ -172,8 +176,11 @@ object PdfStatementExporter {
         paintText.color = Color.rgb(203, 213, 225)
         paintText.textSize = 8f
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText("Société LOYALIS TRANS  |  Tél : +212 781-612019  |  Email : loyalistrans@gmail.com", MARGIN_LEFT + 16f, y + 34f, paintText)
-        canvas.drawText("Siège Social : Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca", MARGIN_LEFT + 16f, y + 46f, paintText)
+        val companyPhone = config.agencyPhone.ifBlank { "+212 781-612019" }
+        val companyEmail = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+        val companyAddress = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
+        canvas.drawText("Société ${config.agencyName.ifBlank { "LOYALIS TRANS" }}  |  Tél : $companyPhone  |  Email : $companyEmail", MARGIN_LEFT + 16f, y + 34f, paintText)
+        canvas.drawText("Siège Social : $companyAddress", MARGIN_LEFT + 16f, y + 46f, paintText)
 
         val nowFormatted = SimpleDateFormat("dd/MM/yyyy à HH:mm", Locale.FRENCH).format(Date())
         canvas.drawText("Édité le : $nowFormatted  |  Casablanca, Agadir & France", MARGIN_LEFT + 16f, y + 58f, paintText)
@@ -407,7 +414,7 @@ object PdfStatementExporter {
         canvas.drawText(truncate(v.destinationCity, 10), MARGIN_LEFT + 274f, y + 12f, paintText)
 
         // Colis/Kg
-        canvas.drawText("${v.totalColis} / %.1f".format(v.totalWeightKg), MARGIN_LEFT + 331f, y + 12f, paintText)
+        canvas.drawText(String.format(Locale.FRENCH, "%d / %.1f", v.totalColis, v.totalWeightKg), MARGIN_LEFT + 331f, y + 12f, paintText)
 
         // Total (€ - converti 10 DH = 1 €)
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -422,7 +429,7 @@ object PdfStatementExporter {
         if (v.amountsHidden) {
             paintText.color = Color.rgb(100, 116, 139)
             canvas.drawText(v.paymentStatus, MARGIN_LEFT + 437f, y + 12f, paintText)
-        } else if (v.remainingAmountEur > 0) {
+        } else if (v.remainingAmountEur > Voucher.MONEY_EPSILON && !v.isPaid) {
             paintText.color = Color.rgb(220, 38, 38)
             canvas.drawText(Formatters.formatEuro(v.remainingAmountEur), MARGIN_LEFT + 437f, y + 12f, paintText)
         } else {
@@ -433,13 +440,14 @@ object PdfStatementExporter {
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
 
         // Statut
-        val statusLabel = when (v.status) {
+        val normalizedStatus = Voucher.normalizeStatus(v.status)
+        val statusLabel = when (normalizedStatus) {
             "EN_ATTENTE" -> "Attente"
             "EN_TRANSIT" -> "Transit"
             "ARRIVE_AGENCE" -> "Arrivé"
             "LIVRE" -> "Livré"
             "ANNULE" -> "Annulé"
-            else -> v.status
+            else -> normalizedStatus
         }
         canvas.drawText(statusLabel, MARGIN_LEFT + 495f, y + 12f, paintText)
     }
@@ -464,10 +472,10 @@ object PdfStatementExporter {
         paintText.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
         canvas.drawText("TOTAUX PÉRIODE :", MARGIN_LEFT + 8f, y + 13f, paintText)
-        canvas.drawText("$totalColis colis / %.1f kg".format(totalWeight), MARGIN_LEFT + 300f, y + 13f, paintText)
+        canvas.drawText(String.format(Locale.FRENCH, "%d colis / %.1f kg", totalColis, totalWeight), MARGIN_LEFT + 300f, y + 13f, paintText)
         canvas.drawText(Formatters.formatCurrency(totalCA, currency), MARGIN_LEFT + 379f, y + 13f, paintText)
 
-        paintText.color = if (totalReste > 0) Color.rgb(220, 38, 38) else Color.rgb(5, 150, 105)
+        paintText.color = if (totalReste > Voucher.MONEY_EPSILON) Color.rgb(220, 38, 38) else Color.rgb(5, 150, 105)
         canvas.drawText(Formatters.formatCurrency(totalReste, currency), MARGIN_LEFT + 437f, y + 13f, paintText)
     }
 
@@ -506,6 +514,7 @@ object PdfStatementExporter {
                     val dest = RectF(rightBoxX + 15f, drawY, rightBoxX + 15f + targetW, drawY + targetH)
                     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
                     canvas.drawBitmap(stampBmp, null, dest, p)
+                    stampBmp.recycle()
                 }
             } catch (e: Exception) {
                 // ignore

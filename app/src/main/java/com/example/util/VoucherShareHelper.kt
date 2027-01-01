@@ -100,6 +100,7 @@ object VoucherShareHelper {
         val qrSize = 100f
         val qrRect = RectF((width - qrSize) / 2f, 118f, (width + qrSize) / 2f, 118f + qrSize)
         canvas.drawBitmap(qrBitmap, null, qrRect, paint)
+        qrBitmap.recycle()
 
         // N° de Suivi clair et date
         paint.color = Color.rgb(15, 23, 42)
@@ -256,16 +257,22 @@ object VoucherShareHelper {
             paint.typeface = Typeface.DEFAULT
             canvas.drawText("Reste à la livraison :", 46f, fY, paint)
             paint.textAlign = Paint.Align.RIGHT
-            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.color = if (voucher.remainingAmount > Voucher.MONEY_EPSILON && !voucher.isPaid) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 46f, fY, paint)
         } else {
             fY += 26f
             paint.textAlign = Paint.Align.CENTER
-            paint.color = Color.rgb(16, 185, 129)
+            val normPay = Voucher.normalizePaymentStatus(voucher.paymentStatus)
+            val (badgeText, badgeColor) = when (normPay) {
+                "PAYE" -> "PAYÉ" to Color.rgb(16, 185, 129)
+                "AVANCE" -> "AVANCE" to Color.rgb(217, 119, 6)
+                else -> "NON PAYÉ" to Color.rgb(225, 29, 72)
+            }
+            paint.color = badgeColor
             paint.textSize = 20f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText("PAYÉ", width / 2f, fY, paint)
+            canvas.drawText(badgeText, width / 2f, fY, paint)
             fY += 26f
         }
 
@@ -274,7 +281,7 @@ object VoucherShareHelper {
         paint.color = Color.rgb(100, 116, 139)
         paint.textSize = 11f
         paint.typeface = Typeface.DEFAULT
-        val payLabel = when (voucher.paymentStatus) {
+        val payLabel = when (Voucher.normalizePaymentStatus(voucher.paymentStatus)) {
             "PAYE" -> "PAYÉ TOTALEMENT"
             "AVANCE" -> "AVANCE VERSÉE"
             else -> "PORT DÛ (À RÉGLER À DESTINATION)"
@@ -306,6 +313,7 @@ object VoucherShareHelper {
                 val dest = RectF(stampLeft, drawTop, stampLeft + stampTargetW, drawTop + realH)
                 paint.style = Paint.Style.FILL
                 canvas.drawBitmap(stampBmp, null, dest, paint)
+                stampBmp.recycle()
             }
         } catch (_: Exception) {
         }
@@ -316,6 +324,7 @@ object VoucherShareHelper {
         val qrLeft = (width - bottomQrSize) / 2f
         val qrTop = curY + stampTargetH + 16f
         canvas.drawBitmap(bottomQrBitmap, null, RectF(qrLeft, qrTop, qrLeft + bottomQrSize, qrTop + bottomQrSize), paint)
+        bottomQrBitmap.recycle()
 
         // Coordonnées du siège équilibrées et centrées en bas avec marge généreuse
         paint.textAlign = Paint.Align.CENTER
@@ -327,8 +336,11 @@ object VoucherShareHelper {
         paint.color = Color.rgb(100, 116, 139)
         paint.textSize = 10f
         paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Quartier Al-Oussra Lot. Marbouha, Rue 7 N°16, Aïn Chock, Casablanca", width / 2f, height - 44f, paint)
-        canvas.drawText("Tél: +212 781-612019 • loyalistrans@gmail.com", width / 2f, height - 28f, paint)
+        val ticketAddr = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lot. Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
+        val ticketPhone = config.agencyPhone.ifBlank { "+212 781-612019" }
+        val ticketEmail = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+        canvas.drawText(ticketAddr, width / 2f, height - 44f, paint)
+        canvas.drawText("Tél: $ticketPhone • $ticketEmail", width / 2f, height - 28f, paint)
 
         return bitmap
     }
@@ -376,6 +388,7 @@ object VoucherShareHelper {
             if (logoBmp != null) {
                 val logoRect = RectF(50f, 44f, 136f, 130f)
                 canvas.drawBitmap(logoBmp, null, logoRect, paint)
+                logoBmp.recycle()
             }
         } catch (_: Exception) {
         }
@@ -395,6 +408,7 @@ object VoucherShareHelper {
         val qrBitmap = BarcodeHelper.generateQrCodeBitmap(voucher.trackingNumber, 320)
         val qrRect = RectF(width - 190f, 160f, width - 60f, 290f)
         canvas.drawBitmap(qrBitmap, null, qrRect, paint)
+        qrBitmap.recycle()
 
         paint.color = Color.rgb(15, 23, 42)
         paint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -597,16 +611,22 @@ object VoucherShareHelper {
             paint.typeface = Typeface.DEFAULT
             canvas.drawText("Reste à recouvrer à la livraison :", 90f, fY, paint)
             paint.textAlign = Paint.Align.RIGHT
-            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.color = if (voucher.remainingAmount > Voucher.MONEY_EPSILON && !voucher.isPaid) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
             paint.textSize = 22f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), width - 90f, fY, paint)
         } else {
             paint.textAlign = Paint.Align.CENTER
-            paint.color = Color.rgb(16, 185, 129)
+            val normPay = Voucher.normalizePaymentStatus(voucher.paymentStatus)
+            val (badgeText, badgeColor) = when (normPay) {
+                "PAYE" -> "PAYÉ" to Color.rgb(16, 185, 129)
+                "AVANCE" -> "AVANCE" to Color.rgb(217, 119, 6)
+                else -> "NON PAYÉ" to Color.rgb(225, 29, 72)
+            }
+            paint.color = badgeColor
             paint.textSize = 28f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText("PAYÉ", width / 2f, finTop + 82f, paint)
+            canvas.drawText(badgeText, width / 2f, finTop + 82f, paint)
         }
 
         // Zone Cachet & Signature Société Unique
@@ -642,6 +662,7 @@ object VoucherShareHelper {
                 val drawY = stampBox.centerY() - (targetH / 2f) + 6f
                 val dest = RectF(stampBox.centerX() - (targetW / 2f), drawY, stampBox.centerX() + (targetW / 2f), drawY + targetH)
                 canvas.drawBitmap(stampBmp, null, dest, paint)
+                stampBmp.recycle()
             }
         } catch (_: Exception) {
         }
@@ -665,11 +686,14 @@ object VoucherShareHelper {
         paint.color = Color.rgb(71, 85, 105)
         paint.textSize = 12.5f
         paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca", width / 2f, height - 52f, paint)
+        val bonAddr = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
+        val bonPhone = config.agencyPhone.ifBlank { "+212 781-612019" }
+        val bonEmail = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+        canvas.drawText(bonAddr, width / 2f, height - 52f, paint)
 
         paint.color = Color.rgb(100, 116, 139)
         paint.textSize = 12f
-        canvas.drawText("Tél: +212 781-612019  •  Email: loyalistrans@gmail.com  •  Opérateurs Casablanca, Agadir & France", width / 2f, height - 32f, paint)
+        canvas.drawText("Tél: $bonPhone  •  Email: $bonEmail  •  Opérateurs Casablanca, Agadir & France", width / 2f, height - 32f, paint)
 
         return bitmap
     }
@@ -716,6 +740,7 @@ object VoucherShareHelper {
             val logoBmp = BitmapFactory.decodeResource(context.resources, R.drawable.logo_app)
             if (logoBmp != null) {
                 canvas.drawBitmap(logoBmp, null, RectF(60f, 48f, 132f, 120f), paint)
+                logoBmp.recycle()
             }
         } catch (_: Exception) {
         }
@@ -734,6 +759,7 @@ object VoucherShareHelper {
         val qrBmp = BarcodeHelper.generateQrCodeBitmap(voucher.trackingNumber, 320)
         val qrRect = RectF(width - 180f, 140f, width - 60f, 260f)
         canvas.drawBitmap(qrBmp, null, qrRect, paint)
+        qrBmp.recycle()
 
         paint.color = Color.rgb(15, 23, 42)
         paint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -924,15 +950,21 @@ object VoucherShareHelper {
             paint.typeface = Typeface.DEFAULT
             canvas.drawText("Reste dû à la réception :", finBox.left + 20f, finTop + 108f, paint)
             paint.textAlign = Paint.Align.RIGHT
-            paint.color = if (voucher.remainingAmount > 0) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
+            paint.color = if (voucher.remainingAmount > Voucher.MONEY_EPSILON && !voucher.isPaid) Color.rgb(225, 29, 72) else Color.rgb(16, 185, 129)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText(Formatters.formatCurrency(voucher.remainingAmount, voucher.currency), finBox.right - 20f, finTop + 108f, paint)
         } else {
             paint.textAlign = Paint.Align.CENTER
-            paint.color = Color.rgb(16, 185, 129)
+            val normPay = Voucher.normalizePaymentStatus(voucher.paymentStatus)
+            val (badgeText, badgeColor) = when (normPay) {
+                "PAYE" -> "PAYÉ" to Color.rgb(16, 185, 129)
+                "AVANCE" -> "AVANCE" to Color.rgb(217, 119, 6)
+                else -> "NON PAYÉ" to Color.rgb(225, 29, 72)
+            }
+            paint.color = badgeColor
             paint.textSize = 24f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText("PAYÉ", finBox.centerX(), finTop + 74f, paint)
+            canvas.drawText(badgeText, finBox.centerX(), finTop + 74f, paint)
         }
 
         // Zone Cachet Officiel Société Unique
@@ -965,6 +997,7 @@ object VoucherShareHelper {
                 val drawY = stampBox.centerY() - (targetH / 2f) + 6f
                 val dest = RectF(stampBox.centerX() - (targetW / 2f), drawY, stampBox.centerX() + (targetW / 2f), drawY + targetH)
                 canvas.drawBitmap(stampBmp, null, dest, paint)
+                stampBmp.recycle()
             }
         } catch (_: Exception) {
         }
@@ -979,8 +1012,11 @@ object VoucherShareHelper {
         paint.color = Color.rgb(71, 85, 105)
         paint.textSize = 12f
         paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca", width / 2f, height - 54f, paint)
-        canvas.drawText("Tél: +212 781-612019 • loyalistrans@gmail.com • Casablanca, Agadir & France", width / 2f, height - 36f, paint)
+        val a4Addr = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
+        val a4Phone = config.agencyPhone.ifBlank { "+212 781-612019" }
+        val a4Email = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+        canvas.drawText(a4Addr, width / 2f, height - 54f, paint)
+        canvas.drawText("Tél: $a4Phone • $a4Email • Casablanca, Agadir & France", width / 2f, height - 36f, paint)
 
         return bitmap
     }
@@ -993,7 +1029,9 @@ object VoucherShareHelper {
         if (!receiptsDir.exists()) {
             receiptsDir.mkdirs()
         }
-        val file = File(receiptsDir, "${prefix}_${trackingNumber}.png")
+        val safePrefix = prefix.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val safeTracking = trackingNumber.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "bon" }
+        val file = File(receiptsDir, "${safePrefix}_${safeTracking}.png")
         FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
@@ -1004,18 +1042,23 @@ object VoucherShareHelper {
      * Sauvegarde le bitmap directement dans la Galerie / Dossier Images du téléphone.
      */
     fun saveBitmapToGallery(context: Context, bitmap: Bitmap, title: String): Boolean {
+        val safeTitle = title.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "loyalis_bon" }
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "$title.png")
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "$safeTitle.png")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LoyalisTrans")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 if (uri != null) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                    val compressed = context.contentResolver.openOutputStream(uri)?.use { out ->
                         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    } ?: false
+                    if (!compressed) {
+                        context.contentResolver.delete(uri, null, null)
+                        return false
                     }
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -1026,9 +1069,13 @@ object VoucherShareHelper {
                 val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
                 val appDir = File(picturesDir, "LoyalisTrans")
                 if (!appDir.exists()) appDir.mkdirs()
-                val file = File(appDir, "$title.png")
-                FileOutputStream(file).use { out ->
+                val file = File(appDir, "$safeTitle.png")
+                val compressed = FileOutputStream(file).use { out ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (!compressed) {
+                    file.delete()
+                    return false
                 }
                 true
             }
@@ -1063,8 +1110,9 @@ object VoucherShareHelper {
         config: AgencyConfig,
         additionalPhotos: List<Uri> = emptyList()
     ) {
+        var bitmap: Bitmap? = null
         try {
-            val bitmap = when (format) {
+            bitmap = when (format) {
                 VoucherImageFormat.TICKET_THERMIQUE -> generateReceiptTicketBitmap(context, voucher, config)
                 VoucherImageFormat.BON_STANDARD -> generateStandardBonBitmap(context, voucher, config)
                 VoucherImageFormat.DOCUMENT_A4 -> generateA4DocumentBitmap(context, voucher, config)
@@ -1124,6 +1172,8 @@ object VoucherShareHelper {
             context.startActivity(Intent.createChooser(shareIntent, "Partager le ${format.label}"))
         } catch (e: Exception) {
             Toast.makeText(context, "Erreur de partage : ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+        } finally {
+            bitmap?.recycle()
         }
     }
 

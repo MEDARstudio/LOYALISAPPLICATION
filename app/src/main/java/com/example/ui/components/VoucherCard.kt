@@ -97,7 +97,8 @@ fun VoucherCard(
     onPickupCinClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val statusColor = when (voucher.status) {
+    val normalizedStatus = remember(voucher.status) { Voucher.normalizeStatus(voucher.status) }
+    val statusColor = when (normalizedStatus) {
         "LIVRE" -> EmeraldSuccess
         "ARRIVE_AGENCE" -> Color(0xFF38BDF8) // Sky Blue
         "EN_TRANSIT" -> SafetyOrange
@@ -105,7 +106,8 @@ fun VoucherCard(
         else -> AmberWarning // EN_ATTENTE
     }
 
-    val paymentColor = when (voucher.paymentStatus) {
+    val normalizedPayment = remember(voucher.paymentStatus) { Voucher.normalizePaymentStatus(voucher.paymentStatus) }
+    val paymentColor = when (normalizedPayment) {
         "PAYE" -> EmeraldSuccess
         "AVANCE" -> AmberWarning
         else -> RoseDanger // NON_PAYE
@@ -359,7 +361,7 @@ fun VoucherCard(
                         .testTag("voucher_status_pill_${voucher.trackingNumber}")
                 ) {
                     Text(
-                        text = voucher.status.replace("_", " "),
+                        text = normalizedStatus.replace("_", " "),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = statusColor
@@ -568,15 +570,15 @@ fun VoucherCard(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = voucher.paymentStatus,
+                            text = normalizedPayment,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = paymentColor
                         )
-                        if (canSeeAmounts && voucher.remainingAmount > 0) {
+                        if (canSeeAmounts && voucher.hasRemainingBalance) {
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "(-${Formatters.formatCurrency(voucher.remainingAmount, voucher.currency)})",
+                                text = "(-${Formatters.formatCurrency(voucher.remainingAmountEur, voucher.currency)})",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = RoseDanger

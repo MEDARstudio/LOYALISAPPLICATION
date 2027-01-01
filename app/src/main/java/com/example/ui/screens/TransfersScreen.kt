@@ -993,7 +993,7 @@ private fun TransferEditorDialog(
                                     errorMsg = "Sélectionnez au moins un bon."
                                     return@OutlinedButton
                                 }
-                                val cost = totalCostText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                                val cost = totalCostText.replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
                                 onSave(carrierName, destinationCity, transferDate, cost, selectedVouchers, notes, false)
                             },
                             modifier = Modifier
@@ -1015,7 +1015,7 @@ private fun TransferEditorDialog(
                                 errorMsg = "Sélectionnez au moins un bon."
                                 return@Button
                             }
-                            val cost = totalCostText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                            val cost = totalCostText.replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
                             onSave(carrierName, destinationCity, transferDate, cost, selectedVouchers, notes, true)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = NationalPurple),

@@ -40,6 +40,142 @@ var DRIVE_PHOTOS_FOLDER_NAME = 'Loyalis_Photos';
 
 var TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours (révoqué immédiatement si PIN/rôle/statut modifié)
 
+// Palette UNIQUE et cohérente sur TOUS les onglets (BONS, BONS_MAROC, BONS_FRANCE, DEPARTS)
+var UNIFIED_STATUS_COLORS_ = {
+  OUVERT:        { bg: '#FEF3C7', fg: '#92400E' }, // Ambre (ouvert / en attente)
+  EN_ATTENTE:    { bg: '#FEF3C7', fg: '#92400E' }, // Ambre
+  EN_TRANSIT:    { bg: '#FFEDD5', fg: '#C2410C' }, // Orange
+  ARRIVE_AGENCE: { bg: '#E0F2FE', fg: '#0369A1' }, // Bleu ciel
+  LIVRE:         { bg: '#D1FAE5', fg: '#065F46' }, // Vert émeraude
+  ANNULE:        { bg: '#FEE2E2', fg: '#991B1B' }  // Rouge
+};
+
+var UNIFIED_PAYMENT_COLORS_ = {
+  PAYE:     { bg: '#DCFCE7', fg: '#166534' }, // Vert
+  AVANCE:   { bg: '#FEF3C7', fg: '#92400E' }, // Ambre
+  NON_PAYE: { bg: '#FEE2E2', fg: '#991B1B' }  // Rouge
+};
+
+var MONEY_EPSILON_ = 0.009;
+
+var CANONICAL_BONS_LAYOUT_ = {
+  width: 38,
+  tracking: 0, date: 1, heureCreation: 2, departureCity: 3, destinationCity: 4,
+  senderName: 5, senderCin: 6, senderPhone: 7, senderAddress: 8,
+  recipientName: 9, recipientPhone: 10, recipientAddress: 11,
+  isStudent: -1, totalColis: 12, totalWeightKg: 13,
+  totalPrice: 14, advanceAmount: 15, remainingAmount: 16, currency: 17,
+  paymentStatus: 18, paymentMethod: 19, status: 20,
+  isValidated: 21, validatedBy: 22, remarks: 23,
+  retrievalCode: 24, pickupCin: 25,
+  isExternalTransport: 26, externalCarrierName: 27, externalCarrierVoucherRef: 28,
+  externalCost: 29, detailArticles: 30,
+  userId: 31, createdAt: 32, updatedAt: 33, updatedByUserId: 34, version: 35,
+  bonReelPhotoUri: 36, casePhotosJson: 37,
+  nationalTransferId: 38, nationalCarrierName: 39, nationalTransferCost: 40, nationalDestinationCity: 41
+};
+
+function normalizePaymentStatus_(raw) {
+  var k = normalizeForMatch_(raw);
+  if (!k) return 'NON_PAYE';
+  if (k === 'paye' || k === 'paid' || k === 'solde' || k === 'regle') return 'PAYE';
+  if (k === 'avance' || k === 'avance versee' || k === 'partiel' || k === 'acompte') return 'AVANCE';
+  if (k === 'non paye' || k === 'impaye' || k === 'unpaid' || k === 'non regle') return 'NON_PAYE';
+  return 'NON_PAYE';
+}
+
+function normalizeVoucherStatus_(raw) {
+  var k = normalizeForMatch_(raw);
+  if (!k) return 'EN_ATTENTE';
+  if (k === 'livre' || k === 'delivered' || k === 'retire') return 'LIVRE';
+  if (k === 'arrive agence' || k === 'arrive en agence' || k === 'arrive' || k === 'en agence') return 'ARRIVE_AGENCE';
+  if (k === 'en transit' || k === 'transit' || k === 'charge' || k === 'loaded' || k === 'en route') return 'EN_TRANSIT';
+  if (k === 'annule' || k === 'cancelled' || k === 'canceled') return 'ANNULE';
+  if (k === 'en attente' || k === 'pending' || k === 'ouvert') return 'EN_ATTENTE';
+  return 'EN_ATTENTE';
+}
+
+function reconcileVoucherFinancials_(rawTotal, rawAdvance, rawPayStatus, rawRemaining, preferStatus) {
+  var total = roundCurrency_(Math.max(0, parseMoneySafe_(rawTotal)));
+  var adv = roundCurrency_(Math.max(0, parseMoneySafe_(rawAdvance)));
+  var paySt = normalizePaymentStatus_(rawPayStatus);
+  var rem = 0;
+
+  if (total <= MONEY_EPSILON_) {
+    return {
+      totalPrice: 0,
+      advanceAmount: 0,
+      remainingAmount: 0,
+      paymentStatus: (paySt === 'PAYE') ? 'PAYE' : 'NON_PAYE'
+    };
+  }
+
+  if (preferStatus) {
+    if (paySt === 'PAYE') {
+      adv = total;
+      rem = 0;
+    } else if (paySt === 'NON_PAYE') {
+      adv = 0;
+      rem = total;
+    } else {
+      adv = roundCurrency_(Math.min(adv, total));
+      rem = roundCurrency_(Math.max(0, total - adv));
+      if (adv >= total - MONEY_EPSILON_) {
+        paySt = 'PAYE';
+        adv = total;
+        rem = 0;
+      } else if (adv <= MONEY_EPSILON_) {
+        paySt = 'NON_PAYE';
+        adv = 0;
+        rem = total;
+      }
+    }
+  } else {
+    if (paySt === 'PAYE') {
+      adv = total;
+      rem = 0;
+    } else if (adv >= total - MONEY_EPSILON_) {
+      adv = total;
+      rem = 0;
+      paySt = 'PAYE';
+    } else if (adv > MONEY_EPSILON_) {
+      rem = roundCurrency_(Math.max(0, total - adv));
+      paySt = (rem <= MONEY_EPSILON_) ? 'PAYE' : 'AVANCE';
+      if (paySt === 'PAYE') {
+        adv = total;
+        rem = 0;
+      }
+    } else {
+      // Fallback: if caller passed a valid remainingAmount consistent with a paid/partial voucher
+      var parsedRem = (rawRemaining !== undefined && rawRemaining !== null && rawRemaining !== '')
+        ? roundCurrency_(Math.max(0, parseMoneySafe_(rawRemaining)))
+        : total;
+      if (paySt === 'AVANCE' && parsedRem < total - MONEY_EPSILON_) {
+        adv = roundCurrency_(Math.max(0, total - parsedRem));
+        rem = parsedRem;
+        if (rem <= MONEY_EPSILON_) {
+          paySt = 'PAYE';
+          adv = total;
+          rem = 0;
+        }
+      } else {
+        adv = 0;
+        rem = total;
+        paySt = 'NON_PAYE';
+      }
+    }
+  }
+
+  if (rem <= MONEY_EPSILON_) rem = 0;
+  return {
+    totalPrice: total,
+    advanceAmount: adv,
+    remainingAmount: rem,
+    paymentStatus: paySt
+  };
+}
+
+
 var BONS_HEADERS = [
   'N° Suivi',
   'Date',
@@ -476,6 +612,83 @@ function applySheetColorFormatting() {
   var result = applySheetColorFormatting_(ss);
   Logger.log(JSON.stringify(result));
   return result;
+}
+
+/**
+ * Réparation complète en 1 clic :
+ * 1) Normalise les statuts acheminement & paiement (sans accents) dans BONS
+ * 2) Corrige les montants (PAYE => reste = 0 et avance = total, NON_PAYE => avance = 0 et reste = total, 0.009 tolerance)
+ * 3) Applique les couleurs UNIFIÉES + règles conditionnelles propres sur BONS, BONS_MAROC, BONS_FRANCE, DEPARTS, etc.
+ * 4) Reconstruit le tableau de bord PARAMETRES
+ */
+function fixAllSheetColorsAndData() {
+  var ss = getSpreadsheet_();
+  var bonsSheet = ensureSheetWithHeaders_(ss, SHEET_BONS, BONS_HEADERS);
+  var layout = getBonsLayout_(bonsSheet);
+  var lastRow = bonsSheet.getLastRow();
+  var repairedRows = 0;
+
+  if (lastRow >= 2) {
+    var numRows = lastRow - 1;
+    var width = Math.max(bonsSheet.getLastColumn(), layout.width, BONS_HEADERS.length);
+    var dataRange = bonsSheet.getRange(2, 1, numRows, width);
+    var values = dataRange.getValues();
+    var anyChanged = false;
+
+    for (var i = 0; i < numRows; i++) {
+      var row = values[i];
+      var trk = layout.tracking >= 0 ? String(row[layout.tracking] || '').trim() : '';
+      if (!trk || isVoucherRowDeleted_(row, layout)) continue;
+
+      var rowChanged = false;
+      if (layout.currency >= 0 && String(row[layout.currency] || '').trim().toUpperCase() !== 'EUR') {
+        row[layout.currency] = 'EUR';
+        rowChanged = true;
+      }
+      if (layout.status >= 0) {
+        var normSt = normalizeVoucherStatus_(row[layout.status]);
+        if (String(row[layout.status] || '') !== normSt) {
+          row[layout.status] = normSt;
+          rowChanged = true;
+        }
+      }
+      if (layout.totalPrice >= 0 && layout.advanceAmount >= 0 && layout.remainingAmount >= 0 && layout.paymentStatus >= 0) {
+        var fin = reconcileVoucherFinancials_(
+          row[layout.totalPrice],
+          row[layout.advanceAmount],
+          row[layout.paymentStatus],
+          row[layout.remainingAmount],
+          false
+        );
+        if (row[layout.totalPrice] !== fin.totalPrice) { row[layout.totalPrice] = fin.totalPrice; rowChanged = true; }
+        if (row[layout.advanceAmount] !== fin.advanceAmount) { row[layout.advanceAmount] = fin.advanceAmount; rowChanged = true; }
+        if (row[layout.remainingAmount] !== fin.remainingAmount) { row[layout.remainingAmount] = fin.remainingAmount; rowChanged = true; }
+        if (String(row[layout.paymentStatus] || '') !== fin.paymentStatus) { row[layout.paymentStatus] = fin.paymentStatus; rowChanged = true; }
+      }
+      if (rowChanged) {
+        values[i] = row;
+        anyChanged = true;
+        repairedRows++;
+      }
+    }
+
+    if (anyChanged) {
+      dataRange.setValues(values);
+    }
+  }
+
+  var styleRes = applySheetColorFormatting_(ss);
+  var splitRes = syncCountrySheets_(ss, null, true);
+  var dashRes = rebuildParametersDashboard_(ss);
+  SpreadsheetApp.flush();
+  var summary = {
+    repairedBonsRows: repairedRows,
+    formatting: styleRes,
+    countrySheets: splitRes,
+    dashboard: dashRes
+  };
+  Logger.log(JSON.stringify(summary));
+  return summary;
 }
 
 function applySheetColorFormatting_(ss) {
@@ -951,18 +1164,30 @@ function computeVoucherRowStyle_(rowValues, rowNumber, width, layout) {
 
   // Avance Versée
   if (layout.advanceAmount >= 0 && layout.advanceAmount < width) {
-    var advVal = Number(rowValues[layout.advanceAmount] || 0);
-    if (advVal > 0) paint(layout.advanceAmount, '#F0FDF4', '#166534', 'bold');
+    var advVal = parseMoneySafe_(rowValues[layout.advanceAmount]);
+    if (advVal > MONEY_EPSILON_) paint(layout.advanceAmount, '#F0FDF4', '#166534', 'bold');
   }
 
-  // Reste à Payer
+  // Statut Paiement (normalisé)
+  var normPayKey = '';
+  if (layout.paymentStatus >= 0 && layout.paymentStatus < width) {
+    normPayKey = normalizePaymentStatus_(rowValues[layout.paymentStatus]);
+    var pCol = UNIFIED_PAYMENT_COLORS_[normPayKey];
+    if (pCol) {
+      paint(layout.paymentStatus, pCol.bg, pCol.fg, 'bold');
+    }
+  }
+
+  // Reste à Payer (parseMoneySafe + tolérance 0.009 + jamais rouge si PAYE et <= 0.009)
   if (layout.remainingAmount >= 0 && layout.remainingAmount < width) {
     var rawRem = rowValues[layout.remainingAmount];
     if (rawRem !== '' && rawRem !== null && rawRem !== undefined) {
-      var remVal = Number(rawRem);
-      if (!isNaN(remVal) && remVal > 0) {
+      var remVal = parseMoneySafe_(rawRem);
+      if (normPayKey === 'PAYE' && remVal <= MONEY_EPSILON_) {
+        paint(layout.remainingAmount, '#DCFCE7', '#166534', 'normal');
+      } else if (remVal > MONEY_EPSILON_) {
         paint(layout.remainingAmount, '#FEE2E2', '#991B1B', 'bold');
-      } else if (!isNaN(remVal) && remVal <= 0) {
+      } else {
         paint(layout.remainingAmount, '#DCFCE7', '#166534', 'normal');
       }
     }
@@ -973,31 +1198,12 @@ function computeVoucherRowStyle_(rowValues, rowNumber, width, layout) {
     paint(layout.currency, '#DCFCE7', '#166534', 'bold');
   }
 
-  // Statut Paiement
-  if (layout.paymentStatus >= 0 && layout.paymentStatus < width) {
-    var pay = normalizeForMatch_(rowValues[layout.paymentStatus]);
-    if (pay === 'paye') {
-      paint(layout.paymentStatus, '#DCFCE7', '#166534', 'bold');
-    } else if (pay === 'avance') {
-      paint(layout.paymentStatus, '#FEF3C7', '#92400E', 'bold');
-    } else if (pay === 'non paye') {
-      paint(layout.paymentStatus, '#FEE2E2', '#991B1B', 'bold');
-    }
-  }
-
-  // Statut Acheminement
+  // Statut Acheminement (palette UNIQUE partout)
   if (layout.status >= 0 && layout.status < width) {
-    var st = normalizeForMatch_(rowValues[layout.status]);
-    if (st === 'livre') {
-      paint(layout.status, '#D1FAE5', '#065F46', 'bold');
-    } else if (st === 'arrive agence') {
-      paint(layout.status, '#E0F2FE', '#0369A1', 'bold');
-    } else if (st === 'en transit') {
-      paint(layout.status, '#FFEDD5', '#C2410C', 'bold');
-    } else if (st === 'en attente') {
-      paint(layout.status, '#FEF3C7', '#92400E', 'bold');
-    } else if (st === 'annule') {
-      paint(layout.status, '#FEE2E2', '#991B1B', 'bold');
+    var normStKey = normalizeVoucherStatus_(rowValues[layout.status]);
+    var sCol = UNIFIED_STATUS_COLORS_[normStKey];
+    if (sCol) {
+      paint(layout.status, sCol.bg, sCol.fg, 'bold');
     }
   }
 
@@ -1076,20 +1282,22 @@ function styleVoucherRow_(sheet, rowIndex, rowArray, layout) {
   }
 }
 
-function applyBonsConditionalFormatting_(sheet, lastCol, layout) {
-  ensureSheetDimensions_(sheet, 2, Math.max(lastCol || 0, BONS_HEADERS.length));
-  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+function applyBonsConditionalFormatting_(sheet, lastCol, layout, startRowOpt) {
+  var firstRow = (startRowOpt && startRowOpt >= 2) ? startRowOpt : 2;
+  var totalCols = Math.max(lastCol || 0, BONS_HEADERS.length);
+  ensureSheetDimensions_(sheet, firstRow, totalCols);
+  var maxRows = Math.max(sheet.getMaxRows() - (firstRow - 1), 1);
+  var sep = getFormulaSeparator_(sheet.getParent());
   var rules = [];
 
   function colRange(idx) {
-    return sheet.getRange(2, idx + 1, maxRows, 1);
+    return sheet.getRange(firstRow, idx + 1, maxRows, 1);
   }
 
   // Priorité 1 : lignes supprimées en rouge (toujours au-dessus des autres règles)
   if (layout.remarks >= 0) {
     var remLetter = colIndexToLetter_(layout.remarks);
-    var sep = getFormulaSeparator_(sheet.getParent());
-    var deletedFormula = localizeFormula_('=OR(LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIMÉ",LEFT(UPPER(TRIM($' + remLetter + '2)),9)="[SUPPRIME")', sep);
+    var deletedFormula = localizeFormula_('=OR(LEFT(UPPER(TRIM($' + remLetter + firstRow + ')),9)="[SUPPRIMÉ",LEFT(UPPER(TRIM($' + remLetter + firstRow + ')),9)="[SUPPRIME")', sep);
     rules.push(
       SpreadsheetApp.newConditionalFormatRule()
         .whenFormulaSatisfied(deletedFormula)
@@ -1097,39 +1305,62 @@ function applyBonsConditionalFormatting_(sheet, lastCol, layout) {
         .setFontColor('#FFFFFF')
         .setBold(true)
         .setStrikethrough(true)
-        .setRanges([sheet.getRange(2, 1, maxRows, Math.max(lastCol || 0, BONS_HEADERS.length))])
+        .setRanges([sheet.getRange(firstRow, 1, maxRows, totalCols)])
         .build()
     );
   }
 
-  // Statut Paiement
+  // Statut Paiement (tolère accents, espaces et casse)
   if (layout.paymentStatus >= 0) {
+    var pL = '$' + colIndexToLetter_(layout.paymentStatus) + firstRow;
     var pRange = [colRange(layout.paymentStatus)];
     rules.push(
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('PAYE').setBackground('#DCFCE7').setFontColor('#166534').setBold(true).setRanges(pRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('AVANCE').setBackground('#FEF3C7').setFontColor('#92400E').setBold(true).setRanges(pRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('NON_PAYE').setBackground('#FEE2E2').setFontColor('#991B1B').setBold(true).setRanges(pRange).build()
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + pL + '))="PAYE",UPPER(TRIM(' + pL + '))="PAYÉ",UPPER(TRIM(' + pL + '))="SOLDE",UPPER(TRIM(' + pL + '))="SOLDÉ")', sep))
+        .setBackground(UNIFIED_PAYMENT_COLORS_.PAYE.bg).setFontColor(UNIFIED_PAYMENT_COLORS_.PAYE.fg).setBold(true).setRanges(pRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + pL + '))="AVANCE",UPPER(TRIM(' + pL + '))="AVANCE VERSEE",UPPER(TRIM(' + pL + '))="AVANCE VERSÉE")', sep))
+        .setBackground(UNIFIED_PAYMENT_COLORS_.AVANCE.bg).setFontColor(UNIFIED_PAYMENT_COLORS_.AVANCE.fg).setBold(true).setRanges(pRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + pL + '))="NON_PAYE",UPPER(TRIM(' + pL + '))="NON PAYE",UPPER(TRIM(' + pL + '))="NON PAYÉ",UPPER(TRIM(' + pL + '))="IMPAYE",UPPER(TRIM(' + pL + '))="IMPAYÉ")', sep))
+        .setBackground(UNIFIED_PAYMENT_COLORS_.NON_PAYE.bg).setFontColor(UNIFIED_PAYMENT_COLORS_.NON_PAYE.fg).setBold(true).setRanges(pRange).build()
     );
   }
 
-  // Statut Acheminement
+  // Statut Acheminement (palette UNIQUE partout, tolère accents, espaces et casse)
   if (layout.status >= 0) {
+    var sL = '$' + colIndexToLetter_(layout.status) + firstRow;
     var sRange = [colRange(layout.status)];
     rules.push(
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('LIVRE').setBackground('#D1FAE5').setFontColor('#065F46').setBold(true).setRanges(sRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('ARRIVE_AGENCE').setBackground('#E0F2FE').setFontColor('#0369A1').setBold(true).setRanges(sRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('EN_TRANSIT').setBackground('#FFEDD5').setFontColor('#C2410C').setBold(true).setRanges(sRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('EN_ATTENTE').setBackground('#FEF3C7').setFontColor('#92400E').setBold(true).setRanges(sRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('ANNULE').setBackground('#FEE2E2').setFontColor('#991B1B').setBold(true).setRanges(sRange).build()
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + sL + '))="LIVRE",UPPER(TRIM(' + sL + '))="LIVRÉ")', sep))
+        .setBackground(UNIFIED_STATUS_COLORS_.LIVRE.bg).setFontColor(UNIFIED_STATUS_COLORS_.LIVRE.fg).setBold(true).setRanges(sRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + sL + '))="ARRIVE_AGENCE",UPPER(TRIM(' + sL + '))="ARRIVE EN AGENCE",UPPER(TRIM(' + sL + '))="ARRIVÉ EN AGENCE",UPPER(TRIM(' + sL + '))="ARRIVE",UPPER(TRIM(' + sL + '))="ARRIVÉ")', sep))
+        .setBackground(UNIFIED_STATUS_COLORS_.ARRIVE_AGENCE.bg).setFontColor(UNIFIED_STATUS_COLORS_.ARRIVE_AGENCE.fg).setBold(true).setRanges(sRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + sL + '))="EN_TRANSIT",UPPER(TRIM(' + sL + '))="EN TRANSIT",UPPER(TRIM(' + sL + '))="CHARGE",UPPER(TRIM(' + sL + '))="CHARGÉ")', sep))
+        .setBackground(UNIFIED_STATUS_COLORS_.EN_TRANSIT.bg).setFontColor(UNIFIED_STATUS_COLORS_.EN_TRANSIT.fg).setBold(true).setRanges(sRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + sL + '))="EN_ATTENTE",UPPER(TRIM(' + sL + '))="EN ATTENTE")', sep))
+        .setBackground(UNIFIED_STATUS_COLORS_.EN_ATTENTE.bg).setFontColor(UNIFIED_STATUS_COLORS_.EN_ATTENTE.fg).setBold(true).setRanges(sRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM(' + sL + '))="ANNULE",UPPER(TRIM(' + sL + '))="ANNULÉ")', sep))
+        .setBackground(UNIFIED_STATUS_COLORS_.ANNULE.bg).setFontColor(UNIFIED_STATUS_COLORS_.ANNULE.fg).setBold(true).setRanges(sRange).build()
     );
   }
 
-  // Reste à Payer > 0
+  // Reste à Payer (> 0 après arrondi aux centimes en rouge, <= 0 en vert, compatible FR/EN)
   if (layout.remainingAmount >= 0) {
+    var rL = '$' + colIndexToLetter_(layout.remainingAmount) + firstRow;
     var remRange = [colRange(layout.remainingAmount)];
     rules.push(
-      SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(0).setBackground('#FEE2E2').setFontColor('#991B1B').setBold(true).setRanges(remRange).build(),
-      SpreadsheetApp.newConditionalFormatRule().whenNumberEqualTo(0).setBackground('#DCFCE7').setFontColor('#166534').setRanges(remRange).build()
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER(' + rL + '),ROUND(' + rL + ',2)>0)', sep))
+        .setBackground('#FEE2E2').setFontColor('#991B1B').setBold(true).setRanges(remRange).build(),
+      SpreadsheetApp.newConditionalFormatRule()
+        .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER(' + rL + '),ROUND(' + rL + ',2)<=0)', sep))
+        .setBackground('#DCFCE7').setFontColor('#166534').setRanges(remRange).build()
     );
   }
 
@@ -1169,6 +1400,7 @@ function applyBonsConditionalFormatting_(sheet, lastCol, layout) {
     );
   }
 
+  try { sheet.clearConditionalFormatRules(); } catch (ignoredClearCf) {}
   sheet.setConditionalFormatRules(rules);
 }
 
@@ -1794,7 +2026,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '3.1',
+    version: '3.2.1',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -1807,7 +2039,15 @@ function doPost(e) {
       return jsonResponse_({ success: false, code: 'BAD_REQUEST', message: 'Corps JSON manquant.' });
     }
 
-    var body = JSON.parse(e.postData.contents);
+    var body;
+    try {
+      body = JSON.parse(e.postData.contents);
+    } catch (jsonErr) {
+      return jsonResponse_({ success: false, code: 'BAD_REQUEST', message: 'JSON invalide.' });
+    }
+    if (!body || typeof body !== 'object') {
+      return jsonResponse_({ success: false, code: 'BAD_REQUEST', message: 'Corps JSON invalide.' });
+    }
     var action = String(body.action || '').trim();
 
     if (action === 'ping') {
@@ -1815,9 +2055,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '3.1',
+        version: '3.2.1',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v3.1 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v3.2.1 • PIN 4 chiffres)'
       });
     }
 
@@ -1958,6 +2198,13 @@ function doPost(e) {
           return handleAssignNationalTransferToVoucher_(session.user, body);
         });
       case 'cleanupExpiredPhotos':
+        if (session.user.role !== 'ADMIN' && session.user.role !== 'SUPER_USER') {
+          return jsonResponse_({
+            success: false,
+            code: 'FORBIDDEN',
+            message: 'Action réservée à l\'administrateur ou au super utilisateur.'
+          });
+        }
         return withScriptLock_(function () {
           var cleanRes = cleanupExpiredVoucherPhotos_(getSpreadsheet_());
           return jsonResponse_({
@@ -2145,6 +2392,20 @@ function handleLogin_(body) {
     });
   }
 
+  var loginCache = null;
+  try { loginCache = CacheService.getScriptCache(); } catch (ignoredCacheErr) {}
+  var inputLockKey = 'LOGIN_FAIL_' + String(userIdInput || username).toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
+  if (loginCache) {
+    var inputAttempts = Number(loginCache.get(inputLockKey) || 0) || 0;
+    if (inputAttempts >= 5) {
+      return jsonResponse_({
+        success: false,
+        code: 'RATE_LIMITED',
+        message: 'Trop de tentatives. Compte temporairement bloqué pendant 15 minutes.'
+      });
+    }
+  }
+
   var ss = getSpreadsheet_();
   syncSheetPinEdits_(ss);
   var sheet = ensureSheetWithHeaders_(ss, SHEET_USERS, USERS_HEADERS);
@@ -2165,11 +2426,27 @@ function handleLogin_(body) {
   }
 
   if (!matchedUser) {
+    if (loginCache) {
+      var nfAttempts = (Number(loginCache.get(inputLockKey) || 0) || 0) + 1;
+      loginCache.put(inputLockKey, String(nfAttempts), 900);
+    }
     return jsonResponse_({
       success: false,
       code: 'INVALID_CREDENTIALS',
       message: 'Compte introuvable.'
     });
+  }
+
+  var userLockKey = 'LOGIN_FAIL_' + String(matchedUser.userId || userIdInput || username).toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
+  if (loginCache && userLockKey !== inputLockKey) {
+    var userAttempts = Number(loginCache.get(userLockKey) || 0) || 0;
+    if (userAttempts >= 5) {
+      return jsonResponse_({
+        success: false,
+        code: 'RATE_LIMITED',
+        message: 'Trop de tentatives. Compte temporairement bloqué pendant 15 minutes.'
+      });
+    }
   }
 
   if (matchedUser.status === 'EN_ATTENTE') {
@@ -2189,11 +2466,35 @@ function handleLogin_(body) {
   }
 
   if (!verifyPinHash_(pin, String(values[matchedRowIndex - 1][3] || ''))) {
+    if (loginCache) {
+      var failCount = Math.max(
+        Number(loginCache.get(inputLockKey) || 0) || 0,
+        Number(loginCache.get(userLockKey) || 0) || 0
+      ) + 1;
+      loginCache.put(inputLockKey, String(failCount), 900);
+      if (userLockKey !== inputLockKey) {
+        loginCache.put(userLockKey, String(failCount), 900);
+      }
+      if (failCount >= 5) {
+        return jsonResponse_({
+          success: false,
+          code: 'RATE_LIMITED',
+          message: 'Trop de tentatives. Compte temporairement bloqué pendant 15 minutes.'
+        });
+      }
+    }
     return jsonResponse_({
       success: false,
       code: 'INVALID_CREDENTIALS',
       message: 'Code PIN incorrect.'
     });
+  }
+
+  if (loginCache) {
+    loginCache.remove(inputLockKey);
+    if (userLockKey !== inputLockKey) {
+      loginCache.remove(userLockKey);
+    }
   }
 
   var nowIso = formatIsoNow_();
@@ -2925,6 +3226,32 @@ function handleUploadPhoto_(user, body) {
   if (commaIdx !== -1 && base64Data.indexOf('base64') !== -1) {
     base64Data = base64Data.substring(commaIdx + 1);
   }
+  base64Data = base64Data.replace(/\s+/g, '');
+  if (!base64Data) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Données image manquantes.' });
+  }
+  if (base64Data.length > 14000000) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Image trop volumineuse (max 10 Mo).' });
+  }
+
+  var decodedBytes;
+  try {
+    decodedBytes = Utilities.base64Decode(base64Data);
+  } catch (decodeErr) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Données image base64 invalides.' });
+  }
+  var isJpeg = decodedBytes && decodedBytes.length >= 3 &&
+    (decodedBytes[0] & 0xFF) === 0xFF &&
+    (decodedBytes[1] & 0xFF) === 0xD8 &&
+    (decodedBytes[2] & 0xFF) === 0xFF;
+  var isPng = decodedBytes && decodedBytes.length >= 4 &&
+    (decodedBytes[0] & 0xFF) === 0x89 &&
+    (decodedBytes[1] & 0xFF) === 0x50 &&
+    (decodedBytes[2] & 0xFF) === 0x4E &&
+    (decodedBytes[3] & 0xFF) === 0x47;
+  if (!isJpeg && !isPng) {
+    return jsonResponse_({ success: false, code: 'VALIDATION_ERROR', message: 'Format image non autorisé (JPEG ou PNG uniquement).' });
+  }
 
   var ss = getSpreadsheet_();
   var bonsSheet = ensureSheetWithHeaders_(ss, SHEET_BONS, BONS_HEADERS);
@@ -2944,13 +3271,13 @@ function handleUploadPhoto_(user, body) {
   }
 
   var safeFolderName = tracking.replace(/[^a-zA-Z0-9_-]/g, '_') || 'bon';
-  var safeFileName = fileNameRaw.replace(/[^a-zA-Z0-9._-]/g, '_') || ('photo_' + Date.now() + '.jpg');
-  if (!/\.jpe?g$|\.png$/i.test(safeFileName)) safeFileName += '.jpg';
+  var safeFileName = fileNameRaw.replace(/[^a-zA-Z0-9._-]/g, '_') || ('photo_' + Date.now() + (isPng ? '.png' : '.jpg'));
+  if (!/\.jpe?g$|\.png$/i.test(safeFileName)) safeFileName += (isPng ? '.png' : '.jpg');
 
   var rootFolder = getOrCreateChildFolder_(DriveApp.getRootFolder(), DRIVE_PHOTOS_FOLDER_NAME);
   var voucherFolder = getOrCreateChildFolder_(rootFolder, safeFolderName);
-  var mimeType = /\.png$/i.test(safeFileName) ? 'image/png' : 'image/jpeg';
-  var blob = Utilities.newBlob(Utilities.base64Decode(base64Data), mimeType, safeFileName);
+  var mimeType = isPng ? 'image/png' : 'image/jpeg';
+  var blob = Utilities.newBlob(decodedBytes, mimeType, safeFileName);
   var file = voucherFolder.createFile(blob);
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
@@ -3392,11 +3719,15 @@ function normalizeVoucherInput_(v) {
   var isLegacyDh = (rawCurrency === 'DH' || rawCurrency === 'DHS' || rawCurrency === 'MAD');
   var divisor = isLegacyDh ? 10 : 1;
 
-  var totalPrice = roundCurrency_(parseMoneySafe_(v.totalPrice || 0) / divisor);
-  var advanceAmount = roundCurrency_(parseMoneySafe_(v.advanceAmount || 0) / divisor);
-  var remaining = typeof v.remainingAmount === 'number'
+  var rawTotal = roundCurrency_(parseMoneySafe_(v.totalPrice || 0) / divisor);
+  var rawAdv = roundCurrency_(parseMoneySafe_(v.advanceAmount || 0) / divisor);
+  var rawRem = (typeof v.remainingAmount === 'number')
     ? roundCurrency_(v.remainingAmount / divisor)
-    : roundCurrency_(Math.max(0, totalPrice - advanceAmount));
+    : roundCurrency_(Math.max(0, rawTotal - rawAdv));
+  var fin = reconcileVoucherFinancials_(rawTotal, rawAdv, v.paymentStatus || 'NON_PAYE', rawRem, false);
+  var totalPrice = fin.totalPrice;
+  var advanceAmount = fin.advanceAmount;
+  var remaining = fin.remainingAmount;
   var isExt = toBool_(v.isExternalTransport);
   var externalCost = isExt ? roundCurrency_(parseMoneySafe_(v.externalCost || 0) / divisor) : 0;
   var detailArticles = stripItemStatusTags_(String(v.detailArticles || '').trim());
@@ -3429,9 +3760,9 @@ function normalizeVoucherInput_(v) {
     currency: 'EUR',
     advanceAmount: advanceAmount,
     remainingAmount: remaining,
-    paymentStatus: String(v.paymentStatus || 'NON_PAYE').trim(),
+    paymentStatus: fin.paymentStatus,
     paymentMethod: String(v.paymentMethod || 'ESPECES').trim(),
-    status: String(v.status || 'EN_ATTENTE').trim(),
+    status: normalizeVoucherStatus_(v.status || 'EN_ATTENTE'),
     isValidated: toBool_(v.isValidated),
     validatedBy: String(v.validatedBy || '').trim(),
     remarks: String(v.remarks || '').trim(),
@@ -3522,6 +3853,11 @@ function rowToVoucher_(r, layout) {
   var divisor = isLegacyDh ? 10 : 1;
   var rawDetail = String(get(layout.detailArticles) || '');
 
+  var rTotal = roundCurrency_(parseMoneySafe_(get(layout.totalPrice)) / divisor);
+  var rAdv = roundCurrency_(parseMoneySafe_(get(layout.advanceAmount)) / divisor);
+  var rRem = roundCurrency_(parseMoneySafe_(get(layout.remainingAmount)) / divisor);
+  var rFin = reconcileVoucherFinancials_(rTotal, rAdv, get(layout.paymentStatus) || 'NON_PAYE', rRem, false);
+
   return {
     trackingNumber: normalizeTrackingNumber_(formatCellString_(get(layout.tracking))),
     date: formatSheetDateIso_(get(layout.date)),
@@ -3537,13 +3873,13 @@ function rowToVoucher_(r, layout) {
     recipientAddress: String(get(layout.recipientAddress) || ''),
     totalColis: Math.max(1, Number(get(layout.totalColis) || 1)),
     totalWeightKg: Number(get(layout.totalWeightKg) || 0),
-    totalPrice: roundCurrency_(parseMoneySafe_(get(layout.totalPrice)) / divisor),
+    totalPrice: rFin.totalPrice,
     currency: 'EUR',
-    advanceAmount: roundCurrency_(parseMoneySafe_(get(layout.advanceAmount)) / divisor),
-    remainingAmount: roundCurrency_(parseMoneySafe_(get(layout.remainingAmount)) / divisor),
-    paymentStatus: String(get(layout.paymentStatus) || 'NON_PAYE'),
+    advanceAmount: rFin.advanceAmount,
+    remainingAmount: rFin.remainingAmount,
+    paymentStatus: rFin.paymentStatus,
     paymentMethod: String(get(layout.paymentMethod) || 'ESPECES'),
-    status: String(get(layout.status) || 'EN_ATTENTE'),
+    status: normalizeVoucherStatus_(get(layout.status) || 'EN_ATTENTE'),
     isValidated: toBool_(get(layout.isValidated)),
     validatedBy: String(get(layout.validatedBy) || ''),
     remarks: String(get(layout.remarks) || ''),
@@ -3850,8 +4186,13 @@ function authenticateToken_(token) {
     return { ok: false, code: 'UNAUTHORIZED', message: 'Signature du jeton invalide.' };
   }
 
-  var payloadStr = Utilities.newBlob(Utilities.base64DecodeWebSafe(payloadB64)).getDataAsString();
-  var payload = JSON.parse(payloadStr);
+  var payload;
+  try {
+    var payloadStr = Utilities.newBlob(Utilities.base64DecodeWebSafe(payloadB64)).getDataAsString();
+    payload = JSON.parse(payloadStr);
+  } catch (payloadErr) {
+    return { ok: false, code: 'UNAUTHORIZED', message: 'Jeton corrompu ou invalide.' };
+  }
   if (!payload || !payload.expiresAt || Date.now() >= Number(payload.expiresAt)) {
     return { ok: false, code: 'SESSION_EXPIRED', message: 'Session expirée. Veuillez vous reconnecter.' };
   }
@@ -3899,7 +4240,12 @@ function authenticateToken_(token) {
 }
 
 function signHmacSha256_(data) {
-  var secret = PropertiesService.getScriptProperties().getProperty('TOKEN_SECRET') || '';
+  var props = PropertiesService.getScriptProperties();
+  var secret = props.getProperty('TOKEN_SECRET') || '';
+  if (!secret) {
+    secret = Utilities.getUuid() + '-' + Utilities.getUuid();
+    props.setProperty('TOKEN_SECRET', secret);
+  }
   var bytes = Utilities.computeHmacSha256Signature(data, secret);
   return Utilities.base64EncodeWebSafe(bytes);
 }
@@ -4074,49 +4420,33 @@ function recalculateVoucherRowFinancials_(sheet, rowIdx, layout, editedColIdx) {
   if (layout.totalPrice < 0 || layout.advanceAmount < 0 || layout.remainingAmount < 0 || layout.paymentStatus < 0) return;
   var width = Math.max(layout.width, BONS_HEADERS.length);
   var row = sheet.getRange(rowIdx, 1, 1, width).getValues()[0];
-  var total = Math.round(Math.max(0, parseMoneySafe_(row[layout.totalPrice])) * 100) / 100;
-  var adv = Math.round(Math.max(0, parseMoneySafe_(row[layout.advanceAmount])) * 100) / 100;
-  var paySt = String(row[layout.paymentStatus] || 'PAYE').trim().toUpperCase();
-  if (paySt === 'PAYÉ') paySt = 'PAYE';
-  if (paySt === 'IMPAYE' || paySt === 'IMPAYÉ' || paySt === 'NON PAYE' || paySt === 'NON PAYÉ') paySt = 'NON_PAYE';
-  var rem = 0;
+  var payEdited = (editedColIdx === layout.paymentStatus);
+  var advEdited = (editedColIdx === layout.advanceAmount);
+  var total = roundCurrency_(Math.max(0, parseMoneySafe_(row[layout.totalPrice])));
+  var adv = roundCurrency_(Math.max(0, parseMoneySafe_(row[layout.advanceAmount])));
+  var paySt = normalizePaymentStatus_(row[layout.paymentStatus]);
+  var fin;
 
-  if (editedColIdx === layout.paymentStatus) {
-    if (paySt === 'PAYE') {
-      adv = total;
-      rem = 0;
-    } else if (paySt === 'NON_PAYE') {
-      adv = 0;
-      rem = total;
-    } else {
-      adv = Math.min(adv, total);
-      rem = Math.round(Math.max(0, total - adv) * 100) / 100;
-      if (total > 0 && adv >= total) {
-        paySt = 'PAYE';
-        rem = 0;
-      }
-    }
+  if (payEdited) {
+    fin = reconcileVoucherFinancials_(total, adv, paySt, row[layout.remainingAmount], true);
+  } else if (advEdited) {
+    var advPay = (total > MONEY_EPSILON_ && adv >= total - MONEY_EPSILON_)
+      ? 'PAYE'
+      : ((adv > MONEY_EPSILON_) ? 'AVANCE' : 'NON_PAYE');
+    fin = reconcileVoucherFinancials_(total, adv, advPay, row[layout.remainingAmount], false);
   } else {
-    if (adv >= total && total > 0) {
-      adv = total;
-      rem = 0;
-      paySt = 'PAYE';
-    } else if (adv > 0) {
-      rem = Math.round(Math.max(0, total - adv) * 100) / 100;
-      paySt = 'AVANCE';
-    } else if (paySt === 'PAYE' && editedColIdx !== layout.advanceAmount) {
-      adv = total;
-      rem = 0;
-    } else {
-      adv = 0;
-      rem = total;
-      paySt = 'NON_PAYE';
-    }
+    fin = reconcileVoucherFinancials_(total, adv, paySt, row[layout.remainingAmount], false);
   }
 
-  sheet.getRange(rowIdx, layout.advanceAmount + 1).setValue(adv);
-  sheet.getRange(rowIdx, layout.remainingAmount + 1).setValue(rem);
-  sheet.getRange(rowIdx, layout.paymentStatus + 1).setValue(paySt);
+  sheet.getRange(rowIdx, layout.advanceAmount + 1).setValue(fin.advanceAmount);
+  sheet.getRange(rowIdx, layout.remainingAmount + 1).setValue(fin.remainingAmount);
+  sheet.getRange(rowIdx, layout.paymentStatus + 1).setValue(fin.paymentStatus);
+  if (layout.status >= 0) {
+    var normSt = normalizeVoucherStatus_(row[layout.status]);
+    if (String(row[layout.status] || '') !== normSt) {
+      sheet.getRange(rowIdx, layout.status + 1).setValue(normSt);
+    }
+  }
 }
 
 function hasNonStatusCinVoucherChanges_(existing, candidate, ignoreMaskedFields, originalTracking, newTracking) {
@@ -4970,14 +5300,42 @@ function writeCountrySheetFast_(sheet, rows) {
   var width = BONS_HEADERS.length;
   var prevLastRow = sheet.getLastRow();
   var prevDataRows = Math.max(0, prevLastRow - 2);
+  var canonicalLayout = Object.assign({}, CANONICAL_BONS_LAYOUT_, { width: width });
   if (rows.length > 0) {
     ensureSheetDimensions_(sheet, Math.max(rows.length + 5, 20), width);
     sheet.getRange(3, 1, rows.length, 1).setNumberFormat('@');
-    sheet.getRange(3, 1, rows.length, width).setValues(rows);
+    var dataRange = sheet.getRange(3, 1, rows.length, width);
+    dataRange.setValues(rows).setVerticalAlignment('middle');
+
+    // Toujours repeindre les styles statiques pour éviter les anciens fonds rouges/verts collés
+    var bgs = [];
+    var fgs = [];
+    var fws = [];
+    var fls = [];
+    for (var r = 0; r < rows.length; r++) {
+      var st = computeVoucherRowStyle_(rows[r], r + 3, width, canonicalLayout);
+      bgs.push(st.bgs);
+      fgs.push(st.fgs);
+      fws.push(st.fws);
+      fls.push(st.fls);
+    }
+    dataRange.setBackgrounds(bgs).setFontColors(fgs).setFontWeights(fws).setFontLines(fls);
+
+    var moneyCols = [14, 15, 16, 29];
+    for (var mc = 0; mc < moneyCols.length; mc++) {
+      sheet.getRange(3, moneyCols[mc] + 1, rows.length, 1).setNumberFormat('#,##0.00" €"');
+    }
+    sheet.getRange(3, 13, rows.length, 1).setNumberFormat('0');
+    sheet.getRange(3, 14, rows.length, 1).setNumberFormat('0.0');
   }
   if (prevDataRows > rows.length) {
-    sheet.getRange(3 + rows.length, 1, prevDataRows - rows.length, width).clearContent();
+    var staleRange = sheet.getRange(3 + rows.length, 1, prevDataRows - rows.length, width);
+    staleRange.clearContent();
+    try { staleRange.setBackground('#FFFFFF').setFontColor('#1E293B').setFontWeight('normal').setFontLine('none'); } catch (ignoredReset) {}
   }
+  try {
+    applyBonsConditionalFormatting_(sheet, width, canonicalLayout, 3);
+  } catch (ignoredCountryCf) {}
 }
 
 function syncCountrySheets_(ss, preloadedBons, fullFormat) {
@@ -5174,6 +5532,10 @@ function writeCountrySheet_(ss, sheetName, bannerTitle, tabColor, headerBgColor,
     sheet.getRange(3, 13, rows.length, 1).setNumberFormat('0');
     sheet.getRange(3, 14, rows.length, 1).setNumberFormat('0.0');
   }
+
+  try {
+    applyBonsConditionalFormatting_(sheet, width, canonicalLayout, 3);
+  } catch (ignoredCountryCfFull) {}
 
   try {
     sheet.getRange(2, 1, Math.max(rows.length + 1, 2), width).createFilter();
@@ -5922,12 +6284,12 @@ function styleGroupesSheet_(ss) {
 }
 
 function resolveEffectiveDepartureStatus_(rawStatus, stats) {
-  var clean = String(rawStatus || 'OUVERT').trim().toUpperCase();
-  if (clean === 'OUVERT') return 'OUVERT';
-  if (clean === 'ANNULE' || clean === 'ANNULÉ') return 'ANNULE';
-  if (clean === 'LIVRE' || clean === 'LIVRÉ') return 'LIVRE';
+  var clean = normalizeForMatch_(rawStatus || 'OUVERT');
+  if (!clean || clean === 'ouvert' || clean === 'open') return 'OUVERT';
+  if (clean === 'annule' || clean === 'annulee' || clean === 'cancelled') return 'ANNULE';
+  if (clean === 'livre' || clean === 'livree' || clean === 'delivered') return 'LIVRE';
   if (stats && stats.allDelivered) return 'LIVRE';
-  if (clean === 'ARRIVE_AGENCE' || clean === 'ARRIVE' || clean === 'ARRIVÉ' || clean === 'ARRIVÉ EN AGENCE') return 'ARRIVE_AGENCE';
+  if (clean === 'arrive agence' || clean === 'arrive' || clean === 'arrive en agence') return 'ARRIVE_AGENCE';
   return 'EN_TRANSIT';
 }
 
@@ -5976,11 +6338,11 @@ function isOldDepartsLayout_(headerRow, lastCol) {
 }
 
 function normalizeDepartureStatus_(raw) {
-  var s = String(raw || 'OUVERT').trim().toUpperCase();
-  if (s === 'OUVERT') return 'OUVERT';
-  if (s === 'LIVRE' || s === 'LIVRÉ') return 'LIVRE';
-  if (s === 'ANNULE' || s === 'ANNULÉ') return 'ANNULE';
-  if (s === 'ARRIVE_AGENCE' || s === 'ARRIVE' || s === 'ARRIVÉ' || s === 'ARRIVÉ EN AGENCE' || s === 'ARRIVE_EN_AGENCE') {
+  var s = normalizeForMatch_(raw || 'OUVERT');
+  if (!s || s === 'ouvert' || s === 'open') return 'OUVERT';
+  if (s === 'livre' || s === 'livree' || s === 'delivered') return 'LIVRE';
+  if (s === 'annule' || s === 'annulee' || s === 'cancelled') return 'ANNULE';
+  if (s === 'arrive agence' || s === 'arrive' || s === 'arrive en agence') {
     return 'ARRIVE_AGENCE';
   }
   return 'EN_TRANSIT';
@@ -6484,51 +6846,52 @@ function styleDepartsSheet_(ss) {
   var sep = getFormulaSeparator_(ss);
   var rules = [
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('MAROC')
+      .whenFormulaSatisfied(localizeFormula_('=UPPER(TRIM($B2))="MAROC"', sep))
       .setBackground('#D1FAE5')
       .setFontColor('#065F46')
       .setBold(true)
       .setRanges([sheet.getRange(2, 2, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('FRANCE')
+      .whenFormulaSatisfied(localizeFormula_('=UPPER(TRIM($B2))="FRANCE"', sep))
       .setBackground('#DBEAFE')
       .setFontColor('#1E40AF')
       .setBold(true)
       .setRanges([sheet.getRange(2, 2, maxRows, 1)])
       .build(),
+    // Palette UNIQUE pour les statuts d'acheminement (identique à BONS / BONS_MAROC / BONS_FRANCE)
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('OUVERT')
-      .setBackground('#FEF3C7')
-      .setFontColor('#92400E')
+      .whenFormulaSatisfied(localizeFormula_('=UPPER(TRIM($E2))="OUVERT"', sep))
+      .setBackground(UNIFIED_STATUS_COLORS_.OUVERT.bg)
+      .setFontColor(UNIFIED_STATUS_COLORS_.OUVERT.fg)
       .setBold(true)
       .setRanges([sheet.getRange(2, 5, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('EN_TRANSIT')
-      .setBackground('#FFEDD5')
-      .setFontColor('#C2410C')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($E2))="EN_TRANSIT",UPPER(TRIM($E2))="EN TRANSIT")', sep))
+      .setBackground(UNIFIED_STATUS_COLORS_.EN_TRANSIT.bg)
+      .setFontColor(UNIFIED_STATUS_COLORS_.EN_TRANSIT.fg)
       .setBold(true)
       .setRanges([sheet.getRange(2, 5, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('ARRIVE_AGENCE')
-      .setBackground('#E0E7FF')
-      .setFontColor('#3730A3')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($E2))="ARRIVE_AGENCE",UPPER(TRIM($E2))="ARRIVE EN AGENCE",UPPER(TRIM($E2))="ARRIVÉ EN AGENCE",UPPER(TRIM($E2))="ARRIVE",UPPER(TRIM($E2))="ARRIVÉ")', sep))
+      .setBackground(UNIFIED_STATUS_COLORS_.ARRIVE_AGENCE.bg)
+      .setFontColor(UNIFIED_STATUS_COLORS_.ARRIVE_AGENCE.fg)
       .setBold(true)
       .setRanges([sheet.getRange(2, 5, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('LIVRE')
-      .setBackground('#DCFCE7')
-      .setFontColor('#166534')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($E2))="LIVRE",UPPER(TRIM($E2))="LIVRÉ")', sep))
+      .setBackground(UNIFIED_STATUS_COLORS_.LIVRE.bg)
+      .setFontColor(UNIFIED_STATUS_COLORS_.LIVRE.fg)
       .setBold(true)
       .setRanges([sheet.getRange(2, 5, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('ANNULE')
-      .setBackground('#F1F5F9')
-      .setFontColor('#475569')
+      .whenFormulaSatisfied(localizeFormula_('=OR(UPPER(TRIM($E2))="ANNULE",UPPER(TRIM($E2))="ANNULÉ")', sep))
+      .setBackground(UNIFIED_STATUS_COLORS_.ANNULE.bg)
+      .setFontColor(UNIFIED_STATUS_COLORS_.ANNULE.fg)
       .setBold(true)
       .setRanges([sheet.getRange(2, 5, maxRows, 1)])
       .build(),
@@ -6538,48 +6901,49 @@ function styleDepartsSheet_(ss) {
       .setRanges([sheet.getRange(2, 1, maxRows, DEPARTS_HEADERS.length)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberGreaterThan(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($L2),ROUND($L2,2)>0)', sep))
       .setBackground('#FEE2E2')
       .setFontColor('#991B1B')
       .setBold(true)
       .setRanges([sheet.getRange(2, 12, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberEqualTo(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($L2),ROUND($L2,2)<=0)', sep))
       .setBackground('#DCFCE7')
       .setFontColor('#166534')
       .setBold(true)
       .setRanges([sheet.getRange(2, 12, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberGreaterThan(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($P2),ROUND($P2,2)>0)', sep))
       .setBackground('#FEE2E2')
       .setFontColor('#991B1B')
       .setBold(true)
       .setRanges([sheet.getRange(2, 16, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberEqualTo(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($P2),ROUND($P2,2)<=0)', sep))
       .setBackground('#DCFCE7')
       .setFontColor('#166534')
       .setBold(true)
       .setRanges([sheet.getRange(2, 16, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberGreaterThanOrEqualTo(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($Q2),ROUND($Q2,2)>=0)', sep))
       .setBackground('#DCFCE7')
       .setFontColor('#166534')
       .setBold(true)
       .setRanges([sheet.getRange(2, 17, maxRows, 1)])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenNumberLessThan(0)
+      .whenFormulaSatisfied(localizeFormula_('=AND(ISNUMBER($Q2),ROUND($Q2,2)<0)', sep))
       .setBackground('#FEE2E2')
       .setFontColor('#991B1B')
       .setBold(true)
       .setRanges([sheet.getRange(2, 17, maxRows, 1)])
       .build()
   ];
+  try { sheet.clearConditionalFormatRules(); } catch (ignoredDepClear) {}
   try { sheet.setConditionalFormatRules(rules); } catch (ignoredCf) {}
 }
 
@@ -7361,24 +7725,27 @@ function computeDepartureStatsFromBons_(ss, trackingNumbersCell, preloadedBonsDa
       var trk = layout.tracking >= 0 ? trackingMatchKey_(r[layout.tracking]) : '';
       if (!trk || !trackSet[trk]) continue;
       count++;
-      var st = layout.status >= 0 ? String(r[layout.status] || '').trim().toUpperCase() : '';
-      if (st !== 'ANNULE') nonCancelledCount++;
+      var st = layout.status >= 0 ? normalizeVoucherStatus_(r[layout.status]) : 'EN_ATTENTE';
+      if (st === 'ANNULE') continue;
+      nonCancelledCount++;
       if (st === 'LIVRE') deliveredCount++;
       colis += Number(layout.totalColis >= 0 ? r[layout.totalColis] : 0) || 0;
       weight += parseMoneySafe_(layout.totalWeightKg >= 0 ? r[layout.totalWeightKg] : 0);
       var price = parseMoneySafe_(layout.totalPrice >= 0 ? r[layout.totalPrice] : 0);
       var adv = parseMoneySafe_(layout.advanceAmount >= 0 ? r[layout.advanceAmount] : 0);
       var rem = parseMoneySafe_(layout.remainingAmount >= 0 ? r[layout.remainingAmount] : 0);
-      var payStatus = String(layout.paymentStatus >= 0 ? r[layout.paymentStatus] : '').trim().toUpperCase();
+      var payStatus = normalizePaymentStatus_(layout.paymentStatus >= 0 ? r[layout.paymentStatus] : 'NON_PAYE');
+      var finRow = reconcileVoucherFinancials_(price, adv, payStatus, rem, false);
       var ext = parseMoneySafe_(layout.externalCost >= 0 ? r[layout.externalCost] : 0);
-      ca += price;
-      collected += (payStatus === 'PAYE') ? price : ((payStatus === 'AVANCE') ? adv : 0);
-      remaining += rem;
+      ca += finRow.totalPrice;
+      collected += (finRow.paymentStatus === 'PAYE') ? finRow.totalPrice : ((finRow.paymentStatus === 'AVANCE') ? finRow.advanceAmount : 0);
+      remaining += finRow.remainingAmount;
       extCost += ext;
     }
   }
   return {
-    count: count,
+    count: nonCancelledCount,
+    totalCount: count,
     nonCancelledCount: nonCancelledCount,
     deliveredCount: deliveredCount,
     allDelivered: (nonCancelledCount > 0 && deliveredCount === nonCancelledCount),
@@ -7412,7 +7779,7 @@ function applyDepartureCarrierToBonsBatch_(ss, trackingNumbersCell, carrierName,
     if (isVoucherRowDeleted_(r, layout)) continue;
     var trk = layout.tracking >= 0 ? trackingMatchKey_(r[layout.tracking]) : '';
     if (!trk || !trackSet[trk]) continue;
-    var st = layout.status >= 0 ? String(r[layout.status] || '').trim().toUpperCase() : '';
+    var st = layout.status >= 0 ? normalizeVoucherStatus_(r[layout.status]) : 'EN_ATTENTE';
     if (st === 'ANNULE') continue;
     eligibleIndexes.push(i);
     totalWeight += Math.max(0, parseMoneySafe_(layout.totalWeightKg >= 0 ? r[layout.totalWeightKg] : 0));
@@ -7427,6 +7794,7 @@ function applyDepartureCarrierToBonsBatch_(ss, trackingNumbersCell, carrierName,
   var nowIso = formatIsoNow_();
   var updatedCount = 0;
   var anyRowChanged = false;
+  var modifiedRowIndices = [];
   var cleanCarrier = String(carrierName || '').trim().replace(/\s+/g, ' ');
 
   for (var ei = 0; ei < eligibleIndexes.length; ei++) {
@@ -7435,7 +7803,7 @@ function applyDepartureCarrierToBonsBatch_(ss, trackingNumbersCell, carrierName,
     var rowChanged = false;
 
     if (layout.status >= 0) {
-      var curSt = String(row[layout.status] || '').trim().toUpperCase();
+      var curSt = normalizeVoucherStatus_(row[layout.status]);
       if (curSt !== 'LIVRE' && curSt !== 'ANNULE' && curSt !== 'EN_TRANSIT') {
         row[layout.status] = 'EN_TRANSIT';
         rowChanged = true;
@@ -7481,11 +7849,16 @@ function applyDepartureCarrierToBonsBatch_(ss, trackingNumbersCell, carrierName,
       if (layout.version >= 0) row[layout.version] = Math.max(1, (Number(row[layout.version]) || 1) + 1);
       anyRowChanged = true;
       updatedCount++;
+      modifiedRowIndices.push(rowIdx);
     }
   }
 
   if (anyRowChanged) {
     range.setValues(values);
+    for (var mi = 0; mi < modifiedRowIndices.length; mi++) {
+      var mIdx = modifiedRowIndices[mi];
+      try { styleVoucherRow_(bonsSheet, mIdx + 1, values[mIdx], layout); } catch (ignoredCarStyle) {}
+    }
     if (cleanCarrier) {
       try { ensureCarrierSaved_(ss, cleanCarrier, ''); } catch (ignoredCar) {}
     }
@@ -7541,15 +7914,16 @@ function applyDepartureStatusToBonsBatch_(ss, trackingNumbersCell, targetDepStat
   var nowIso = formatIsoNow_();
   var updatedCount = 0;
   var anyRowChanged = false;
+  var modifiedStatusRows = [];
 
   for (var i = 1; i < values.length; i++) {
     var row = values[i];
     if (isVoucherRowDeleted_(row, layout)) continue;
     var trk = layout.tracking >= 0 ? trackingMatchKey_(row[layout.tracking]) : '';
     if (!trk || !trackSet[trk]) continue;
-    var curSt = String(row[layout.status] || '').trim().toUpperCase();
+    var curSt = normalizeVoucherStatus_(row[layout.status]);
     if (targetVoucherStatus !== 'ANNULE' && curSt === 'ANNULE') continue;
-    if (curSt === targetVoucherStatus) continue;
+    if (curSt === targetVoucherStatus && String(row[layout.status] || '') === targetVoucherStatus) continue;
 
     row[layout.status] = targetVoucherStatus;
     if (layout.updatedAt >= 0) row[layout.updatedAt] = nowIso;
@@ -7557,10 +7931,15 @@ function applyDepartureStatusToBonsBatch_(ss, trackingNumbersCell, targetDepStat
     if (layout.version >= 0) row[layout.version] = Math.max(1, (Number(row[layout.version]) || 1) + 1);
     anyRowChanged = true;
     updatedCount++;
+    modifiedStatusRows.push(i);
   }
 
   if (anyRowChanged) {
     range.setValues(values);
+    for (var si = 0; si < modifiedStatusRows.length; si++) {
+      var sIdx = modifiedStatusRows[si];
+      try { styleVoucherRow_(bonsSheet, sIdx + 1, values[sIdx], layout); } catch (ignoredStStyle) {}
+    }
     try {
       appendHistory_(ss, {
         action: 'DEPART_STATUT_UPDATE',
@@ -8448,6 +8827,7 @@ function handleDeleteTransfer_(user, body) {
   var sheet = ensureSheetWithHeaders_(ss, SHEET_TRANSFERTS, TRANSFERTS_HEADERS);
   var isAdmin = String((user && user.role) || '').trim().toUpperCase() === 'ADMIN';
   var values = sheet.getDataRange().getValues();
+  var deletedTransferCode = '';
   for (var i = 1; i < values.length; i++) {
     if (String(values[i][0] || '').trim() === id) {
       var st = normalizeTransferStatus_(values[i][3]);
@@ -8458,8 +8838,43 @@ function handleDeleteTransfer_(user, body) {
           message: 'Ce transfert est validé et verrouillé. Seul l\'administrateur peut le supprimer.'
         });
       }
+      deletedTransferCode = String(values[i][1] || '').trim().toUpperCase();
       sheet.deleteRow(i + 1);
       break;
+    }
+  }
+  if (deletedTransferCode) {
+    var bonsSheet = ensureSheetWithHeaders_(ss, SHEET_BONS, BONS_HEADERS);
+    var layout = getBonsLayout_(bonsSheet);
+    if (layout.nationalTransferId >= 0) {
+      var bonsValues = bonsSheet.getDataRange().getValues();
+      var nowIso = formatIsoNow_();
+      for (var bi = 1; bi < bonsValues.length; bi++) {
+        var rowCode = String(bonsValues[bi][layout.nationalTransferId] || '').trim().toUpperCase();
+        if (rowCode === deletedTransferCode) {
+          var rowIdx = bi + 1;
+          bonsSheet.getRange(rowIdx, layout.nationalTransferId + 1).setValue('');
+          if (layout.nationalCarrierName >= 0) {
+            bonsSheet.getRange(rowIdx, layout.nationalCarrierName + 1).setValue('');
+          }
+          if (layout.nationalTransferCost >= 0) {
+            bonsSheet.getRange(rowIdx, layout.nationalTransferCost + 1).setValue(0);
+          }
+          if (layout.nationalDestinationCity >= 0) {
+            bonsSheet.getRange(rowIdx, layout.nationalDestinationCity + 1).setValue('');
+          }
+          if (layout.updatedAt >= 0) {
+            bonsSheet.getRange(rowIdx, layout.updatedAt + 1).setValue(nowIso);
+          }
+          if (layout.updatedByUserId >= 0 && user && user.userId) {
+            bonsSheet.getRange(rowIdx, layout.updatedByUserId + 1).setValue(user.userId);
+          }
+          if (layout.version >= 0) {
+            var nextVer = (Number(bonsValues[bi][layout.version]) || 1) + 1;
+            bonsSheet.getRange(rowIdx, layout.version + 1).setValue(nextVer);
+          }
+        }
+      }
     }
   }
   return jsonResponse_({ success: true, message: 'Transfert supprimé.' });

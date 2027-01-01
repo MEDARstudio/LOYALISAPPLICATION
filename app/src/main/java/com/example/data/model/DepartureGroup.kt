@@ -81,8 +81,8 @@ data class DepartureGroup(
         val norm = normalizeStatus(status)
         if (norm == STATUS_OPEN) return STATUS_OPEN
         if (norm == STATUS_CANCELLED) return STATUS_CANCELLED
-        val nonCancelled = assignedVouchers.filter { !it.status.equals("ANNULE", ignoreCase = true) }
-        if (nonCancelled.isNotEmpty() && nonCancelled.all { it.status.equals("LIVRE", ignoreCase = true) }) {
+        val nonCancelled = assignedVouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+        if (nonCancelled.isNotEmpty() && nonCancelled.all { Voucher.normalizeStatus(it.status) == "LIVRE" }) {
             return STATUS_DELIVERED
         }
         if (norm == STATUS_ARRIVED) return STATUS_ARRIVED
@@ -158,11 +158,16 @@ data class DepartureGroup(
         )
 
         fun normalizeStatus(raw: String?): String {
-            return when (raw.orEmpty().trim().uppercase(Locale.ROOT)) {
-                STATUS_OPEN -> STATUS_OPEN
-                STATUS_ARRIVED, "ARRIVE", "ARRIVÉ", "ARRIVÉ EN AGENCE", "ARRIVE_EN_AGENCE" -> STATUS_ARRIVED
-                STATUS_DELIVERED, "LIVRÉ" -> STATUS_DELIVERED
-                STATUS_CANCELLED, "ANNULÉ" -> STATUS_CANCELLED
+            val token = Voucher.normalizeAgentToken(raw.orEmpty())
+                .replace(Regex("[-_]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return when (token) {
+                "ouvert", "open" -> STATUS_OPEN
+                "arrive agence", "arrive", "arrive en agence", "en agence" -> STATUS_ARRIVED
+                "livre", "livree", "delivered", "retire" -> STATUS_DELIVERED
+                "annule", "annulee", "cancelled", "canceled" -> STATUS_CANCELLED
+                "charge", "en transit", "transit", "en route", "loaded" -> STATUS_IN_TRANSIT
                 else -> STATUS_IN_TRANSIT
             }
         }
@@ -188,7 +193,7 @@ data class DepartureGroup(
          */
         fun distributeCarrierCost(vouchers: List<Voucher>, totalCostEur: Double): Map<String, Double> {
             val safeTotal = Voucher.roundCurrency(totalCostEur.coerceAtLeast(0.0))
-            val eligible = vouchers.filter { !it.status.equals("ANNULE", ignoreCase = true) }
+            val eligible = vouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
             if (safeTotal <= 0.0 || eligible.isEmpty()) return emptyMap()
             val totalWeight = eligible.sumOf { it.totalWeightKg.coerceAtLeast(0.0) }
             val result = LinkedHashMap<String, Double>(eligible.size)
@@ -431,29 +436,32 @@ data class DepartureStats(
 ) {
     companion object {
         fun compute(vouchers: List<Voucher>): DepartureStats {
-            val totalRevenue = vouchers.sumOf { it.totalPriceEur }
-            val totalCollected = vouchers.sumOf {
-                when (it.paymentStatus) {
+            val active = vouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+            val totalRevenue = active.sumOf { it.totalPriceEur }
+            val totalCollected = active.sumOf {
+                when (Voucher.normalizePaymentStatus(it.paymentStatus)) {
                     "PAYE" -> it.totalPriceEur
                     "AVANCE" -> it.advanceAmountEur
                     else -> 0.0
                 }
             }
-            val totalRemaining = vouchers.sumOf { it.remainingAmountEur }
-            val externalList = vouchers.filter { it.isExternalTransport }
+            val totalRemaining = active.sumOf {
+                if (it.isPaid) 0.0 else it.remainingAmountEur.coerceAtLeast(0.0)
+            }
+            val externalList = active.filter { it.isExternalTransport }
             val totalExternal = externalList.sumOf { it.externalCostEur }
             return DepartureStats(
-                voucherCount = vouchers.size,
-                totalPackages = vouchers.sumOf { it.totalColis },
-                totalWeightKg = vouchers.sumOf { it.totalWeightKg },
+                voucherCount = active.size,
+                totalPackages = active.sumOf { it.totalColis },
+                totalWeightKg = active.sumOf { it.totalWeightKg },
                 totalRevenueEur = Voucher.roundCurrency(totalRevenue),
                 totalCollectedEur = Voucher.roundCurrency(totalCollected),
                 totalRemainingEur = Voucher.roundCurrency(totalRemaining),
                 totalExternalCostEur = Voucher.roundCurrency(totalExternal),
                 netMarginEur = Voucher.roundCurrency(totalRevenue - totalExternal),
-                deliveredCount = vouchers.count { it.status.equals("LIVRE", ignoreCase = true) },
-                inTransitCount = vouchers.count { it.status.equals("EN_TRANSIT", ignoreCase = true) },
-                pendingCount = vouchers.count { it.status.equals("EN_ATTENTE", ignoreCase = true) },
+                deliveredCount = active.count { Voucher.normalizeStatus(it.status) == "LIVRE" },
+                inTransitCount = active.count { Voucher.normalizeStatus(it.status) == "EN_TRANSIT" },
+                pendingCount = active.count { Voucher.normalizeStatus(it.status) == "EN_ATTENTE" },
                 externalVouchersCount = externalList.size
             )
         }

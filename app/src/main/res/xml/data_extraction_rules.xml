@@ -5,15 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="loyalis_secure_session_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_notifications.xml"/>
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="loyalis_secure_session_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_notifications.xml"/>
     </device-transfer>
-    -->
 </data-extraction-rules>

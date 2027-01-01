@@ -590,7 +590,7 @@ fun DeparturesScreen(
         DepartureStatusDialog(
             departure = dep,
             currentStatus = effectiveStatus,
-            deliveredCount = assigned.count { it.status.equals("LIVRE", ignoreCase = true) },
+            deliveredCount = assigned.count { Voucher.normalizeStatus(it.status) == "LIVRE" },
             totalCount = assigned.size,
             onSelectStatus = { chosen ->
                 if (dep.isOpen && chosen == DepartureGroup.STATUS_IN_TRANSIT) {
@@ -626,8 +626,12 @@ fun DeparturesScreen(
                 if (dep.carrierPaidEur > 0.0) String.format(Locale.US, "%.2f", dep.carrierPaidEur).removeSuffix(".00") else ""
             )
         }
-        val parsedCarrierTotal = carrierTotalText.replace(',', '.').trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-        val parsedCarrierPaid = carrierPaidText.replace(',', '.').trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val parsedCarrierTotal = carrierTotalText
+            .replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim()
+            .toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val parsedCarrierPaid = carrierPaidText
+            .replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim()
+            .toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
         val computedCarrierRemaining = Voucher.roundCurrency((parsedCarrierTotal - parsedCarrierPaid).coerceAtLeast(0.0))
         val filteredCarriers = remember(carrierSuggestions, selectedCarrier) {
             val q = selectedCarrier.trim()
@@ -642,11 +646,10 @@ fun DeparturesScreen(
             effectiveEnd,
             isOpen = false
         )
-        val nonCancelledCount = assigned.count { !it.status.equals("ANNULE", ignoreCase = true) }
+        val nonCancelledCount = assigned.count { Voucher.normalizeStatus(it.status) != "ANNULE" }
         val transitionCount = assigned.count {
-            !it.status.equals("LIVRE", ignoreCase = true) &&
-                !it.status.equals("ANNULE", ignoreCase = true) &&
-                !it.status.equals("EN_TRANSIT", ignoreCase = true)
+            val ns = Voucher.normalizeStatus(it.status)
+            ns != "LIVRE" && ns != "ANNULE" && ns != "EN_TRANSIT"
         }
         AlertDialog(
             onDismissRequest = { closeConfirmDeparture = null },
@@ -987,7 +990,7 @@ private fun DepartureCard(
     val canDeleteThisDeparture = canDelete && canEditThisDeparture
     val totalCount = assignedVouchers.size
     val deliveredCount = remember(assignedVouchers) {
-        assignedVouchers.count { it.status.equals("LIVRE", ignoreCase = true) }
+        assignedVouchers.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
     }
     val undeliveredCount = (totalCount - deliveredCount).coerceAtLeast(0)
     val statusColor = departureStatusColor(effectiveStatus)
@@ -1004,10 +1007,10 @@ private fun DepartureCard(
         }
     }
     val undeliveredVouchers = remember(displayedVouchers) {
-        displayedVouchers.filterNot { it.status.equals("LIVRE", ignoreCase = true) }
+        displayedVouchers.filterNot { Voucher.normalizeStatus(it.status) == "LIVRE" }
     }
     val deliveredVouchers = remember(displayedVouchers) {
-        displayedVouchers.filter { it.status.equals("LIVRE", ignoreCase = true) }
+        displayedVouchers.filter { Voucher.normalizeStatus(it.status) == "LIVRE" }
     }
 
     Card(
@@ -1502,13 +1505,13 @@ private fun DepartureVoucherRow(
                     textDecoration = strike
                 )
                 Text(
-                    text = voucher.status,
+                    text = Voucher.normalizeStatus(voucher.status),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    color = when (voucher.status) {
+                    color = when (Voucher.normalizeStatus(voucher.status)) {
                         "LIVRE" -> EmeraldSuccess
-                        "ARRIVE_AGENCE" -> SafetyOrange
-                        "EN_TRANSIT" -> FranceBlue
+                        "ARRIVE_AGENCE" -> Color(0xFF38BDF8)
+                        "EN_TRANSIT" -> SafetyOrange
                         "ANNULE" -> RoseDanger
                         else -> AmberWarning
                     }
@@ -1743,7 +1746,7 @@ fun ActiveDeparturesBanner(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         val effectiveSt = dep.resolveEffectiveStatus(assigned)
-                        val bannerDelivered = assigned.count { it.status.equals("LIVRE", ignoreCase = true) }
+                        val bannerDelivered = assigned.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
                         val bannerTotal = assigned.size
                         val bannerStColor = departureStatusColor(effectiveSt)
                         Row(

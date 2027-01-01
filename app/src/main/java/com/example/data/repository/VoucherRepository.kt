@@ -83,6 +83,7 @@ class VoucherRepository(
     val unsyncedCount: Flow<Int> = voucherDao.observeUnsyncedCount()
 
     private val syncMutex = Mutex()
+    private val trackingMutex = Mutex()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -136,12 +137,18 @@ class VoucherRepository(
         if (legacyLocal.isNotEmpty()) {
             for (v in legacyLocal) {
                 val newTotal = Voucher.roundCurrency(v.totalPrice / Voucher.DH_PER_EURO)
-                val newAdvance = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
-                val newRemaining = if (v.remainingAmount > 0.0) {
+                val newAdvanceRaw = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
+                val newRemainingRaw = if (v.remainingAmount > 0.0) {
                     Voucher.roundCurrency(v.remainingAmount / Voucher.DH_PER_EURO)
                 } else {
-                    maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvance))
+                    maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvanceRaw))
                 }
+                val (newAdvance, newRemaining, newPayStatus) = Voucher.reconcileFinancials(
+                    totalPrice = newTotal,
+                    advanceAmount = newAdvanceRaw,
+                    paymentStatus = v.paymentStatus,
+                    remainingAmount = newRemainingRaw
+                )
                 val newExternalCost = Voucher.roundCurrency(v.externalCost / Voucher.DH_PER_EURO)
                 val newItems = v.parseItems().map { item ->
                     item.copy(price = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO))
@@ -151,6 +158,7 @@ class VoucherRepository(
                         totalPrice = newTotal,
                         advanceAmount = newAdvance,
                         remainingAmount = newRemaining,
+                        paymentStatus = newPayStatus,
                         externalCost = newExternalCost,
                         itemsJson = Voucher.serializeItems(newItems),
                         currency = Voucher.CURRENCY_EUR
@@ -231,25 +239,27 @@ class VoucherRepository(
     )
 
     suspend fun generateNextTrackingNumber(): GeneratedTracking = withContext(Dispatchers.IO) {
-        val config = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
-        val maxFromDb = voucherDao.getMaxSequenceNumber() ?: 0L
-        val allVouchers = voucherDao.getVouchersSnapshot()
-        val maxFromTracking = allVouchers.maxOfOrNull { v ->
-            val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
-            maxOf(v.sequenceNumber, digits)
-        } ?: 0L
+        trackingMutex.withLock {
+            val config = agencyConfigDao.getConfigSnapshot() ?: AgencyConfig()
+            val maxFromDb = voucherDao.getMaxSequenceNumber() ?: 0L
+            val allVouchers = voucherDao.getVouchersSnapshot()
+            val maxFromTracking = allVouchers.maxOfOrNull { v ->
+                val digits = v.trackingNumber.filter { it.isDigit() }.toLongOrNull() ?: 0L
+                maxOf(v.sequenceNumber, digits)
+            } ?: 0L
 
-        val nextSeq = maxOf(config.lastSequenceNumber, maxFromDb + 1, maxFromTracking + 1)
-        val prefix = config.trackingPrefix.trim()
-        val generated = Voucher.formatTrackingNumber(prefix, nextSeq)
+            val nextSeq = maxOf(config.lastSequenceNumber, maxFromDb + 1, maxFromTracking + 1)
+            val prefix = config.trackingPrefix.trim()
+            val generated = Voucher.formatTrackingNumber(prefix, nextSeq)
 
-        // Advance sequence number in database configuration so future calls and UI advance immediately
-        agencyConfigDao.saveConfig(config.copy(lastSequenceNumber = nextSeq + 1))
+            // Advance sequence number in database configuration so future calls and UI advance immediately
+            agencyConfigDao.saveConfig(config.copy(lastSequenceNumber = nextSeq + 1))
 
-        GeneratedTracking(
-            trackingNumber = generated,
-            sequenceNumber = nextSeq
-        )
+            GeneratedTracking(
+                trackingNumber = generated,
+                sequenceNumber = nextSeq
+            )
+        }
     }
 
     suspend fun getNextTrackingNumber(): String = withContext(Dispatchers.IO) {
@@ -315,7 +325,7 @@ class VoucherRepository(
 
         val vouchers = voucherDao.getVouchersSnapshot()
         vouchers.forEach { voucher ->
-            val isDelivered = voucher.status.equals("LIVRE", ignoreCase = true)
+            val isDelivered = Voucher.normalizeStatus(voucher.status) == "LIVRE"
             val referenceMs = if (isDelivered) {
                 if (voucher.updatedAt > 0L) voucher.updatedAt else voucher.createdAt
             } else {
@@ -402,21 +412,24 @@ class VoucherRepository(
     ): Int = withContext(Dispatchers.IO) {
         if (vouchers.isEmpty()) return@withContext 0
         val existingKeys = voucherDao.getVouchersSnapshot()
-            .map { it.trackingNumber.trim().uppercase(Locale.US) }
+            .map { Voucher.trackingMatchKey(it.trackingNumber) }
+            .filter { it.isNotBlank() }
             .toMutableSet()
 
         val toInsert = mutableListOf<Voucher>()
         vouchers.forEach { v ->
-            val key = v.trackingNumber.trim().uppercase(Locale.US)
+            val normalizedTracking = Voucher.normalizeTrackingNumber(v.trackingNumber)
+            val key = Voucher.trackingMatchKey(normalizedTracking)
             if (key.isNotBlank() && existingKeys.add(key)) {
+                val base = v.copy(trackingNumber = normalizedTracking)
                 toInsert.add(
                     if (queueForSheetsSync) {
-                        v.copy(
+                        base.copy(
                             syncStatus = Voucher.SYNC_STATUS_PENDING_CREATE,
                             pendingRequestId = UUID.randomUUID().toString()
                         )
                     } else {
-                        v.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED)
+                        base.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED)
                     }
                 )
             }
@@ -864,9 +877,10 @@ class VoucherRepository(
                         changes = "paymentStatus: ${v.paymentStatus} -> PAYE, remainingAmount: ${v.remainingAmount} -> 0.0"
                     )
                 )
+                val safeTotal = if (v.totalPrice > Voucher.MONEY_EPSILON) Voucher.roundCurrency(v.totalPrice) else 0.0
                 val updated = v.copy(
                     paymentStatus = "PAYE",
-                    advanceAmount = v.totalPrice,
+                    advanceAmount = safeTotal,
                     remainingAmount = 0.0,
                     historyJson = Voucher.serializeHistory(currentHistory),
                     updatedAt = System.currentTimeMillis(),
@@ -907,6 +921,10 @@ class VoucherRepository(
      */
     suspend fun syncToPostgreSql(url: String, apiKey: String): Result<String> = withContext(Dispatchers.IO) {
         try {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("https://")) {
+                return@withContext Result.failure(IllegalArgumentException("L'URL de synchronisation doit commencer par https://"))
+            }
             val vouchers = voucherDao.getVouchersSnapshot()
             val config = getConfigSnapshot()
 
@@ -943,7 +961,7 @@ class VoucherRepository(
 
                 obj.put("departureCity", v.departureCity)
                 obj.put("destinationCity", v.destinationCity)
-                obj.put("items", JSONArray(v.itemsJson))
+                obj.put("items", try { JSONArray(v.itemsJson) } catch (_: Exception) { JSONArray() })
                 obj.put("totalColis", v.totalColis)
                 obj.put("totalWeightKg", v.totalWeightKg)
                 obj.put("totalPrice", v.totalPrice)
@@ -965,22 +983,23 @@ class VoucherRepository(
 
             val body = rootJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
             val requestBuilder = Request.Builder()
-                .url(url)
+                .url(cleanUrl)
                 .post(body)
                 .addHeader("Content-Type", "application/json")
-                .addHeader("User-Agent", "LoyalisTrans-Mobile/1.0")
+                .addHeader("User-Agent", "LoyalisTrans-Android/${com.example.BuildConfig.VERSION_NAME}")
 
             if (apiKey.isNotBlank()) {
                 requestBuilder.addHeader("apikey", apiKey)
                 requestBuilder.addHeader("Authorization", "Bearer $apiKey")
             }
 
-            val response = httpClient.newCall(requestBuilder.build()).execute()
-            if (response.isSuccessful) {
-                agencyConfigDao.saveConfig(config.copy(lastSyncTimestamp = System.currentTimeMillis()))
-                Result.success("Synchronisation réussie avec PostgreSQL (${vouchers.size} expéditions envoyées)")
-            } else {
-                Result.failure(Exception("Serveur a répondu avec code ${response.code}: ${response.body?.string()}"))
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.isSuccessful) {
+                    agencyConfigDao.saveConfig(config.copy(lastSyncTimestamp = System.currentTimeMillis()))
+                    Result.success("Synchronisation réussie avec PostgreSQL (${vouchers.size} expéditions envoyées)")
+                } else {
+                    Result.failure(Exception("Serveur a répondu avec code ${response.code}: ${response.body?.string()}"))
+                }
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -1657,10 +1676,11 @@ class VoucherRepository(
 
         return when (apiRes) {
             is ApiResponse.Success -> {
+                val (mergedBon, mergedCase) = mergePhotoFields(updatedVoucher, apiRes.data)
                 val confirmed = apiRes.data.copy(
                     id = updatedVoucher.id,
-                    bonReelPhotoUri = updatedVoucher.bonReelPhotoUri,
-                    casePhotosJson = updatedVoucher.casePhotosJson,
+                    bonReelPhotoUri = mergedBon,
+                    casePhotosJson = mergedCase,
                     historyJson = updatedVoucher.historyJson,
                     syncStatus = Voucher.SYNC_STATUS_SYNCED,
                     pendingRequestId = "",
@@ -2001,11 +2021,17 @@ class VoucherRepository(
                                         message = res.message
                                     )
                                 }
-                                if (firstErrorMessage.isBlank()) firstErrorMessage = res.message
-                                voucherDao.updateVoucher(
-                                    stillExists.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED, pendingRequestId = "", syncError = res.message)
-                                )
-                                errors++
+                                if (res.code == "NOT_FOUND") {
+                                    voucherDao.deleteVoucherById(stillExists.id)
+                                    localSnapshotById.remove(stillExists.id)
+                                    autoResolved++
+                                } else {
+                                    if (firstErrorMessage.isBlank()) firstErrorMessage = res.message
+                                    voucherDao.updateVoucher(
+                                        stillExists.copy(syncStatus = Voucher.SYNC_STATUS_SYNCED, pendingRequestId = "", syncError = res.message)
+                                    )
+                                    errors++
+                                }
                             }
                         }
                     }
@@ -2372,12 +2398,18 @@ class VoucherRepository(
 
         for (v in targets) {
             val newTotal = Voucher.roundCurrency(v.totalPrice / Voucher.DH_PER_EURO)
-            val newAdvance = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
-            val newRemaining = if (v.remainingAmount > 0.0) {
+            val newAdvanceRaw = Voucher.roundCurrency(v.advanceAmount / Voucher.DH_PER_EURO)
+            val newRemainingRaw = if (v.remainingAmount > 0.0) {
                 Voucher.roundCurrency(v.remainingAmount / Voucher.DH_PER_EURO)
             } else {
-                maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvance))
+                maxOf(0.0, Voucher.roundCurrency(newTotal - newAdvanceRaw))
             }
+            val (newAdvance, newRemaining, newPayStatus) = Voucher.reconcileFinancials(
+                totalPrice = newTotal,
+                advanceAmount = newAdvanceRaw,
+                paymentStatus = v.paymentStatus,
+                remainingAmount = newRemainingRaw
+            )
             val newExternalCost = Voucher.roundCurrency(v.externalCost / Voucher.DH_PER_EURO)
             val newItems = v.parseItems().map { item ->
                 item.copy(price = Voucher.roundCurrency(item.price / Voucher.DH_PER_EURO))
@@ -2399,6 +2431,7 @@ class VoucherRepository(
                     totalPrice = newTotal,
                     advanceAmount = newAdvance,
                     remainingAmount = newRemaining,
+                    paymentStatus = newPayStatus,
                     externalCost = newExternalCost,
                     itemsJson = Voucher.serializeItems(newItems),
                     currency = Voucher.CURRENCY_EUR,
@@ -2477,9 +2510,9 @@ class VoucherRepository(
     ): DeliveryGroup? = withContext(Dispatchers.IO) {
         val dao = deliveryGroupDao ?: return@withContext null
         val existing = dao.getGroupById(groupId) ?: return@withContext null
-        val trackNorm = voucher.trackingNumber.trim().lowercase()
+        val trackKey = Voucher.trackingMatchKey(voucher.trackingNumber)
         val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
-        val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
+        val remainingTracks = existing.parseTrackingNumbers().filterNot { Voucher.trackingMatchKey(it) == trackKey }
         val updated = existing.copy(
             voucherIdsJson = DeliveryGroup.serializeStringList(remainingIds),
             trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks),
@@ -3033,9 +3066,9 @@ class VoucherRepository(
         val dao = departureGroupDao ?: return@withContext null
         val existing = dao.getDepartureById(departureId) ?: return@withContext null
         if (!canModifyDeparture(existing)) return@withContext null
-        val trackNorm = voucher.trackingNumber.trim().lowercase()
+        val trackKey = Voucher.trackingMatchKey(voucher.trackingNumber)
         val remainingIds = existing.parseVoucherIds().filterNot { it == voucher.id }
-        val remainingTracks = existing.parseTrackingNumbers().filterNot { it.trim().lowercase() == trackNorm }
+        val remainingTracks = existing.parseTrackingNumbers().filterNot { Voucher.trackingMatchKey(it) == trackKey }
         val temp = existing.copy(
             voucherIdsJson = DeliveryGroup.serializeStringList(remainingIds),
             trackingNumbersJson = DeliveryGroup.serializeStringList(remainingTracks)
@@ -3174,9 +3207,10 @@ class VoucherRepository(
             val allVouchers = voucherDao.getVouchersSnapshot()
             val assigned = updated.resolveVouchers(allVouchers)
             assigned.forEach { v ->
-                val isCancelled = v.status.equals("ANNULE", ignoreCase = true)
+                val normCurrent = Voucher.normalizeStatus(v.status)
+                val isCancelled = normCurrent == "ANNULE"
                 if (targetVoucherStatus != "ANNULE" && isCancelled) return@forEach
-                if (v.status.equals(targetVoucherStatus, ignoreCase = true)) return@forEach
+                if (normCurrent == targetVoucherStatus) return@forEach
 
                 val currentHistory = v.parseHistory().toMutableList()
                 currentHistory.add(
@@ -3218,8 +3252,10 @@ class VoucherRepository(
                     if (res.data.statusAppliedToVouchers || targetVoucherStatus == null) {
                         updatedVouchers.forEach { uv ->
                             if (uv.syncStatus == Voucher.SYNC_STATUS_PENDING_UPDATE) {
+                                val nextVersion = if (res.data.statusAppliedToVouchers) uv.version + 1L else uv.version
                                 voucherDao.updateVoucher(
                                     uv.copy(
+                                        version = nextVersion,
                                         syncStatus = Voucher.SYNC_STATUS_SYNCED,
                                         pendingRequestId = "",
                                         syncError = ""
@@ -3328,8 +3364,8 @@ class VoucherRepository(
             endIso = endIso,
             isOpen = false
         )
-        val nonCancelled = assigned.filter { !it.status.equals("ANNULE", ignoreCase = true) }
-        val allDelivered = nonCancelled.isNotEmpty() && nonCancelled.all { it.status.equals("LIVRE", ignoreCase = true) }
+        val nonCancelled = assigned.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+        val allDelivered = nonCancelled.isNotEmpty() && nonCancelled.all { Voucher.normalizeStatus(it.status) == "LIVRE" }
         val closed = existing.copy(
             startDate = startIso,
             endDate = endIso,
@@ -3355,10 +3391,10 @@ class VoucherRepository(
 
         val updatedVouchers = mutableListOf<Voucher>()
         assigned.forEach { v ->
-            if (v.status.equals("ANNULE", ignoreCase = true)) return@forEach
-            val shouldTransition = !v.status.equals("LIVRE", ignoreCase = true) &&
-                !v.status.equals("EN_TRANSIT", ignoreCase = true)
-            val newStatus = if (shouldTransition) "EN_TRANSIT" else v.status
+            val normStatus = Voucher.normalizeStatus(v.status)
+            if (normStatus == "ANNULE") return@forEach
+            val shouldTransition = normStatus != "LIVRE" && normStatus != "EN_TRANSIT"
+            val newStatus = if (shouldTransition) "EN_TRANSIT" else normStatus
             val newIsExternal = if (cleanCarrier.isNotBlank()) true else v.isExternalTransport
             val newCarrier = if (cleanCarrier.isNotBlank()) cleanCarrier else v.externalCarrierName
             val distributedEur = costMapEur[v.id]
@@ -3428,6 +3464,7 @@ class VoucherRepository(
                         if (uv.syncStatus == Voucher.SYNC_STATUS_PENDING_UPDATE) {
                             voucherDao.updateVoucher(
                                 uv.copy(
+                                    version = uv.version + 1L,
                                     syncStatus = Voucher.SYNC_STATUS_SYNCED,
                                     pendingRequestId = "",
                                     syncError = ""
@@ -3730,6 +3767,9 @@ class VoucherRepository(
         saveCarrierIfNeeded(cleanCarrier, "")
 
         var updatedCount = 0
+        val originalSelectedById = selectedVouchers.associateBy { it.id }
+        val originalRemovedVouchers = mutableListOf<Voucher>()
+        val modifiedLocalVouchers = mutableListOf<Voucher>()
         if (targetStatus != NationalTransfer.STATUS_DRAFT) {
             val shares = NationalTransfer.distributeCost(selectedVouchers, safeCost)
             for (voucher in selectedVouchers) {
@@ -3740,9 +3780,13 @@ class VoucherRepository(
                     nationalCarrierName = cleanCarrier,
                     nationalDestinationCity = destForVoucher,
                     nationalTransferCost = share,
-                    updatedAt = now
+                    updatedAt = now,
+                    syncStatus = nextPendingSyncStatus(voucher),
+                    pendingRequestId = UUID.randomUUID().toString(),
+                    syncError = ""
                 )
                 voucherDao.updateVoucher(updatedVoucher)
+                modifiedLocalVouchers.add(updatedVoucher)
                 updatedCount++
             }
             // Nettoyer les bons retirés d'un transfert modifié par l'Admin
@@ -3751,15 +3795,19 @@ class VoucherRepository(
                 val previouslyLinked = voucherDao.getVouchersSnapshot()
                     .filter { it.nationalTransferId.equals(transferCode, ignoreCase = true) && it.id !in selectedIds }
                 for (removed in previouslyLinked) {
-                    voucherDao.updateVoucher(
-                        removed.copy(
-                            nationalTransferId = "",
-                            nationalCarrierName = "",
-                            nationalDestinationCity = "",
-                            nationalTransferCost = 0.0,
-                            updatedAt = now
-                        )
+                    originalRemovedVouchers.add(removed)
+                    val cleared = removed.copy(
+                        nationalTransferId = "",
+                        nationalCarrierName = "",
+                        nationalDestinationCity = "",
+                        nationalTransferCost = 0.0,
+                        updatedAt = now,
+                        syncStatus = nextPendingSyncStatus(removed),
+                        pendingRequestId = UUID.randomUUID().toString(),
+                        syncError = ""
                     )
+                    voucherDao.updateVoucher(cleared)
+                    modifiedLocalVouchers.add(cleared)
                 }
             }
         }
@@ -3779,18 +3827,29 @@ class VoucherRepository(
                     if (finalTransfer.id == savedTransfer.id) {
                         dao.upsert(finalTransfer)
                     }
-                    // Aligner le code officiel attribué par le serveur sur les bons locaux si différent
-                    if (finalTransfer.transferCode.isNotBlank() && finalTransfer.transferCode != transferCode && targetStatus != NationalTransfer.STATUS_DRAFT) {
-                        val serverCode = finalTransfer.transferCode
-                        val currentById = voucherDao.getVouchersSnapshot().associateBy { it.id }
-                        for (voucher in selectedVouchers) {
-                            val cur = currentById[voucher.id] ?: continue
-                            voucherDao.updateVoucher(cur.copy(nationalTransferId = serverCode))
-                        }
+                    // Aligner le code officiel attribué par le serveur sur les bons locaux si différent et marquer SYNCED
+                    val serverCode = finalTransfer.transferCode.ifBlank { transferCode }
+                    val currentById = voucherDao.getVouchersSnapshot().associateBy { it.id }
+                    for (mod in modifiedLocalVouchers) {
+                        val cur = currentById[mod.id] ?: continue
+                        val updatedCode = if (cur.id in originalSelectedById && targetStatus != NationalTransfer.STATUS_DRAFT) serverCode else cur.nationalTransferId
+                        voucherDao.updateVoucher(
+                            cur.copy(
+                                nationalTransferId = updatedCode,
+                                version = if (targetStatus != NationalTransfer.STATUS_DRAFT) cur.version + 1L else cur.version,
+                                syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                                pendingRequestId = "",
+                                syncError = ""
+                            )
+                        )
                     }
                 }
                 is ApiResponse.Error -> {
                     if (remoteRes.code == "FORBIDDEN") {
+                        // Rollback local transfer and vouchers so unauthorized edits don't linger
+                        if (existing != null) dao.upsert(existing) else dao.deleteById(savedTransfer.id)
+                        originalSelectedById.values.forEach { voucherDao.updateVoucher(it) }
+                        originalRemovedVouchers.forEach { voucherDao.updateVoucher(it) }
                         return@withContext TransferSaveResult(
                             transfer = existing,
                             message = remoteRes.message,
@@ -3929,16 +3988,18 @@ class VoucherRepository(
 
         dao.upsert(trf)
         saveCarrierIfNeeded(cleanCarrier, "")
-        // Mettre à jour UNIQUEMENT les 4 champs Étape 2 (Étape 1 internationale reste intacte)
-        voucherDao.updateVoucher(
-            voucher.copy(
-                nationalTransferId = transferCode,
-                nationalCarrierName = cleanCarrier,
-                nationalDestinationCity = cleanDest,
-                nationalTransferCost = safeCost,
-                updatedAt = now
-            )
+        // Mettre à jour UNIQUEMENT les 4 champs Étape 2 (Étape 1 internationale reste intacte) et marquer en attente de synchro
+        val updatedLocalVoucher = voucher.copy(
+            nationalTransferId = transferCode,
+            nationalCarrierName = cleanCarrier,
+            nationalDestinationCity = cleanDest,
+            nationalTransferCost = safeCost,
+            updatedAt = now,
+            syncStatus = nextPendingSyncStatus(voucher),
+            pendingRequestId = UUID.randomUUID().toString(),
+            syncError = ""
         )
+        voucherDao.updateVoucher(updatedLocalVoucher)
 
         var finalTransfer = trf
         val url = agencyConfigDao.getConfigSnapshot()?.googleSheetsUrl?.trim().orEmpty()
@@ -3961,17 +4022,33 @@ class VoucherRepository(
                         dao.upsert(remoteTransfer)
                     }
                     if (remoteVoucher != null) {
+                        val (mergedBon, mergedCase) = mergePhotoFields(voucher, remoteVoucher)
                         val merged = remoteVoucher.copy(
                             id = voucher.id,
                             historyJson = voucher.historyJson,
-                            bonReelPhotoUri = remoteVoucher.bonReelPhotoUri ?: voucher.bonReelPhotoUri,
-                            casePhotosJson = if (remoteVoucher.casePhotosJson != "[]") remoteVoucher.casePhotosJson else voucher.casePhotosJson
+                            bonReelPhotoUri = mergedBon,
+                            casePhotosJson = mergedCase,
+                            syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                            pendingRequestId = "",
+                            syncError = ""
                         )
                         voucherDao.updateVoucher(merged)
+                    } else {
+                        voucherDao.updateVoucher(
+                            updatedLocalVoucher.copy(
+                                version = updatedLocalVoucher.version + 1L,
+                                syncStatus = Voucher.SYNC_STATUS_SYNCED,
+                                pendingRequestId = "",
+                                syncError = ""
+                            )
+                        )
                     }
                 }
                 is ApiResponse.Error -> {
                     if (res.code == "FORBIDDEN") {
+                        // Rollback local transfer and voucher
+                        if (existingForVoucher != null) dao.upsert(existingForVoucher) else dao.deleteById(trf.id)
+                        voucherDao.updateVoucher(voucher)
                         return@withContext TransferSaveResult(message = res.message, isError = true)
                     }
                 }

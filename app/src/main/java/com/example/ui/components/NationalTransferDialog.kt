@@ -315,7 +315,8 @@ fun NationalTransferDialog(
                             errorMsg = "Veuillez saisir le nom du transporteur national."
                             return@Button
                         }
-                        val parsedCost = costText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                        val rawCost = costText.replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim()
+                        val parsedCost = rawCost.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
                         if (parsedCost < 0.0) {
                             errorMsg = "Le prix ne peut pas être négatif."
                             return@Button

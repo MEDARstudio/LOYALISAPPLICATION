@@ -167,15 +167,25 @@ object PhotoStorageHelper {
     }
 
     fun copyUriToInternalStorage(context: Context, uri: Uri, prefix: String): String? {
+        val file = File(photosDir(context), "${prefix}_${System.currentTimeMillis()}_${System.nanoTime() % 10000}.jpg")
         return try {
-            val file = File(photosDir(context), "${prefix}_${System.currentTimeMillis()}_${System.nanoTime() % 10000}.jpg")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val stream = context.contentResolver.openInputStream(uri)
+            if (stream == null) {
+                file.delete()
+                return null
+            }
+            stream.use { input ->
                 FileOutputStream(file).use { output ->
                     input.copyTo(output)
                 }
-            } ?: return null
+            }
+            if (!file.exists() || file.length() <= 0L) {
+                file.delete()
+                return null
+            }
             file.absolutePath
         } catch (_: Exception) {
+            if (file.exists()) file.delete()
             null
         }
     }

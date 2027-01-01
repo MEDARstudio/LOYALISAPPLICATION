@@ -144,9 +144,9 @@ import org.json.JSONArray
 import java.util.UUID
 
 private fun parseFormDecimal(raw: String): Double? {
-    val clean = raw.replace(',', '.').trim()
+    val clean = raw.replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').trim()
     if (clean.isEmpty()) return null
-    return clean.toDoubleOrNull()
+    return clean.toDoubleOrNull()?.takeIf { it.isFinite() }
 }
 
 private fun formatFormDecimal(value: Double): String {
@@ -436,7 +436,11 @@ fun VoucherFormScreen(
     }
 
     // 6. Règlement
-    var paymentStatus by remember(editingVoucher) { mutableStateOf(editingVoucher?.paymentStatus ?: "PAYE") }
+    var paymentStatus by remember(editingVoucher) {
+        mutableStateOf(
+            if (editingVoucher != null) Voucher.normalizePaymentStatus(editingVoucher!!.paymentStatus) else "PAYE"
+        )
+    }
     var paymentMethod by remember(editingVoucher) { mutableStateOf(editingVoucher?.paymentMethod ?: "ESPECES") }
     var advanceAmountStr by remember(editingVoucher) {
         mutableStateOf(
@@ -444,12 +448,18 @@ fun VoucherFormScreen(
         )
     }
 
-    val advanceAmount = when (paymentStatus) {
-        "PAYE" -> totalPrice
+    val advanceAmount = when (Voucher.normalizePaymentStatus(paymentStatus)) {
+        "PAYE" -> Voucher.roundCurrency(totalPrice)
         "NON_PAYE" -> 0.0
-        else -> advanceAmountStr.toDoubleOrNull() ?: 0.0
+        else -> Voucher.roundCurrency((parseFormDecimal(advanceAmountStr) ?: 0.0).coerceIn(0.0, totalPrice.coerceAtLeast(0.0)))
     }
-    val remainingAmount = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+    val remainingAmount = if (Voucher.normalizePaymentStatus(paymentStatus) == "PAYE") {
+        0.0
+    } else {
+        Voucher.roundCurrency((totalPrice - advanceAmount).coerceAtLeast(0.0)).let {
+            if (it <= Voucher.MONEY_EPSILON) 0.0 else it
+        }
+    }
 
     // Remarque / Consigne particulière (Facultatif mais très visible)
     var remarks by remember(editingVoucher) { mutableStateOf(editingVoucher?.remarks ?: "") }
@@ -602,7 +612,7 @@ fun VoucherFormScreen(
 
     fun saveVoucherAction() {
         validationError = null
-        val extCost = if (isExternalTransport) (externalCostStr.toDoubleOrNull() ?: 0.0) else 0.0
+        val extCost = if (isExternalTransport) (parseFormDecimal(externalCostStr)?.coerceAtLeast(0.0) ?: 0.0) else 0.0
         val extCarrierName = if (isExternalTransport) externalCarrierName.trim() else ""
         val extCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else ""
         val extCarrierRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else ""
@@ -1973,11 +1983,12 @@ fun VoucherFormScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Calculated Reste à Payer Box
+                val hasRemaining = remainingAmount > Voucher.MONEY_EPSILON
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (remainingAmount > 0) RoseDanger.copy(alpha = 0.15f) else EmeraldSuccess.copy(alpha = 0.15f))
+                        .background(if (hasRemaining) RoseDanger.copy(alpha = 0.15f) else EmeraldSuccess.copy(alpha = 0.15f))
                         .padding(10.dp)
                 ) {
                     Row(
@@ -1987,10 +1998,10 @@ fun VoucherFormScreen(
                     ) {
                         Text("RESTE À RECOUVRER :", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = TextPrimary)
                         Text(
-                            text = Formatters.formatCurrency(remainingAmount, selectedCurrency),
+                            text = if (hasRemaining) Formatters.formatCurrency(remainingAmount, selectedCurrency) else "Soldé (0 €)",
                             fontWeight = FontWeight.Black,
                             fontSize = 16.sp,
-                            color = if (remainingAmount > 0) RoseDanger else EmeraldSuccess
+                            color = if (hasRemaining) RoseDanger else EmeraldSuccess
                         )
                     }
                 }

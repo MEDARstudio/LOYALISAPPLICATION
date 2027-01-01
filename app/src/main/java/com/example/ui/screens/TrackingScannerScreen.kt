@@ -827,10 +827,10 @@ fun TrackingScannerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Statut Paiement: ${voucher.paymentStatus}", fontSize = 11.sp, color = TextSecondary)
+                            Text("Statut Paiement: ${Voucher.normalizePaymentStatus(voucher.paymentStatus)}", fontSize = 11.sp, color = TextSecondary)
                             if (canSeeScannedAmounts) {
-                                if (voucher.remainingAmount > 0) {
-                                    Text("Reste: ${Formatters.formatCurrency(voucher.remainingAmount, voucher.currency)}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoseDanger)
+                                if (voucher.hasRemainingBalance) {
+                                    Text("Reste: ${Formatters.formatCurrency(voucher.remainingAmountEur, voucher.currency)}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RoseDanger)
                                 } else {
                                     Text("Soldé (0 ${voucher.displayCurrency})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = EmeraldSuccess)
                                 }
@@ -932,7 +932,7 @@ fun TrackingScannerScreen(
 
                             StatusQuickButton(
                                 label = "En agence",
-                                isActive = voucher.status == "ARRIVE_AGENCE",
+                                isActive = Voucher.normalizeStatus(voucher.status) == "ARRIVE_AGENCE",
                                 activeColor = Color(0xFF38BDF8),
                                 modifier = Modifier.weight(1f),
                                 onClick = { viewModel.updateVoucherStatus(voucher, "ARRIVE_AGENCE") }
@@ -940,7 +940,7 @@ fun TrackingScannerScreen(
 
                             StatusQuickButton(
                                 label = "Livré",
-                                isActive = voucher.status == "LIVRE",
+                                isActive = Voucher.normalizeStatus(voucher.status) == "LIVRE",
                                 activeColor = EmeraldSuccess,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -950,7 +950,7 @@ fun TrackingScannerScreen(
                             )
                         }
 
-                        if (!voucher.paymentStatus.equals("PAYE", ignoreCase = true) && viewModel.canEditVoucher(voucher)) {
+                        if (!voucher.isPaid && viewModel.canEditVoucher(voucher)) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = "Mettre à jour le Paiement (bon non payé) :",
@@ -980,7 +980,7 @@ fun TrackingScannerScreen(
                                 )
                                 StatusQuickButton(
                                     label = "Non payé",
-                                    isActive = voucher.paymentStatus.equals("NON_PAYE", ignoreCase = true),
+                                    isActive = Voucher.normalizePaymentStatus(voucher.paymentStatus) == "NON_PAYE",
                                     activeColor = RoseDanger,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
@@ -1001,7 +1001,7 @@ fun TrackingScannerScreen(
                         // CIN au retrait (affichage + saisie / modification directe)
                         Surface(
                             onClick = {
-                                pickupCinDefaultDeliver = voucher.status != "LIVRE"
+                                pickupCinDefaultDeliver = Voucher.normalizeStatus(voucher.status) != "LIVRE"
                                 showPickupCinDialog = true
                             },
                             shape = RoundedCornerShape(10.dp),

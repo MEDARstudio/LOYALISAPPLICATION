@@ -155,7 +155,7 @@ fun DeliveryGroupsQuickStrip(
             groups.forEach { group ->
                 val resolved = remember(group, allVouchers) { group.resolveVouchers(allVouchers) }
                 val total = resolved.size
-                val delivered = resolved.count { it.status.equals("LIVRE", ignoreCase = true) }
+                val delivered = resolved.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
                 val remaining = total - delivered
                 val progress = if (total > 0) delivered.toFloat() / total.toFloat() else 0f
                 val done = total > 0 && remaining == 0
@@ -521,7 +521,7 @@ fun DeliveryGroupsListDialog(
                         items(groups, key = { it.id }) { group ->
                             val resolved = remember(group, allVouchers) { group.resolveVouchers(allVouchers) }
                             val total = resolved.size
-                            val delivered = resolved.count { it.status.equals("LIVRE", ignoreCase = true) }
+                            val delivered = resolved.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
                             val remaining = total - delivered
                             val progress = if (total > 0) delivered.toFloat() / total.toFloat() else 0f
                             val done = total > 0 && remaining == 0
@@ -644,7 +644,7 @@ fun DeliveryGroupDetailDialog(
 
     val resolvedAll = remember(group, allVouchers) { group.resolveVouchers(allVouchers) }
     val totalCount = resolvedAll.size
-    val deliveredCount = resolvedAll.count { it.status.equals("LIVRE", ignoreCase = true) }
+    val deliveredCount = resolvedAll.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
     val remainingCount = totalCount - deliveredCount
     val progress = if (totalCount > 0) deliveredCount.toFloat() / totalCount.toFloat() else 0f
 
@@ -657,8 +657,8 @@ fun DeliveryGroupDetailDialog(
                 it.destinationCity.contains(searchQuery, ignoreCase = true)
         }
     }
-    val remainingList = remember(filtered) { filtered.filterNot { it.status.equals("LIVRE", ignoreCase = true) } }
-    val deliveredList = remember(filtered) { filtered.filter { it.status.equals("LIVRE", ignoreCase = true) } }
+    val remainingList = remember(filtered) { filtered.filterNot { Voucher.normalizeStatus(it.status) == "LIVRE" } }
+    val deliveredList = remember(filtered) { filtered.filter { Voucher.normalizeStatus(it.status) == "LIVRE" } }
 
     Dialog(
         onDismissRequest = onBack,

@@ -144,7 +144,7 @@ data class DeliveryGroup(
          */
         fun sortVouchersForDelivery(vouchers: List<Voucher>): List<Voucher> {
             return vouchers.sortedWith(
-                compareBy<Voucher> { if (it.status.equals("LIVRE", ignoreCase = true)) 1 else 0 }
+                compareBy<Voucher> { if (Voucher.normalizeStatus(it.status) == "LIVRE") 1 else 0 }
                     .thenByDescending { it.createdAt }
             )
         }

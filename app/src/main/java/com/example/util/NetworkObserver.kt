@@ -22,11 +22,17 @@ class NetworkObserver(context: Context) {
     val networkStatus: Flow<NetworkStatus> = callbackFlow {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(NetworkStatus.ONLINE)
+                trySend(if (isCurrentlyConnected()) NetworkStatus.ONLINE else NetworkStatus.OFFLINE)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                trySend(if (validated) NetworkStatus.ONLINE else NetworkStatus.OFFLINE)
             }
 
             override fun onLost(network: Network) {
-                trySend(NetworkStatus.OFFLINE)
+                trySend(if (isCurrentlyConnected()) NetworkStatus.ONLINE else NetworkStatus.OFFLINE)
             }
 
             override fun onUnavailable() {
@@ -41,10 +47,23 @@ class NetworkObserver(context: Context) {
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
-        connectivityManager.registerNetworkCallback(request, callback)
+        val registered = try {
+            connectivityManager.registerNetworkCallback(request, callback)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
 
         awaitClose {
-            connectivityManager.unregisterNetworkCallback(callback)
+            if (registered) {
+                try {
+                    connectivityManager.unregisterNetworkCallback(callback)
+                } catch (_: IllegalArgumentException) {
+                } catch (_: RuntimeException) {
+                }
+            }
         }
     }.distinctUntilChanged()
 

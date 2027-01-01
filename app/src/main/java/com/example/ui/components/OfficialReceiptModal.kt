@@ -804,7 +804,7 @@ fun OfficialReceiptModal(
     if (showPickupCinDialog && onSavePickupCin != null) {
         PickupCinDialog(
             voucher = voucher,
-            defaultMarkDelivered = voucher.status != "LIVRE",
+            defaultMarkDelivered = Voucher.normalizeStatus(voucher.status) != "LIVRE",
             onDismiss = { showPickupCinDialog = false },
             onConfirm = { pickupCin, markDelivered ->
                 onSavePickupCin(pickupCin, markDelivered)
@@ -865,8 +865,11 @@ private fun NativeAppVoucherView(
                 Spacer(modifier = Modifier.height(6.dp))
                 HorizontalDivider(color = ObsidianSurface, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Siège Social : Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca", fontSize = 9.5.sp, color = TextSecondary)
-                Text("Tél : +212 781-612019 • Email : loyalistrans@gmail.com", fontSize = 9.5.sp, color = SafetyOrange)
+                val receiptAddress = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
+                val receiptPhone = config.agencyPhone.ifBlank { "+212 781-612019" }
+                val receiptEmail = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+                Text("Siège Social : $receiptAddress", fontSize = 9.5.sp, color = TextSecondary)
+                Text("Tél : $receiptPhone • Email : $receiptEmail", fontSize = 9.5.sp, color = SafetyOrange)
             }
         }
 
@@ -893,27 +896,25 @@ private fun NativeAppVoucherView(
                         )
                     }
 
+                    val receiptStatus = Voucher.normalizeStatus(voucher.status)
+                    val receiptStatusColor = when (receiptStatus) {
+                        "LIVRE" -> EmeraldSuccess
+                        "ARRIVE_AGENCE" -> Color(0xFF38BDF8)
+                        "EN_TRANSIT" -> SafetyOrange
+                        "ANNULE" -> RoseDanger
+                        else -> AmberWarning
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                when (voucher.status) {
-                                    "LIVRE" -> EmeraldSuccess.copy(alpha = 0.2f)
-                                    "EN_TRANSIT" -> SafetyOrange.copy(alpha = 0.2f)
-                                    else -> ObsidianElevated
-                                }
-                            )
+                            .background(receiptStatusColor.copy(alpha = 0.2f))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = voucher.status.replace("_", " "),
+                            text = receiptStatus.replace("_", " "),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = when (voucher.status) {
-                                "LIVRE" -> EmeraldSuccess
-                                "EN_TRANSIT" -> SafetyOrange
-                                else -> TextPrimary
-                            }
+                            color = receiptStatusColor
                         )
                     }
                 }
@@ -1168,18 +1169,19 @@ private fun NativeAppVoucherView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("RESTE À PAYER :", fontSize = 12.sp, fontWeight = FontWeight.Black, color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess)
+                        val hasBalance = voucher.hasRemainingBalance
+                        Text("RESTE À PAYER :", fontSize = 12.sp, fontWeight = FontWeight.Black, color = if (hasBalance) RoseDanger else EmeraldSuccess)
                         Text(
-                            text = if (voucher.remainingAmountEur > 0) Formatters.formatEuro(voucher.remainingAmountEur) else "Soldé (0 €)",
+                            text = if (hasBalance) Formatters.formatEuro(voucher.remainingAmountEur) else "Soldé (0 €)",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Black,
-                            color = if (voucher.remainingAmount > 0) RoseDanger else EmeraldSuccess
+                            color = if (hasBalance) RoseDanger else EmeraldSuccess
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
-                Text("Mode de règlement : ${voucher.paymentMethod} • Statut : ${voucher.paymentStatus}", fontSize = 10.sp, color = TextSecondary)
+                Text("Mode de règlement : ${voucher.paymentMethod} • Statut : ${Voucher.normalizePaymentStatus(voucher.paymentStatus)}", fontSize = 10.sp, color = TextSecondary)
             }
         }
 

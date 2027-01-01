@@ -179,24 +179,30 @@ object CsvVoucherImporter {
             val isStudent = false
             val totalColisRaw = cell(idxTotalColis).toIntOrNull() ?: 0
             val totalWeightRaw = parseDoubleSafe(cell(idxWeight))
-            val totalPrice = parseDoubleSafe(cell(idxPrice))
-            val advanceAmount = parseDoubleSafe(cell(idxAdvance))
+            val totalPrice = parseDoubleSafe(cell(idxPrice)).coerceAtLeast(0.0)
+            val advanceAmountRaw = parseDoubleSafe(cell(idxAdvance)).coerceAtLeast(0.0)
             val remainingRaw = cell(idxRemaining)
-            val remainingAmount = if (remainingRaw.isBlank()) {
-                (totalPrice - advanceAmount).coerceAtLeast(0.0)
+            val remainingAmountRaw = if (remainingRaw.isBlank()) {
+                (totalPrice - advanceAmountRaw).coerceAtLeast(0.0)
             } else {
                 parseDoubleSafe(remainingRaw).coerceAtLeast(0.0)
             }
 
-            val paymentStatus = cleanPlaceholder(cell(idxPayStatus)).uppercase(Locale.US).ifBlank {
-                when {
-                    remainingAmount <= 0.0 && totalPrice > 0.0 -> "PAYE"
-                    advanceAmount > 0.0 -> "AVANCE"
-                    else -> "NON_PAYE"
-                }
-            }
+            val rawPayStatus = cleanPlaceholder(cell(idxPayStatus))
+            val (advanceAmount, remainingAmount, paymentStatus) = Voucher.reconcileFinancials(
+                totalPrice = totalPrice,
+                advanceAmount = advanceAmountRaw,
+                paymentStatus = rawPayStatus.ifBlank {
+                    when {
+                        remainingAmountRaw <= Voucher.MONEY_EPSILON && totalPrice > Voucher.MONEY_EPSILON -> "PAYE"
+                        advanceAmountRaw > Voucher.MONEY_EPSILON -> "AVANCE"
+                        else -> "NON_PAYE"
+                    }
+                },
+                remainingAmount = remainingAmountRaw
+            )
             val paymentMethod = cleanPlaceholder(cell(idxPayMethod)).uppercase(Locale.US).ifBlank { "ESPECES" }
-            val status = cleanPlaceholder(cell(idxStatus)).uppercase(Locale.US).ifBlank { "EN_ATTENTE" }
+            val status = Voucher.normalizeStatus(cleanPlaceholder(cell(idxStatus)).ifBlank { "EN_ATTENTE" })
 
             val isValidated = parseYesNo(cell(idxValidated))
             val validatedBy = cleanPlaceholder(cell(idxValidatedBy))
@@ -302,7 +308,7 @@ object CsvVoucherImporter {
     }
 
     private fun parseDoubleSafe(value: String): Double {
-        val clean = value.trim()
+        var clean = value.trim()
             .replace("DH", "", ignoreCase = true)
             .replace("DHS", "", ignoreCase = true)
             .replace("MAD", "", ignoreCase = true)
@@ -311,17 +317,26 @@ object CsvVoucherImporter {
             .replace("kg", "", ignoreCase = true)
             .replace(" ", "")
             .replace("\u00A0", "")
-            .replace(',', '.')
-        return clean.toDoubleOrNull() ?: 0.0
+            .replace("\u202F", "")
+        if (clean.isEmpty()) return 0.0
+        val lastComma = clean.lastIndexOf(',')
+        val lastDot = clean.lastIndexOf('.')
+        clean = when {
+            lastComma >= 0 && lastDot >= 0 -> {
+                if (lastComma > lastDot) clean.replace(".", "").replace(',', '.')
+                else clean.replace(",", "")
+            }
+            lastComma >= 0 -> clean.replace(',', '.')
+            else -> clean
+        }
+        val parsed = clean.toDoubleOrNull() ?: 0.0
+        return if (parsed.isFinite()) parsed else 0.0
     }
 
     private fun normalizeDate(rawDate: String): String {
         val clean = rawDate.trim()
-        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) return clean
-        if (Regex("""^\d{2}/\d{2}/\d{4}$""").matches(clean)) {
-            val parts = clean.split("/")
-            return "${parts[2]}-${parts[1]}-${parts[0]}"
-        }
+        val normalized = com.example.data.model.DepartureGroup.normalizeIsoDate(clean)
+        if (normalized.isNotBlank()) return normalized
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(System.currentTimeMillis())
     }
 

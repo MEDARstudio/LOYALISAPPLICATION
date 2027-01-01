@@ -38,6 +38,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import com.example.data.model.Voucher
 import com.example.ui.viewmodel.StatsPeriod
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -85,23 +86,27 @@ fun StatsDashboardScreen(
         ?: currentSession?.username?.trim()?.takeIf { it.isNotBlank() }
         ?: "mon compte"
 
+    // Exclure les bons annulés des KPI financiers, colis, destinations et transporteurs
+    val activeVouchers = vouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+
     // Financial KPIs (tout converti en EUR : 10 DH = 1 € — strictement personnels pour USER)
-    val totalRevenue = vouchers.sumOf { it.totalPriceEur }
-    val totalCollected = vouchers.sumOf { it.advanceAmountEur }
-    val totalRemaining = vouchers.sumOf { it.remainingAmountEur }
-    val totalExternalCost = vouchers.filter { it.isExternalTransport }.sumOf { it.externalCostEur }
+    val totalRevenue = activeVouchers.sumOf { it.totalPriceEur }
+    val totalCollected = activeVouchers.sumOf { it.advanceAmountEur }
+    val totalRemaining = activeVouchers.sumOf { it.remainingAmountEur }
+    val totalExternalCost = activeVouchers.filter { it.isExternalTransport }.sumOf { it.externalCostEur }
     val netMargin = totalRevenue - totalExternalCost
 
     // Physical KPIs (scope financier pour rester cohérent avec les KPI ci-dessus)
-    val totalWeightKg = vouchers.sumOf { it.totalWeightKg }
-    val totalPackages = vouchers.sumOf { it.totalColis }
+    val totalWeightKg = activeVouchers.sumOf { it.totalWeightKg }
+    val totalPackages = activeVouchers.sumOf { it.totalColis }
 
-    // Physical KPIs pour la répartition par statut (toujours sur tous les bons pour tous les profils)
-    val statusTotalPackages = statusVouchers.sumOf { it.totalColis }
-    val statusTotalWeightKg = statusVouchers.sumOf { it.totalWeightKg }
+    // Physical KPIs pour la répartition par statut (toujours sur tous les bons actifs pour tous les profils)
+    val activeStatusVouchers = statusVouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+    val statusTotalPackages = activeStatusVouchers.sumOf { it.totalColis }
+    val statusTotalWeightKg = activeStatusVouchers.sumOf { it.totalWeightKg }
 
     // Breakdown by destination (nombre de bons, total colis réel, recettes en EUR)
-    val destinationBreakdown = vouchers.groupBy { it.destinationCity }
+    val destinationBreakdown = activeVouchers.groupBy { it.destinationCity }
         .mapValues { (_, list) ->
             Triple(
                 list.size,
@@ -112,8 +117,8 @@ fun StatsDashboardScreen(
         .toList()
         .sortedWith(compareByDescending<Pair<String, Triple<Int, Int, Double>>> { it.second.second }.thenByDescending { it.second.first })
 
-    // Breakdown by status (tous les bons, visible par tous les profils)
-    val statusBreakdown = statusVouchers.groupBy { it.status }
+    // Breakdown by status (tous les bons, y compris ANNULE, visible par tous les profils)
+    val statusBreakdown = statusVouchers.groupBy { Voucher.normalizeStatus(it.status) }
         .mapValues { it.value.size }
 
     // Breakdown by external carrier (scope financier strictement respecté pour USER)
@@ -126,7 +131,7 @@ fun StatsDashboardScreen(
     ) {
         val netMarginEur: Double get() = revenueEur - externalCostEur
     }
-    val carrierBreakdown = vouchers
+    val carrierBreakdown = activeVouchers
         .filter { it.isExternalTransport || it.externalCarrierName.isNotBlank() }
         .groupBy { it.externalCarrierName.trim().ifBlank { "Transporteur non précisé" } }
         .entries
@@ -415,7 +420,7 @@ fun StatsDashboardScreen(
             ) {
                 StatCard(
                     title = "Poids Total Transporté",
-                    value = "%.1f kg".format(totalWeightKg),
+                    value = String.format(java.util.Locale.FRENCH, "%.1f kg", totalWeightKg),
                     icon = Icons.Default.Scale,
                     color = SafetyOrange,
                     modifier = Modifier.weight(1f)
@@ -454,7 +459,7 @@ fun StatsDashboardScreen(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
-                        text = "${statusVouchers.size} bon(s) • $statusTotalPackages colis • ${"%.1f".format(statusTotalWeightKg)} kg",
+                        text = "${statusVouchers.size} bon(s) • $statusTotalPackages colis • ${String.format(java.util.Locale.FRENCH, "%.1f", statusTotalWeightKg)} kg",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = TextSecondary

@@ -9,9 +9,12 @@ import java.util.Locale
 
 object Formatters {
 
-    private val numberFormat = NumberFormat.getNumberInstance(Locale.FRENCH).apply {
-        maximumFractionDigits = 2
-        minimumFractionDigits = 0
+    private val numberFormatThreadLocal = object : ThreadLocal<NumberFormat>() {
+        override fun initialValue(): NumberFormat =
+            NumberFormat.getNumberInstance(Locale.FRENCH).apply {
+                maximumFractionDigits = 2
+                minimumFractionDigits = 0
+            }
     }
 
     fun currencySymbol(currency: String?): String = "€"
@@ -21,7 +24,9 @@ object Formatters {
     }
 
     fun formatEuro(amount: Double): String {
-        return "${numberFormat.format(amount)} €"
+        val safe = if (amount.isFinite()) amount else 0.0
+        val fmt = numberFormatThreadLocal.get() ?: NumberFormat.getNumberInstance(Locale.FRENCH)
+        return "${fmt.format(safe)} €"
     }
 
     fun formatCurrency(amount: Double, currency: String = Voucher.CURRENCY_EUR): String {
@@ -91,10 +96,10 @@ object Formatters {
             ${if (voucher.amountsHidden) "• Statut: *${voucher.paymentStatus}*" else "• Prix Total TTC: *${formatCurrency(voucher.totalPrice, voucher.currency)}*\n            • Avance versée: ${formatCurrency(voucher.advanceAmount, voucher.currency)}\n            • *RESTE À PAYER:* *${formatCurrency(voucher.remainingAmount, voucher.currency)}*"}
             • Mode de paiement: ${voucher.paymentMethod} [${voucher.paymentStatus}]
             ------------------------------------
-            *LOYALIS TRANS (Siège Casablanca)*
-            📍 Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca
-            📞 Tél: +212 781-612019
-            ✉️ Email: loyalistrans@gmail.com
+            *${config.agencyName.ifBlank { "LOYALIS TRANS" }} (${config.agencyCity.ifBlank { "Siège Casablanca" }})*
+            📍 ${config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }}
+            📞 Tél: ${config.agencyPhone.ifBlank { "+212 781-612019" }}
+            ✉️ Email: ${config.managerEmail.ifBlank { "loyalistrans@gmail.com" }}
             ====================================
             *Service Client Loyalis Trans*
         """.trimIndent()
@@ -107,9 +112,9 @@ object Formatters {
         sb.append("                     LOYALIS TRANS                      \n")
         sb.append("           TRANSPORT DE MARCHANDISES & MESSAGERIE       \n")
         sb.append("========================================================\n")
-        sb.append("Siège Social     : Casablanca (Réseau Maroc • France)\n")
-        sb.append("Adresse          : Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca\n")
-        sb.append("Contact & Support: Tél: +212 781-612019 | Email: loyalistrans@gmail.com\n")
+        sb.append("Siège Social     : ${config.agencyCity.ifBlank { "Casablanca" }} (Réseau Maroc • France)\n")
+        sb.append("Adresse          : ${config.agencyAddress.ifBlank { "Quartier Al-Oussra Lotissement Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }}\n")
+        sb.append("Contact & Support: Tél: ${config.agencyPhone.ifBlank { "+212 781-612019" }} | Email: ${config.managerEmail.ifBlank { "loyalistrans@gmail.com" }}\n")
         sb.append("Date d'émission  : ${formatDate(voucher.createdAt)}\n")
         sb.append("N° DE SUIVI / BON: [ ${voucher.trackingNumber} ]\n")
         sb.append("--------------------------------------------------------\n")
@@ -196,7 +201,7 @@ object Formatters {
             sb.append(escape(v.remarks)).append(";")
             sb.append(if (v.isExternalTransport) "OUI" else "NON").append(";")
             sb.append(escape(v.externalCarrierName)).append(";")
-            sb.append(v.externalCost).append(";")
+            sb.append(if (v.amountsHidden) "" else v.externalCost).append(";")
             sb.append(escape(v.retrievalCode)).append(";")
             sb.append(escape(v.pickupCin)).append("\n")
         }
@@ -205,7 +210,7 @@ object Formatters {
 
     private fun escape(s: String): String {
         var v = s.replace("\"", "\"\"").replace(";", ",")
-        if (v.contains(";") || v.contains("\n") || v.contains("\"")) {
+        if (v.contains(";") || v.contains("\n") || v.contains("\r") || v.contains("\"")) {
             v = "\"$v\""
         }
         return v

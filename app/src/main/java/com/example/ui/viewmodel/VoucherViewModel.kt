@@ -228,27 +228,30 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
         val todayStr = sdf.format(Date())
 
+        fun isoOf(v: Voucher): String =
+            com.example.data.model.DepartureGroup.normalizeIsoDate(v.date).ifBlank { v.date.trim() }
+
         when (period) {
             StatsPeriod.ALL -> vouchers
-            StatsPeriod.TODAY -> vouchers.filter { it.date == todayStr }
+            StatsPeriod.TODAY -> vouchers.filter { isoOf(it) == todayStr }
             StatsPeriod.LAST_7_DAYS -> {
                 val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -7) }
                 val sevenDaysAgoStr = sdf.format(cal.time)
-                vouchers.filter { it.date >= sevenDaysAgoStr && it.date <= todayStr }
+                vouchers.filter { val d = isoOf(it); d >= sevenDaysAgoStr && d <= todayStr }
             }
             StatsPeriod.THIS_MONTH -> {
                 val currentMonthPrefix = todayStr.substring(0, minOf(7, todayStr.length))
-                vouchers.filter { it.date.startsWith(currentMonthPrefix) }
+                vouchers.filter { isoOf(it).startsWith(currentMonthPrefix) }
             }
             StatsPeriod.LAST_MONTH -> {
                 val cal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
                 val lastMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(cal.time)
-                vouchers.filter { it.date.startsWith(lastMonthPrefix) }
+                vouchers.filter { isoOf(it).startsWith(lastMonthPrefix) }
             }
             StatsPeriod.CUSTOM -> {
                 val s = if (startDate.isNotBlank()) startDate else "1970-01-01"
                 val e = if (endDate.isNotBlank()) endDate else "2099-12-31"
-                vouchers.filter { it.date in s..e }
+                vouchers.filter { isoOf(it) in s..e }
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -321,13 +324,13 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     v.pickupCin.contains(query, ignoreCase = true)
 
             val matchesDelivery = when (delivStatus) {
-                "TOUS" -> !v.status.equals("LIVRE", ignoreCase = true)
-                else -> v.status.equals(delivStatus, ignoreCase = true)
+                "TOUS" -> Voucher.normalizeStatus(v.status) != "LIVRE"
+                else -> Voucher.normalizeStatus(v.status) == Voucher.normalizeStatus(delivStatus)
             }
 
             val matchesPayment = when (payStatus) {
                 "TOUS" -> true
-                else -> v.paymentStatus.equals(payStatus, ignoreCase = true)
+                else -> Voucher.normalizePaymentStatus(v.paymentStatus) == Voucher.normalizePaymentStatus(payStatus)
             }
 
             val matchesDest = when (destination) {
@@ -425,7 +428,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             repository.allVouchers.collect { latestList ->
                 val current = activeVoucher.value ?: return@collect
                 val updated = latestList.firstOrNull { it.id == current.id }
-                    ?: latestList.firstOrNull { it.trackingNumber.equals(current.trackingNumber, ignoreCase = true) }
+                    ?: latestList.firstOrNull { Voucher.trackingMatchKey(it.trackingNumber) == Voucher.trackingMatchKey(current.trackingNumber) }
                 if (updated == null) {
                     if (current.syncStatus == Voucher.SYNC_STATUS_SYNCED) {
                         activeVoucher.value = null
@@ -478,7 +481,10 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             canValidate = false
         )
         activeVoucher.value = null
-        scannedVoucher.value = null
+        showReceiptDialog.value = false
+        showDeliveryDialog.value = false
+        pendingConflict.value = null
+        clearScannedVoucher()
         editingVoucher.value = null
         serverHistory.value = emptyList()
         activeDeliveryGroupId.value = null
@@ -1100,14 +1106,15 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
     fun batchChangeStatus(newStatus: String) {
         viewModelScope.launch {
+            val normalizedStatus = Voucher.normalizeStatus(newStatus)
             val ids = selectedVoucherIds.value.toList()
-            val synced = repository.batchUpdateStatus(ids, newStatus, currentAgent.value.name)
+            val synced = repository.batchUpdateStatus(ids, normalizedStatus, currentAgent.value.name)
             clearSelection()
             showToast(
                 when {
-                    newStatus == "LIVRE" && synced == ids.size ->
+                    normalizedStatus == "LIVRE" && synced == ids.size ->
                         "$synced/${ids.size} bon(s) livré(s), archivé(s) et synchronisé(s)"
-                    newStatus == "LIVRE" ->
+                    normalizedStatus == "LIVRE" ->
                         "${ids.size} bon(s) livré(s) et archivé(s) ($synced synchronisé(s), reste en attente)"
                     synced == ids.size ->
                         "Statut mis à jour et confirmé sur Google Sheets ($synced/${ids.size})"
@@ -1174,19 +1181,20 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
+            val normalizedStatus = Voucher.normalizeStatus(newStatus)
             val cleanedItemsJson = Voucher.serializeItems(voucher.parseItems())
             val history = voucher.parseHistory().toMutableList()
             history.add(
                 AuditEntry(
                     authorName = currentAgent.value.name,
                     actionType = "STATUT_UPDATE",
-                    title = "Statut: $newStatus",
+                    title = "Statut: $normalizedStatus",
                     motif = "Modification mobile",
-                    changes = "status: ${voucher.status} -> $newStatus"
+                    changes = "status: ${voucher.status} -> $normalizedStatus"
                 )
             )
             val updated = voucher.copy(
-                status = newStatus,
+                status = normalizedStatus,
                 itemsJson = cleanedItemsJson,
                 historyJson = Voucher.serializeHistory(history),
                 updatedAt = System.currentTimeMillis()
@@ -1194,7 +1202,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             val outcome = repository.updateAndSyncVoucher(
                 oldVoucher = voucher,
                 updatedVoucher = updated,
-                changedFields = "Statut (${voucher.status} -> $newStatus)"
+                changedFields = "Statut (${voucher.status} -> $normalizedStatus)"
             )
             val resultVoucher = when (outcome) {
                 is SyncOutcome.Confirmed -> outcome.voucher ?: updated
@@ -1205,14 +1213,14 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             if (scannedVoucher.value?.id == voucher.id) {
                 scannedVoucher.value = resultVoucher
             }
-            if (newStatus == "LIVRE") {
+            if (normalizedStatus == "LIVRE") {
                 val updatedSelection = selectedVoucherIds.value - voucher.id
                 selectedVoucherIds.value = updatedSelection
                 if (updatedSelection.isEmpty()) isMultiSelectMode.value = false
             }
-            if (newStatus == "LIVRE" && outcome is SyncOutcome.Confirmed) {
+            if (normalizedStatus == "LIVRE" && outcome is SyncOutcome.Confirmed) {
                 showToast("Bon #${voucher.trackingNumber} livré et déplacé dans les Archives.")
-            } else if (newStatus == "LIVRE" && outcome is SyncOutcome.QueuedOffline) {
+            } else if (normalizedStatus == "LIVRE" && outcome is SyncOutcome.QueuedOffline) {
                 showToast("Bon #${voucher.trackingNumber} livré et archivé localement (synchro en attente).")
             } else {
                 handleSyncOutcome(outcome)
@@ -1231,30 +1239,18 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             showToast("Veuillez vous connecter pour modifier le statut.")
             return
         }
-        val statusChanged = !voucher.status.equals(newStatus, ignoreCase = true)
-        val isAlreadyPaid = voucher.paymentStatus.equals("PAYE", ignoreCase = true)
+        val normalizedNewStatus = Voucher.normalizeStatus(newStatus)
+        val statusChanged = Voucher.normalizeStatus(voucher.status) != normalizedNewStatus
+        val isAlreadyPaid = voucher.isPaid
         val canUpdatePay = updatePayment && !isAlreadyPaid && canEditVoucher(voucher)
-        val normalizedPay = when (newPaymentStatus.uppercase(Locale.US)) {
-            "PAYE" -> "PAYE"
-            "AVANCE" -> "AVANCE"
-            else -> "NON_PAYE"
-        }
-        val safeAdvance = when (normalizedPay) {
-            "PAYE" -> voucher.totalPrice
-            "AVANCE" -> newAdvanceAmount.coerceIn(0.0, voucher.totalPrice)
-            else -> 0.0
-        }
-        val safeRemaining = Voucher.roundCurrency((voucher.totalPrice - safeAdvance).coerceAtLeast(0.0))
-        val effectivePaymentStatus = if (normalizedPay == "AVANCE" && safeAdvance >= voucher.totalPrice && voucher.totalPrice > 0.0) {
-            "PAYE"
-        } else if (normalizedPay == "AVANCE" && safeAdvance <= 0.0) {
-            "NON_PAYE"
-        } else {
-            normalizedPay
-        }
+        val (safeAdvance, safeRemaining, effectivePaymentStatus) = Voucher.reconcileFinancials(
+            totalPrice = voucher.totalPrice,
+            advanceAmount = newAdvanceAmount,
+            paymentStatus = newPaymentStatus
+        )
         val paymentChanged = canUpdatePay && (
-            !voucher.paymentStatus.equals(effectivePaymentStatus, ignoreCase = true) ||
-                kotlin.math.abs(voucher.advanceAmount - safeAdvance) > 0.009
+            Voucher.normalizePaymentStatus(voucher.paymentStatus) != effectivePaymentStatus ||
+                kotlin.math.abs(voucher.advanceAmount - safeAdvance) > Voucher.MONEY_EPSILON
             )
 
         if (!statusChanged && !paymentChanged) return
@@ -1264,7 +1260,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
 
             val changeParts = mutableListOf<String>()
             if (statusChanged) {
-                changeParts.add("Statut (${voucher.status} -> $newStatus)")
+                changeParts.add("Statut (${voucher.status} -> $normalizedNewStatus)")
             }
             if (paymentChanged) {
                 val advNote = if (effectivePaymentStatus == "AVANCE") " (${Voucher.roundCurrency(safeAdvance)})" else ""
@@ -1278,7 +1274,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                     authorName = currentAgent.value.name.ifBlank { "Agent" },
                     actionType = if (statusChanged && paymentChanged) "STATUT_PAIEMENT_UPDATE" else if (paymentChanged) "PAIEMENT_UPDATE" else "STATUT_UPDATE",
                     title = buildString {
-                        if (statusChanged) append("Statut: $newStatus")
+                        if (statusChanged) append("Statut: $normalizedNewStatus")
                         if (statusChanged && paymentChanged) append(" • ")
                         if (paymentChanged) append("Paiement: $effectivePaymentStatus")
                     },
@@ -1288,7 +1284,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             )
 
             val updated = voucher.copy(
-                status = if (statusChanged) newStatus else voucher.status,
+                status = if (statusChanged) normalizedNewStatus else voucher.status,
                 paymentStatus = if (paymentChanged) effectivePaymentStatus else voucher.paymentStatus,
                 advanceAmount = if (paymentChanged) Voucher.roundCurrency(safeAdvance) else voucher.advanceAmount,
                 remainingAmount = if (paymentChanged) safeRemaining else voucher.remainingAmount,
@@ -1310,15 +1306,15 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             if (scannedVoucher.value?.id == voucher.id) {
                 scannedVoucher.value = resultVoucher
             }
-            if (newStatus == "LIVRE" && statusChanged) {
+            if (normalizedNewStatus == "LIVRE" && statusChanged) {
                 val updatedSelection = selectedVoucherIds.value - voucher.id
                 selectedVoucherIds.value = updatedSelection
                 if (updatedSelection.isEmpty()) isMultiSelectMode.value = false
             }
-            if (newStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.Confirmed) {
+            if (normalizedNewStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.Confirmed) {
                 val paySuffix = if (paymentChanged) " • Paiement: $effectivePaymentStatus" else ""
                 showToast("Bon #${voucher.trackingNumber} livré et archivé$paySuffix.")
-            } else if (newStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.QueuedOffline) {
+            } else if (normalizedNewStatus == "LIVRE" && statusChanged && outcome is SyncOutcome.QueuedOffline) {
                 val paySuffix = if (paymentChanged) " • Paiement: $effectivePaymentStatus" else ""
                 showToast("Bon #${voucher.trackingNumber} livré et archivé localement$paySuffix.")
             } else {
@@ -1352,7 +1348,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                         if (voucher.pickupCin != cleanCin) {
                             append("CIN Retrait: '${voucher.pickupCin}' -> '$cleanCin'")
                         }
-                        if (markAsDelivered && voucher.status != "LIVRE") {
+                        if (markAsDelivered && Voucher.normalizeStatus(voucher.status) != "LIVRE") {
                             if (isNotEmpty()) append(", ")
                             append("Statut: ${voucher.status} -> LIVRE")
                         }
@@ -1473,7 +1469,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 .ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
             val totalColis = totalColisOverride ?: items.sumOf { it.quantity }.coerceAtLeast(1)
             val totalWeight = totalWeightKgOverride ?: items.sumOf { it.weightKg * it.quantity }
-            val remaining = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+            val createFin = Voucher.reconcileFinancials(totalPrice, advanceAmount, paymentStatus)
             val ownerId = _currentSession.value?.userId ?: currentAgent.value.id
 
             val normalizedCurrency = Voucher.normalizeCurrency(currency)
@@ -1513,11 +1509,11 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 itemsJson = Voucher.serializeItems(items),
                 totalColis = totalColis,
                 totalWeightKg = totalWeight,
-                totalPrice = totalPrice,
+                totalPrice = Voucher.roundCurrency(totalPrice.coerceAtLeast(0.0)),
                 currency = normalizedCurrency,
-                paymentStatus = paymentStatus,
-                advanceAmount = advanceAmount,
-                remainingAmount = remaining,
+                paymentStatus = createFin.third,
+                advanceAmount = createFin.first,
+                remainingAmount = createFin.second,
                 paymentMethod = paymentMethod,
                 status = "EN_ATTENTE",
                 isValidated = true,
@@ -1529,7 +1525,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 externalCarrierName = if (isExternalTransport) externalCarrierName.trim() else "",
                 externalCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else "",
                 externalCarrierVoucherRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else "",
-                externalCost = if (isExternalTransport) externalCost else 0.0,
+                externalCost = if (isExternalTransport) Voucher.roundCurrency(externalCost.coerceAtLeast(0.0)) else 0.0,
                 retrievalCode = "",
                 pickupCin = pickupCin.trim().uppercase(Locale.US),
                 remarks = remarks.trim(),
@@ -1612,7 +1608,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
             val canonicalDestination = repository.ensureCitySaved(destinationCity)
             val totalColis = totalColisOverride ?: items.sumOf { it.quantity }.coerceAtLeast(1)
             val totalWeight = totalWeightKgOverride ?: items.sumOf { it.weightKg * it.quantity }
-            val remaining = (totalPrice - advanceAmount).coerceAtLeast(0.0)
+            val updateFin = Voucher.reconcileFinancials(totalPrice, advanceAmount, paymentStatus)
 
             val normalizedCurrency = Voucher.normalizeCurrency(currency ?: oldVoucher.currency)
             val currencySymbol = Formatters.currencySymbol(normalizedCurrency)
@@ -1660,11 +1656,11 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 itemsJson = Voucher.serializeItems(items),
                 totalColis = totalColis,
                 totalWeightKg = totalWeight,
-                totalPrice = totalPrice,
+                totalPrice = Voucher.roundCurrency(totalPrice.coerceAtLeast(0.0)),
                 currency = normalizedCurrency,
-                advanceAmount = advanceAmount,
-                remainingAmount = remaining,
-                paymentStatus = paymentStatus,
+                advanceAmount = updateFin.first,
+                remainingAmount = updateFin.second,
+                paymentStatus = updateFin.third,
                 paymentMethod = paymentMethod,
                 bonReelPhotoUri = bonReelPhotoUri ?: oldVoucher.bonReelPhotoUri,
                 casePhotosJson = casePhotosJson,
@@ -1672,7 +1668,7 @@ class VoucherViewModel(application: Application) : AndroidViewModel(application)
                 externalCarrierName = if (isExternalTransport) externalCarrierName.trim() else "",
                 externalCarrierPhone = if (isExternalTransport) externalCarrierPhone.trim() else "",
                 externalCarrierVoucherRef = if (isExternalTransport) externalCarrierVoucherRef.trim() else "",
-                externalCost = if (isExternalTransport) externalCost else 0.0,
+                externalCost = if (isExternalTransport) Voucher.roundCurrency(externalCost.coerceAtLeast(0.0)) else 0.0,
                 pickupCin = pickupCin?.trim()?.uppercase(Locale.US) ?: oldVoucher.pickupCin,
                 remarks = remarks.trim(),
                 historyJson = Voucher.serializeHistory(history),

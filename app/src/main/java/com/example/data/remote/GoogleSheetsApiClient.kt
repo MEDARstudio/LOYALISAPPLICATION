@@ -495,7 +495,7 @@ class GoogleSheetsApiClient(
                 .url(cleanUrl)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .addHeader("Accept", "application/json")
-                .addHeader("User-Agent", "LoyalisTrans-Android/1.0")
+                .addHeader("User-Agent", "LoyalisTrans-Android/${com.example.BuildConfig.VERSION_NAME}")
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
@@ -571,6 +571,13 @@ class GoogleSheetsApiClient(
 
     fun serializeVoucherToJson(v: Voucher): JSONObject {
         val heureCreation = Formatters.formatTime(v.createdAt)
+        val (reconciledAdvance, reconciledRemaining, reconciledPayStatus) = Voucher.reconcileFinancials(
+            totalPrice = v.totalPriceEur,
+            advanceAmount = v.advanceAmountEur,
+            paymentStatus = v.paymentStatus,
+            remainingAmount = v.remainingAmountEur
+        )
+        val normalizedStatus = Voucher.normalizeStatus(v.status)
         return JSONObject()
             .put("trackingNumber", v.trackingNumber)
             .put("date", v.date)
@@ -588,11 +595,11 @@ class GoogleSheetsApiClient(
             .put("totalWeightKg", v.totalWeightKg)
             .put("totalPrice", v.totalPriceEur)
             .put("currency", Voucher.CURRENCY_EUR)
-            .put("advanceAmount", v.advanceAmountEur)
-            .put("remainingAmount", v.remainingAmountEur)
-            .put("paymentStatus", v.paymentStatus)
+            .put("advanceAmount", reconciledAdvance)
+            .put("remainingAmount", reconciledRemaining)
+            .put("paymentStatus", reconciledPayStatus)
             .put("paymentMethod", v.paymentMethod)
-            .put("status", v.status)
+            .put("status", normalizedStatus)
             .put("isValidated", v.isValidated)
             .put("validatedBy", v.validatedBy)
             .put("remarks", v.remarks)
@@ -636,7 +643,7 @@ class GoogleSheetsApiClient(
         val tracking = Voucher.normalizeTrackingNumber(safeOptString(obj, "trackingNumber", existingLocal?.trackingNumber ?: ""))
         val destCity = safeOptString(obj, "destinationCity", existingLocal?.destinationCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
         val depCity = safeOptString(obj, "departureCity", existingLocal?.departureCity ?: "Casablanca").trim().ifBlank { "Casablanca" }
-        val status = safeOptString(obj, "status", existingLocal?.status ?: "EN_ATTENTE").trim().ifBlank { "EN_ATTENTE" }
+        val status = Voucher.normalizeStatus(safeOptString(obj, "status", existingLocal?.status ?: "EN_ATTENTE"))
         val detailArticles = safeOptString(obj, "detailArticles", "")
 
         val parsedItems = Voucher.parseItemsFromSheetDetail(detailArticles, status)
@@ -709,6 +716,25 @@ class GoogleSheetsApiClient(
         val isLegacyDh = rawCurr in setOf("DH", "DHS", "MAD")
         val isExt = parseExternalTransportFlag(obj, existingLocal)
         val isValidated = parseSheetBoolean(obj, "isValidated", existingLocal?.isValidated ?: false)
+        val parsedTotal = run {
+            val raw = safeOptDouble(obj, "totalPrice", existingLocal?.totalPrice ?: 0.0)
+            if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+        }
+        val parsedAdvance = run {
+            val raw = safeOptDouble(obj, "advanceAmount", existingLocal?.advanceAmount ?: 0.0)
+            if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+        }
+        val parsedRemaining = run {
+            val raw = safeOptDouble(obj, "remainingAmount", existingLocal?.remainingAmount ?: 0.0)
+            if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
+        }
+        val rawPayStatus = safeOptString(obj, "paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE")
+        val (reconciledAdvance, reconciledRemaining, reconciledPayStatus) = Voucher.reconcileFinancials(
+            totalPrice = parsedTotal,
+            advanceAmount = parsedAdvance,
+            paymentStatus = rawPayStatus,
+            remainingAmount = parsedRemaining
+        )
         return Voucher(
             id = deterministicId,
             trackingNumber = tracking,
@@ -737,20 +763,11 @@ class GoogleSheetsApiClient(
             },
             totalColis = safeOptInt(obj, "totalColis", existingLocal?.totalColis ?: 1).coerceAtLeast(1),
             totalWeightKg = safeOptDouble(obj, "totalWeightKg", existingLocal?.totalWeightKg ?: 0.0),
-            totalPrice = run {
-                val raw = safeOptDouble(obj, "totalPrice", existingLocal?.totalPrice ?: 0.0)
-                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
-            },
+            totalPrice = parsedTotal,
             currency = Voucher.CURRENCY_EUR,
-            paymentStatus = safeOptString(obj, "paymentStatus", existingLocal?.paymentStatus ?: "NON_PAYE").trim().ifBlank { "NON_PAYE" },
-            advanceAmount = run {
-                val raw = safeOptDouble(obj, "advanceAmount", existingLocal?.advanceAmount ?: 0.0)
-                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
-            },
-            remainingAmount = run {
-                val raw = safeOptDouble(obj, "remainingAmount", existingLocal?.remainingAmount ?: 0.0)
-                if (isLegacyDh) Voucher.roundCurrency(raw / Voucher.DH_PER_EURO) else Voucher.roundCurrency(raw)
-            },
+            paymentStatus = reconciledPayStatus,
+            advanceAmount = reconciledAdvance,
+            remainingAmount = reconciledRemaining,
             paymentMethod = safeOptString(obj, "paymentMethod", existingLocal?.paymentMethod ?: "ESPECES").trim().ifBlank { "ESPECES" },
             status = status,
             isValidated = isValidated,
@@ -836,19 +853,42 @@ class GoogleSheetsApiClient(
         if (obj.isNull(key)) return 0.0
         val parsed = when (val raw = obj.opt(key)) {
             is Number -> raw.toDouble()
-            is String -> raw.trim().replace(" ", "").replace(',', '.').toDoubleOrNull() ?: 0.0
+            is String -> {
+                var clean = raw.trim()
+                    .replace("EUR", "", ignoreCase = true)
+                    .replace("€", "")
+                    .replace("DHS", "", ignoreCase = true)
+                    .replace("DH", "", ignoreCase = true)
+                    .replace("MAD", "", ignoreCase = true)
+                    .replace("kg", "", ignoreCase = true)
+                    .replace(" ", "")
+                    .replace("\u00A0", "")
+                    .replace("\u202F", "")
+                if (clean.isEmpty()) return 0.0
+                val lastComma = clean.lastIndexOf(',')
+                val lastDot = clean.lastIndexOf('.')
+                clean = when {
+                    lastComma >= 0 && lastDot >= 0 -> {
+                        if (lastComma > lastDot) clean.replace(".", "").replace(',', '.')
+                        else clean.replace(",", "")
+                    }
+                    lastComma >= 0 -> clean.replace(',', '.')
+                    else -> clean
+                }
+                clean.toDoubleOrNull() ?: 0.0
+            }
             else -> 0.0
         }
-        return if (parsed.isNaN() || parsed.isInfinite()) 0.0 else parsed
+        return if (!parsed.isFinite()) 0.0 else parsed
     }
 
     private fun safeOptInt(obj: JSONObject, key: String, fallback: Int): Int {
         if (!obj.has(key)) return fallback
-        if (obj.isNull(key)) return 1
+        if (obj.isNull(key)) return fallback
         return when (val raw = obj.opt(key)) {
             is Number -> raw.toInt()
-            is String -> raw.trim().replace(',', '.').toDoubleOrNull()?.toInt() ?: 1
-            else -> 1
+            is String -> raw.trim().replace(" ", "").replace("\u00A0", "").replace("\u202F", "").replace(',', '.').toDoubleOrNull()?.toInt() ?: fallback
+            else -> fallback
         }
     }
 
@@ -1252,17 +1292,17 @@ class GoogleSheetsApiClient(
             updatedAt = parseFlexibleTimestampMillis(obj, "updatedAt", now),
             closedAt = if (isOpen) 0L else parseFlexibleTimestampMillis(obj, "closedAt", 0L),
             carrierName = safeOptString(obj, "carrierName", "").trim(),
-            carrierTotalEur = obj.optDouble("carrierTotalEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-            carrierPaidEur = obj.optDouble("carrierPaidEur", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-            hasStatsOverride = obj.optBoolean("hasStatsOverride", false),
-            overrideVoucherCount = obj.optInt("overrideVoucherCount", 0).coerceAtLeast(0),
-            overrideTotalPackages = obj.optInt("overrideTotalPackages", 0).coerceAtLeast(0),
-            overrideTotalWeightKg = obj.optDouble("overrideTotalWeightKg", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
-            overrideRevenueEur = obj.optDouble("overrideRevenueEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
-            overrideCollectedEur = obj.optDouble("overrideCollectedEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
-            overrideRemainingEur = obj.optDouble("overrideRemainingEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
-            overrideExternalCostEur = obj.optDouble("overrideExternalCostEur", 0.0).takeIf { it.isFinite() } ?: 0.0,
-            overrideNetMarginEur = obj.optDouble("overrideNetMarginEur", 0.0).takeIf { it.isFinite() } ?: 0.0
+            carrierTotalEur = safeOptDouble(obj, "carrierTotalEur", 0.0).coerceAtLeast(0.0),
+            carrierPaidEur = safeOptDouble(obj, "carrierPaidEur", 0.0).coerceAtLeast(0.0),
+            hasStatsOverride = parseSheetBoolean(obj, "hasStatsOverride", false),
+            overrideVoucherCount = safeOptInt(obj, "overrideVoucherCount", 0).coerceAtLeast(0),
+            overrideTotalPackages = safeOptInt(obj, "overrideTotalPackages", 0).coerceAtLeast(0),
+            overrideTotalWeightKg = safeOptDouble(obj, "overrideTotalWeightKg", 0.0).coerceAtLeast(0.0),
+            overrideRevenueEur = safeOptDouble(obj, "overrideRevenueEur", 0.0),
+            overrideCollectedEur = safeOptDouble(obj, "overrideCollectedEur", 0.0),
+            overrideRemainingEur = safeOptDouble(obj, "overrideRemainingEur", 0.0),
+            overrideExternalCostEur = safeOptDouble(obj, "overrideExternalCostEur", 0.0),
+            overrideNetMarginEur = safeOptDouble(obj, "overrideNetMarginEur", 0.0)
         )
     }
 

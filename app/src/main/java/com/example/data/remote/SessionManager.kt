@@ -177,9 +177,12 @@ class SessionManager(context: Context) {
             .putString(KEY_BACKUP_USER_ID, session.userId)
             .putString(KEY_BACKUP_USER_USERNAME, session.username)
             .putString(KEY_BACKUP_USER_NAME, session.name)
+            .putString(KEY_BACKUP_USER_ROLE, session.role)
             .putString(KEY_BACKUP_USER_CITY, session.agencyCity)
             .putBoolean(KEY_BACKUP_USER_CAN_DELETE, session.canDelete)
             .putBoolean(KEY_BACKUP_USER_CAN_VALIDATE, session.canValidate)
+            .putBoolean(KEY_BACKUP_USER_CAN_CREATE_GROUP, session.canCreateGroup)
+            .putInt(KEY_BACKUP_USER_PIN_VERSION, session.pinVersion.coerceAtLeast(1))
             .apply()
     }
 
@@ -190,17 +193,22 @@ class SessionManager(context: Context) {
         val name = prefs.getString(KEY_BACKUP_USER_NAME, null) ?: getLastUserName()
         if (token.isBlank() || userId.isBlank() || name.isBlank()) return null
 
+        val savedRole = prefs.getString(KEY_BACKUP_USER_ROLE, "USER")?.trim()?.uppercase()
+            ?.takeIf { it == "USER" || it == "SUPER_USER" } ?: "USER"
+
         return UserSession(
             token = token,
             expiresAt = prefs.getLong(KEY_BACKUP_USER_EXPIRES_AT, 0L),
             userId = userId,
             username = username,
             name = name,
-            role = "USER",
+            role = savedRole,
             agencyCity = prefs.getString(KEY_BACKUP_USER_CITY, null)?.ifBlank { getLastAgencyCity() }
                 ?: getLastAgencyCity().ifBlank { "Casablanca" },
             canDelete = prefs.getBoolean(KEY_BACKUP_USER_CAN_DELETE, false),
-            canValidate = prefs.getBoolean(KEY_BACKUP_USER_CAN_VALIDATE, true)
+            canValidate = prefs.getBoolean(KEY_BACKUP_USER_CAN_VALIDATE, true),
+            canCreateGroup = prefs.getBoolean(KEY_BACKUP_USER_CAN_CREATE_GROUP, false),
+            pinVersion = prefs.getInt(KEY_BACKUP_USER_PIN_VERSION, 1).coerceAtLeast(1)
         )
     }
 
@@ -211,9 +219,12 @@ class SessionManager(context: Context) {
             .remove(KEY_BACKUP_USER_ID)
             .remove(KEY_BACKUP_USER_USERNAME)
             .remove(KEY_BACKUP_USER_NAME)
+            .remove(KEY_BACKUP_USER_ROLE)
             .remove(KEY_BACKUP_USER_CITY)
             .remove(KEY_BACKUP_USER_CAN_DELETE)
             .remove(KEY_BACKUP_USER_CAN_VALIDATE)
+            .remove(KEY_BACKUP_USER_CAN_CREATE_GROUP)
+            .remove(KEY_BACKUP_USER_PIN_VERSION)
             .apply()
     }
 
@@ -248,9 +259,12 @@ class SessionManager(context: Context) {
         private const val KEY_BACKUP_USER_ID = "backup_user_id"
         private const val KEY_BACKUP_USER_USERNAME = "backup_user_username"
         private const val KEY_BACKUP_USER_NAME = "backup_user_name"
+        private const val KEY_BACKUP_USER_ROLE = "backup_user_role"
         private const val KEY_BACKUP_USER_CITY = "backup_user_city"
         private const val KEY_BACKUP_USER_CAN_DELETE = "backup_user_can_delete"
         private const val KEY_BACKUP_USER_CAN_VALIDATE = "backup_user_can_validate"
+        private const val KEY_BACKUP_USER_CAN_CREATE_GROUP = "backup_user_can_create_group"
+        private const val KEY_BACKUP_USER_PIN_VERSION = "backup_user_pin_version"
         private const val KEY_ORIGIN_COUNTRY_FILTER = "origin_country_filter"
     }
 }

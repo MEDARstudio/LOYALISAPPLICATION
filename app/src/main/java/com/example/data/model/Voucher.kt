@@ -224,12 +224,18 @@ data class Voucher(
         }
     }
 
+    val isPaid: Boolean
+        get() = normalizePaymentStatus(paymentStatus) == "PAYE"
+
+    val hasRemainingBalance: Boolean
+        get() = !isPaid && remainingAmountEur > MONEY_EPSILON
+
     fun canUserViewAmounts(session: com.example.data.remote.UserSession?): Boolean {
         if (amountsHidden) return false
         if (session == null) return false
         if (session.isAdmin || session.isSuperUser) return true
         if (isAttributedTo(session)) return true
-        return !paymentStatus.equals("PAYE", ignoreCase = true)
+        return !isPaid
     }
 
     fun canUserDelete(session: com.example.data.remote.UserSession?): Boolean {
@@ -352,6 +358,68 @@ data class Voucher(
         const val CURRENCY_EUR = "EUR"
         const val CURRENCY_DH = "DH"
         const val DH_PER_EURO = 10.0
+        const val MONEY_EPSILON = 0.009
+
+        fun normalizePaymentStatus(raw: String?): String {
+            val token = normalizeAgentToken(raw.orEmpty())
+                .replace('-', ' ')
+                .replace('_', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return when (token) {
+                "paye", "paid", "solde", "regle" -> "PAYE"
+                "avance", "avance versee", "partiel", "acompte" -> "AVANCE"
+                "non paye", "impaye", "unpaid", "non regle" -> "NON_PAYE"
+                else -> "NON_PAYE"
+            }
+        }
+
+        fun normalizeStatus(raw: String?): String {
+            val token = normalizeAgentToken(raw.orEmpty())
+                .replace('-', ' ')
+                .replace('_', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return when (token) {
+                "livre", "delivered", "retire" -> "LIVRE"
+                "arrive agence", "arrive en agence", "arrive", "en agence" -> "ARRIVE_AGENCE"
+                "en transit", "transit", "charge", "loaded", "en route" -> "EN_TRANSIT"
+                "annule", "cancelled", "canceled" -> "ANNULE"
+                "en attente", "pending", "ouvert" -> "EN_ATTENTE"
+                else -> "EN_ATTENTE"
+            }
+        }
+
+        /**
+         * Guarantees consistent financial fields across UI, Room, and Google Sheets sync.
+         */
+        fun reconcileFinancials(
+            totalPrice: Double,
+            advanceAmount: Double,
+            paymentStatus: String?,
+            remainingAmount: Double? = null
+        ): Triple<Double, Double, String> {
+            val safeTotal = roundCurrency(totalPrice.coerceAtLeast(0.0))
+            val normPay = normalizePaymentStatus(paymentStatus)
+            if (safeTotal <= MONEY_EPSILON) {
+                return Triple(0.0, 0.0, if (normPay == "PAYE") "PAYE" else "NON_PAYE")
+            }
+            var safeAdv = roundCurrency(advanceAmount.coerceAtLeast(0.0))
+            return when {
+                normPay == "PAYE" -> Triple(safeTotal, 0.0, "PAYE")
+                safeAdv >= safeTotal - MONEY_EPSILON -> Triple(safeTotal, 0.0, "PAYE")
+                safeAdv > MONEY_EPSILON -> {
+                    val rem = roundCurrency((safeTotal - safeAdv).coerceAtLeast(0.0))
+                    if (rem <= MONEY_EPSILON) Triple(safeTotal, 0.0, "PAYE") else Triple(safeAdv, rem, "AVANCE")
+                }
+                normPay == "AVANCE" && remainingAmount != null && remainingAmount < safeTotal - MONEY_EPSILON -> {
+                    val safeRem = roundCurrency(remainingAmount.coerceIn(0.0, safeTotal))
+                    val derivedAdv = roundCurrency((safeTotal - safeRem).coerceAtLeast(0.0))
+                    if (safeRem <= MONEY_EPSILON) Triple(safeTotal, 0.0, "PAYE") else Triple(derivedAdv, safeRem, "AVANCE")
+                }
+                else -> Triple(0.0, safeTotal, "NON_PAYE")
+            }
+        }
 
         const val ORIGIN_ALL = "TOUS"
         const val ORIGIN_MAROC = "MAROC"
@@ -527,6 +595,7 @@ data class Voucher(
         }
 
         fun roundCurrency(amount: Double): Double {
+            if (!amount.isFinite()) return 0.0
             return kotlin.math.round(amount * 100.0) / 100.0
         }
 

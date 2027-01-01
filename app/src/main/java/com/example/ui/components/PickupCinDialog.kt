@@ -73,7 +73,7 @@ fun PickupCinDialog(
         mutableStateOf(voucher.pickupCin)
     }
     var markDelivered by remember(voucher.id, defaultMarkDelivered) {
-        mutableStateOf(defaultMarkDelivered || voucher.status != "LIVRE")
+        mutableStateOf(defaultMarkDelivered || Voucher.normalizeStatus(voucher.status) != "LIVRE")
     }
 
     Dialog(

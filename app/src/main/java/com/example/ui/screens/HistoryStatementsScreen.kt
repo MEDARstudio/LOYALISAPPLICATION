@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.example.data.model.AgencyConfig
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -680,7 +681,7 @@ fun HistoryStatementsScreen(
                         // Quick Copy Text Statement
                         OutlinedButton(
                             onClick = {
-                                val statement = buildMonthlyStatement(config.agencyName, periodVouchers, startDate, endDate)
+                                val statement = buildMonthlyStatement(config, periodVouchers, startDate, endDate)
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Relevé Loyalis", statement))
                                 Toast.makeText(context, "Résumé texte copié dans le presse-papiers !", Toast.LENGTH_SHORT).show()
@@ -1475,24 +1476,29 @@ fun HistoryStatementsScreen(
     }
 }
 
-private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start: String, end: String): String {
-    val visibleVouchers = vouchers.filter { !it.amountsHidden }
+private fun buildMonthlyStatement(config: AgencyConfig, vouchers: List<Voucher>, start: String, end: String): String {
+    val activeVouchers = vouchers.filter { Voucher.normalizeStatus(it.status) != "ANNULE" }
+    val visibleVouchers = activeVouchers.filter { !it.amountsHidden }
     val totalCA = visibleVouchers.sumOf { it.totalPriceEur }
     val totalCollected = visibleVouchers.sumOf { it.advanceAmountEur }
     val totalRemaining = visibleVouchers.sumOf { it.remainingAmountEur }
-    val totalColis = vouchers.sumOf { it.totalColis }
-    val totalWeight = vouchers.sumOf { it.totalWeightKg }
+    val totalColis = activeVouchers.sumOf { it.totalColis }
+    val totalWeight = activeVouchers.sumOf { it.totalWeightKg }
+    val agency = config.agencyName.ifBlank { "LOYALIS TRANS" }
+    val phone = config.agencyPhone.ifBlank { "+212 781-612019" }
+    val email = config.managerEmail.ifBlank { "loyalistrans@gmail.com" }
+    val address = config.agencyAddress.ifBlank { "Quartier Al-Oussra Lot. Marbouha, Rue 7 N°16, Aïn Chock, Casablanca" }
 
     val sb = StringBuilder()
     sb.append("====================================================\n")
-    sb.append("          AGENCE LOYALIS TRANS CASABLANCA           \n")
-    sb.append("  Tél: +212 781-612019 • Email: loyalistrans@gmail.com\n")
-    sb.append("  Quartier Al-Oussra Lot. Marbouha, Rue 7 N°16, Aïn Chock, Casablanca\n")
+    sb.append("          $agency           \n")
+    sb.append("  Tél: $phone • Email: $email\n")
+    sb.append("  $address\n")
     sb.append("====================================================\n")
     sb.append("Agence Émettrice : $agency\n")
     sb.append("Période : $start au $end\n")
-    sb.append("Nombre total d'expéditions : ${vouchers.size} bons\n")
-    sb.append("Volume fret : $totalColis colis | %.1f kg\n".format(totalWeight))
+    sb.append("Nombre total d'expéditions actives : ${activeVouchers.size} bons (${vouchers.size} total)\n")
+    sb.append(String.format(Locale.FRENCH, "Volume fret : %d colis | %.1f kg\n", totalColis, totalWeight))
     sb.append("Devise officielle : EUR (€)\n")
     sb.append("----------------------------------------------------\n")
     sb.append("CHIFFRE D'AFFAIRES BRUT : ${Formatters.formatEuro(totalCA)}\n")
@@ -1507,6 +1513,6 @@ private fun buildMonthlyStatement(agency: String, vouchers: List<Voucher>, start
         sb.append("   $pricePart[${v.paymentStatus}]\n")
     }
     sb.append("====================================================\n")
-    sb.append("Cachet & Signature Direction Loyalis Trans Casablanca\n")
+    sb.append("Cachet & Signature Direction $agency\n")
     return sb.toString()
 }

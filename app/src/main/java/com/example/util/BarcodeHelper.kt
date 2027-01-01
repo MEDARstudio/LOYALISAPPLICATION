@@ -144,13 +144,15 @@ object BarcodeHelper {
         )
         val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
 
-        return try {
-            val result = reader.decodeWithState(binaryBitmap)
-            result.text
-        } catch (_: Exception) {
-            null
-        } finally {
-            reader.reset()
+        return synchronized(reader) {
+            try {
+                val result = reader.decodeWithState(binaryBitmap)
+                result.text
+            } catch (_: Exception) {
+                null
+            } finally {
+                reader.reset()
+            }
         }
     }
 
@@ -166,13 +168,15 @@ object BarcodeHelper {
         val source = RGBLuminanceSource(width, height, pixels)
         val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
 
-        return try {
-            val result = reader.decodeWithState(binaryBitmap)
-            result.text
-        } catch (_: Exception) {
-            null
-        } finally {
-            reader.reset()
+        return synchronized(reader) {
+            try {
+                val result = reader.decodeWithState(binaryBitmap)
+                result.text
+            } catch (_: Exception) {
+                null
+            } finally {
+                reader.reset()
+            }
         }
     }
 

@@ -184,10 +184,17 @@ class AppUpdateManager(
         } catch (_: Exception) {
         }
 
+        val expectedSha = manifest.sha256.trim()
+        if (!expectedSha.matches(Regex("^[a-fA-F0-9]{64}$"))) {
+            return@withContext Result.failure(
+                SecurityException("Empreinte de sécurité SHA-256 manquante ou invalide pour cette mise à jour.")
+            )
+        }
+
         // Si déjà téléchargé et vérifié auparavant, vérifier rapidement son SHA-256
         if (finalFile.exists() && finalFile.length() > 100_000L) {
             val existingHash = computeFileSha256(finalFile)
-            if (manifest.sha256.isBlank() || existingHash.equals(manifest.sha256, ignoreCase = true)) {
+            if (existingHash.equals(expectedSha, ignoreCase = true)) {
                 return@withContext Result.success(finalFile)
             } else {
                 finalFile.delete()
@@ -273,7 +280,7 @@ class AppUpdateManager(
                     onProgress(UpdateDownloadState.Verifying)
 
                     val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (manifest.sha256.isNotBlank() && !actualSha256.equals(manifest.sha256, ignoreCase = true)) {
+                    if (!actualSha256.equals(expectedSha, ignoreCase = true)) {
                         partFile.delete()
                         throw SecurityException(
                             "Vérification de sécurité échouée (empreinte SHA-256 incorrecte)."

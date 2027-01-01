@@ -123,7 +123,7 @@ object ExcelExporter {
                 if (v.isExternalTransport) "OUI" else "NON",
                 escape(v.externalCarrierName.ifBlank { "Interne" }),
                 escape(v.externalCarrierVoucherRef.ifBlank { "-" }),
-                String.format(Locale.US, "%.2f", v.externalCost),
+                if (v.amountsHidden) "" else String.format(Locale.US, "%.2f", v.externalCost),
                 escape(itemsSummary)
             )
             writer.write(row.joinToString(";") + "\r\n")

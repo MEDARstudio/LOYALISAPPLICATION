@@ -337,7 +337,7 @@ fun EditDepartureStatsDialog(
                             text = Formatters.formatEuro(liveCarrierRemaining),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (liveCarrierRemaining <= 0.0) EmeraldSuccess else AmberWarning
+                            color = if (liveCarrierRemaining <= Voucher.MONEY_EPSILON) EmeraldSuccess else AmberWarning
                         )
                     }
                 }

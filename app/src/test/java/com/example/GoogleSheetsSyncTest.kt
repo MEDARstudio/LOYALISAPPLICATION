@@ -234,7 +234,17 @@ class GoogleSheetsSyncTest {
                     .put("message", "Doublon N° Suivi $tracking")
                     .put("serverVoucher", existingActive)
             }
+            val (reconciledAdv, reconciledRem, reconciledPay) = Voucher.reconcileFinancials(
+                totalPrice = input.optDouble("totalPrice", 0.0),
+                advanceAmount = input.optDouble("advanceAmount", 0.0),
+                paymentStatus = input.optString("paymentStatus", "NON_PAYE"),
+                remainingAmount = input.optDouble("remainingAmount", 0.0)
+            )
             val saved = JSONObject(input.toString())
+                .put("advanceAmount", reconciledAdv)
+                .put("remainingAmount", reconciledRem)
+                .put("paymentStatus", reconciledPay)
+                .put("status", Voucher.normalizeStatus(input.optString("status", "EN_ATTENTE")))
                 .put("userId", user.optString("userId"))
                 .put("createdAt", "2026-12-18 04:00:00")
                 .put("updatedAt", "2026-12-18 04:00:00")
@@ -1972,5 +1982,59 @@ class GoogleSheetsSyncTest {
             sessionManager.clearSession()
             db.close()
         }
+    }
+
+    @Test
+    fun `status and payment normalization and financial reconciliation enforce zero remaining for paid vouchers`() {
+        assertEquals("PAYE", Voucher.normalizePaymentStatus("PAYÉ"))
+        assertEquals("PAYE", Voucher.normalizePaymentStatus("paye "))
+        assertEquals("NON_PAYE", Voucher.normalizePaymentStatus("Non payé"))
+        assertEquals("NON_PAYE", Voucher.normalizePaymentStatus("IMPAYÉ"))
+        assertEquals("AVANCE", Voucher.normalizePaymentStatus("Avance versée"))
+
+        assertEquals("LIVRE", Voucher.normalizeStatus("LIVRÉ"))
+        assertEquals("ARRIVE_AGENCE", Voucher.normalizeStatus("Arrivé en agence"))
+        assertEquals("EN_TRANSIT", Voucher.normalizeStatus("CHARGÉ"))
+        assertEquals("ANNULE", Voucher.normalizeStatus("annulé"))
+        assertEquals("EN_ATTENTE", Voucher.normalizeStatus("en attente"))
+
+        val (adv1, rem1, pay1) = Voucher.reconcileFinancials(100.0, 0.0, "PAYÉ", 100.0)
+        assertEquals(100.0, adv1, 0.001)
+        assertEquals(0.0, rem1, 0.001)
+        assertEquals("PAYE", pay1)
+
+        val (adv2, rem2, pay2) = Voucher.reconcileFinancials(100.0, 99.995, "AVANCE", 0.005)
+        assertEquals(100.0, adv2, 0.001)
+        assertEquals(0.0, rem2, 0.001)
+        assertEquals("PAYE", pay2)
+
+        val (adv3, rem3, pay3) = Voucher.reconcileFinancials(100.0, 40.0, "AVANCE", 60.0)
+        assertEquals(40.0, adv3, 0.001)
+        assertEquals(60.0, rem3, 0.001)
+        assertEquals("AVANCE", pay3)
+
+        val json = org.json.JSONObject()
+            .put("trackingNumber", "999888")
+            .put("date", "2026-12-31")
+            .put("departureCity", "Paris")
+            .put("destinationCity", "Casablanca")
+            .put("senderName", "Ali")
+            .put("senderPhone", "+33600000000")
+            .put("recipientName", "Sara")
+            .put("recipientPhone", "+212600000000")
+            .put("totalPrice", 150.0)
+            .put("advanceAmount", 0.0)
+            .put("remainingAmount", 150.0)
+            .put("paymentStatus", "PAYÉ")
+            .put("status", "LIVRÉ")
+        val backend = FakeAppsScriptBackend()
+        val client = GoogleSheetsApiClient(OkHttpClient.Builder().addInterceptor(backend).build())
+        val parsed = client.parseVoucherFromJson(json)
+        assertEquals("PAYE", parsed.paymentStatus)
+        assertEquals("LIVRE", parsed.status)
+        assertEquals(150.0, parsed.advanceAmount, 0.001)
+        assertEquals(0.0, parsed.remainingAmount, 0.001)
+        assertTrue(parsed.isPaid)
+        assertFalse(parsed.hasRemainingBalance)
     }
 }

@@ -154,12 +154,12 @@ fun VouchersListScreen(
         derivedStateOf { listState.firstVisibleItemIndex >= 1 }
     }
 
-    val isArchiveMode = filterDelivery.equals("LIVRE", ignoreCase = true)
+    val isArchiveMode = Voucher.normalizeStatus(filterDelivery) == "LIVRE"
 
     val modeScopedVouchers = remember(rawVouchers, isArchiveMode) {
         rawVouchers.filter {
-            if (isArchiveMode) it.status.equals("LIVRE", ignoreCase = true)
-            else !it.status.equals("LIVRE", ignoreCase = true)
+            if (isArchiveMode) Voucher.normalizeStatus(it.status) == "LIVRE"
+            else Voucher.normalizeStatus(it.status) != "LIVRE"
         }
     }
     val modeAllCount = modeScopedVouchers.size
@@ -178,10 +178,10 @@ fun VouchersListScreen(
         }
     }
     val activeCount = remember(originScopedVouchers) {
-        originScopedVouchers.count { !it.status.equals("LIVRE", ignoreCase = true) }
+        originScopedVouchers.count { Voucher.normalizeStatus(it.status) != "LIVRE" }
     }
     val archivedCount = remember(originScopedVouchers) {
-        originScopedVouchers.count { it.status.equals("LIVRE", ignoreCase = true) }
+        originScopedVouchers.count { Voucher.normalizeStatus(it.status) == "LIVRE" }
     }
 
     Scaffold(
@@ -1214,7 +1214,7 @@ fun VouchersListScreen(
     if (voucherForStatusModal != null) {
         val currentVoucher = voucherForStatusModal!!
         val canEditThis = viewModel.canEditVoucher(currentVoucher)
-        val isPaid = currentVoucher.paymentStatus.equals("PAYE", ignoreCase = true)
+        val isPaid = currentVoucher.isPaid
         val canManagePayment = canEditThis && !isPaid
         val canSeeAmountsForModal = viewModel.canViewVoucherAmounts(currentVoucher)
         StatusDialog(
@@ -1267,7 +1267,7 @@ fun VouchersListScreen(
         val target = voucherForPickupCin!!
         PickupCinDialog(
             voucher = target,
-            defaultMarkDelivered = !target.status.equals("LIVRE", ignoreCase = true),
+            defaultMarkDelivered = Voucher.normalizeStatus(target.status) != "LIVRE",
             onDismiss = { voucherForPickupCin = null },
             onConfirm = { pickupCin, markDelivered ->
                 viewModel.confirmPickupWithCin(target, pickupCin, markDelivered)
@@ -1643,9 +1643,18 @@ private fun StatusDialog(
         Triple("ANNULE", "Annulé", RoseDanger)
     )
 
-    val parsedAdvance = advanceInput.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val parsedAdvance = advanceInput
+        .replace(" ", "")
+        .replace("\u00A0", "")
+        .replace("\u202F", "")
+        .replace(",", ".")
+        .trim()
+        .toDoubleOrNull()
+        ?.takeIf { it.isFinite() } ?: 0.0
     val clampedAdvance = parsedAdvance.coerceIn(0.0, totalPrice.coerceAtLeast(0.0))
-    val computedRemaining = (totalPrice - clampedAdvance).coerceAtLeast(0.0)
+    val computedRemaining = Voucher.roundCurrency((totalPrice - clampedAdvance).coerceAtLeast(0.0)).let {
+        if (it <= Voucher.MONEY_EPSILON) 0.0 else it
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1830,12 +1839,12 @@ private fun StatusDialog(
                             text = "Reste à payer : ${com.example.util.Formatters.formatCurrency(computedRemaining, currencyCode)}",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (computedRemaining > 0.0) RoseDanger else EmeraldSuccess
+                            color = if (computedRemaining > Voucher.MONEY_EPSILON) RoseDanger else EmeraldSuccess
                         )
                     }
                 }
 
-                if (isCombinedMode && selectedStatus == "LIVRE" && onOpenPickupCin != null) {
+                if (isCombinedMode && Voucher.normalizeStatus(selectedStatus) == "LIVRE" && onOpenPickupCin != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { onOpenPickupCin(selectedPayStatus, clampedAdvance) },
