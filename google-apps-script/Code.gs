@@ -2026,7 +2026,7 @@ function doGet(e) {
   return jsonResponse_({
     success: true,
     service: 'Loyalis Trans Google Sheets API',
-    version: '3.2.1',
+    version: '3.3',
     pinLength: 4,
     currency: 'EUR',
     timestamp: formatIsoNow_()
@@ -2055,9 +2055,9 @@ function doPost(e) {
       return jsonResponse_({
         success: true,
         service: 'Loyalis Trans Google Sheets API',
-        version: '3.2.1',
+        version: '3.3',
         pinLength: 4,
-        message: 'Connexion Google Sheets active (API v3.2.1 • PIN 4 chiffres)'
+        message: 'Connexion Google Sheets active (API v3.3 • PIN 4 chiffres)'
       });
     }
 

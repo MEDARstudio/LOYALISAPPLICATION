@@ -6,12 +6,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="loyalis_secure_session_prefs.xml"/>
-        <exclude domain="sharedpref" path="loyalis_update_prefs.xml"/>
-        <exclude domain="sharedpref" path="loyalis_update_notifications.xml"/>
+        <exclude domain="sharedpref" path="loyalis_app_update_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_notif_prefs.xml"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="loyalis_secure_session_prefs.xml"/>
-        <exclude domain="sharedpref" path="loyalis_update_prefs.xml"/>
-        <exclude domain="sharedpref" path="loyalis_update_notifications.xml"/>
+        <exclude domain="sharedpref" path="loyalis_app_update_prefs.xml"/>
+        <exclude domain="sharedpref" path="loyalis_update_notif_prefs.xml"/>
     </device-transfer>
 </data-extraction-rules>

@@ -7,6 +7,6 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="loyalis_secure_session_prefs.xml"/>
-    <exclude domain="sharedpref" path="loyalis_update_prefs.xml"/>
-    <exclude domain="sharedpref" path="loyalis_update_notifications.xml"/>
+    <exclude domain="sharedpref" path="loyalis_app_update_prefs.xml"/>
+    <exclude domain="sharedpref" path="loyalis_update_notif_prefs.xml"/>
 </full-backup-content>
